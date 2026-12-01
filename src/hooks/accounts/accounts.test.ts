@@ -289,20 +289,43 @@ describe("accounts", () => {
       }
     });
 
-    test("useNotifications markAsRead when account not initialized throws", async () => {
+    test("useNotifications actions when account not initialized record errors and call onError", async () => {
+      const onError = vi.fn();
       const rendered = renderHook<any, any>(() =>
-        useNotifications({ accountName: "nonexistent-account-xyz" }),
+        useNotifications({ accountName: "nonexistent-account-xyz", onError }),
       );
       const waitFor = testUtils.createWaitFor(rendered);
 
       await waitFor(() => rendered.result.current.state === "initializing");
       expect(typeof rendered.result.current.markAsRead).toBe("function");
+      expect(typeof rendered.result.current.markAsUnread).toBe("function");
+      expect(typeof rendered.result.current.deleteNotification).toBe("function");
+      expect(typeof rendered.result.current.deleteAllNotifications).toBe("function");
 
       await act(async () => {
         await rendered.result.current.markAsRead();
       });
-      expect(rendered.result.current.errors.length).toBeGreaterThan(0);
+      expect(rendered.result.current.errors.length).toBe(1);
       expect(rendered.result.current.error?.message).toMatch(/not initalized/i);
+
+      await act(async () => {
+        await rendered.result.current.markAsUnread("reply-1");
+      });
+      expect(rendered.result.current.errors.length).toBe(2);
+      expect(rendered.result.current.error?.message).toMatch(/mark as unread/i);
+
+      await act(async () => {
+        await rendered.result.current.deleteNotification("reply-1");
+      });
+      expect(rendered.result.current.errors.length).toBe(3);
+      expect(rendered.result.current.error?.message).toMatch(/delete notification/i);
+
+      await act(async () => {
+        await rendered.result.current.deleteAllNotifications();
+      });
+      expect(rendered.result.current.errors.length).toBe(4);
+      expect(rendered.result.current.error?.message).toMatch(/delete all notifications/i);
+      expect(onError).toHaveBeenCalledTimes(4);
     });
   });
 
@@ -2887,6 +2910,7 @@ describe("accounts", () => {
     const commentUpdate = Comment.prototype.update;
 
     beforeEach(async () => {
+      updatingComments.length = 0;
       // mock the comment update to get able to access the comment from test
       Comment.prototype.update = function () {
         updatingComments.push(this);
@@ -2896,9 +2920,30 @@ describe("accounts", () => {
       rendered = renderHook<any, any>((props?: any) => {
         const account = useAccount(props);
         const accounts = useAccounts();
-        const { notifications, markAsRead } = useNotifications(props);
+        const { accountComments } = useAccountComments(props);
+        const {
+          notifications,
+          markAsRead,
+          markAsUnread,
+          deleteNotification,
+          deleteAllNotifications,
+          error,
+          errors,
+        } = useNotifications(props);
         const { publishComment } = accountsActions;
-        return { account, accounts, notifications, markAsRead, publishComment };
+        return {
+          account,
+          accounts,
+          accountComments,
+          notifications,
+          markAsRead,
+          markAsUnread,
+          deleteNotification,
+          deleteAllNotifications,
+          error,
+          errors,
+          publishComment,
+        };
       });
       waitFor = testUtils.createWaitFor(rendered);
 
@@ -2906,6 +2951,9 @@ describe("accounts", () => {
       expect(rendered.result.current.account?.name).toBe("Account dress");
       expect(rendered.result.current.notifications).toEqual([]);
       expect(typeof rendered.result.current.markAsRead).toBe("function");
+      expect(typeof rendered.result.current.markAsUnread).toBe("function");
+      expect(typeof rendered.result.current.deleteNotification).toBe("function");
+      expect(typeof rendered.result.current.deleteAllNotifications).toBe("function");
       expect(typeof rendered.result.current.publishComment).toBe("function");
 
       await act(async () => {
@@ -3104,6 +3152,248 @@ describe("accounts", () => {
       expect(rendered2.result.current.notifications[1].markedAsRead).toBe(true);
       expect(rendered2.result.current.notifications[2].markedAsRead).toBe(true);
       expect(rendered2.result.current.notifications[3].markedAsRead).toBe(true);
+    });
+
+    test("individual read, unread, single delete, and deleteAllNotifications persist across reload and refresh without deleting protocol comments", async () => {
+      await waitFor(() => updatingComments.length > 0);
+      const comment = updatingComments[0];
+      const depth = 1;
+      const communityAddress = comment.communityAddress;
+      const parentCid = comment.cid;
+      const reply1 = { cid: "reply cid 1", timestamp: 1, depth, communityAddress, parentCid };
+      const reply2 = { cid: "reply cid 2", timestamp: 2, depth, communityAddress, parentCid };
+      const reply3 = { cid: "reply cid 3", timestamp: 3, depth, communityAddress, parentCid };
+
+      // seed commentsStore to verify notification removal never mutates protocol comments
+      commentsStore.setState((state) => ({
+        comments: {
+          ...state.comments,
+          [reply1.cid]: { ...reply1, content: "protocol reply 1" },
+          [reply2.cid]: { ...reply2, content: "protocol reply 2" },
+          [reply3.cid]: { ...reply3, content: "protocol reply 3" },
+        },
+      }));
+
+      const emitReplies = (targetComment: any, replies: any[]) => {
+        targetComment.depth = 0;
+        targetComment.replies = {
+          pages: {
+            topAll: {
+              nextCid: undefined,
+              comments: replies,
+            },
+          },
+        };
+        targetComment.emit("update", targetComment);
+      };
+
+      act(() => {
+        emitReplies(comment, [reply1, reply2, reply3]);
+      });
+
+      await waitFor(() => rendered.result.current.notifications.length === 3);
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(3);
+      expect(rendered.result.current.accounts.accounts[0].unreadNotificationCount).toBe(3);
+
+      // mark a single notification read by object, leaving the other two unread
+      await act(async () => {
+        await rendered.result.current.markAsRead(rendered.result.current.notifications[0]);
+      });
+      await waitFor(() => rendered.result.current.notifications[0].markedAsRead === true);
+      expect(
+        rendered.result.current.notifications.map((n: any) => [n.cid, n.markedAsRead]),
+      ).toEqual([
+        ["reply cid 3", true],
+        ["reply cid 2", false],
+        ["reply cid 1", false],
+      ]);
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(2);
+      expect(rendered.result.current.accounts.accounts[0].unreadNotificationCount).toBe(2);
+
+      // mark a single notification read by cid string
+      await act(async () => {
+        await rendered.result.current.markAsRead("reply cid 1");
+      });
+      expect(
+        rendered.result.current.notifications.map((n: any) => [n.cid, n.markedAsRead]),
+      ).toEqual([
+        ["reply cid 3", true],
+        ["reply cid 2", false],
+        ["reply cid 1", true],
+      ]);
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(1);
+
+      // mark a single read notification back to unread (by object and by cid)
+      await act(async () => {
+        await rendered.result.current.markAsUnread(rendered.result.current.notifications[0]);
+      });
+      expect(
+        rendered.result.current.notifications.map((n: any) => [n.cid, n.markedAsRead]),
+      ).toEqual([
+        ["reply cid 3", false],
+        ["reply cid 2", false],
+        ["reply cid 1", true],
+      ]);
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(2);
+      expect(rendered.result.current.accounts.accounts[0].unreadNotificationCount).toBe(2);
+
+      // passing a React synthetic click event to markAsRead still marks all unread notifications read
+      await act(async () => {
+        await rendered.result.current.markAsRead({
+          preventDefault: () => {},
+          nativeEvent: {},
+          target: {},
+        });
+      });
+      expect(
+        rendered.result.current.notifications.map((n: any) => [n.cid, n.markedAsRead]),
+      ).toEqual([
+        ["reply cid 3", true],
+        ["reply cid 2", true],
+        ["reply cid 1", true],
+      ]);
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(0);
+
+      // mark reply 2 unread by cid string, then delete reply 3 (read) by object and reply 2 (unread) by cid
+      await act(async () => {
+        await rendered.result.current.markAsUnread("reply cid 2");
+      });
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(1);
+
+      // invalid targets record errors without modifying notification state
+      await act(async () => {
+        await rendered.result.current.markAsRead({} as any);
+        await rendered.result.current.markAsRead("" as any);
+        await rendered.result.current.markAsUnread(undefined as any);
+        await rendered.result.current.deleteNotification({ cid: 123 } as any);
+      });
+      expect(rendered.result.current.errors.length).toBe(4);
+      expect(rendered.result.current.notifications.length).toBe(3);
+
+      // delete reply 3 (read) and reply 2 (unread)
+      await act(async () => {
+        await rendered.result.current.deleteNotification(rendered.result.current.notifications[0]);
+      });
+      expect(rendered.result.current.notifications.map((n: any) => n.cid)).toEqual([
+        "reply cid 2",
+        "reply cid 1",
+      ]);
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(1);
+
+      await act(async () => {
+        await rendered.result.current.deleteNotification("reply cid 2");
+      });
+      expect(
+        rendered.result.current.notifications.map((n: any) => [n.cid, n.markedAsRead]),
+      ).toEqual([["reply cid 1", true]]);
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(0);
+      expect(rendered.result.current.accounts.accounts[0].unreadNotificationCount).toBe(0);
+
+      // mark remaining reply 1 unread so we verify unread state + deletions both survive reload and refresh
+      await act(async () => {
+        await rendered.result.current.markAsUnread("reply cid 1");
+      });
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(1);
+
+      // protocol comments and own account comments remain untouched
+      expect(rendered.result.current.accountComments.length).toBe(1);
+      expect(commentsStore.getState().comments[reply2.cid]?.deleted).toBeUndefined();
+      expect(commentsStore.getState().comments[reply3.cid]?.deleted).toBeUndefined();
+      expect(commentsStore.getState().comments[reply2.cid]?.content).toBe("protocol reply 2");
+      expect(commentsStore.getState().comments[reply3.cid]?.content).toBe("protocol reply 3");
+
+      // reload stores from IndexedDB and verify deleted notifications stay gone and unread state persists
+      updatingComments.length = 0;
+      await testUtils.resetStores();
+
+      const renderedReloaded = renderHook<any, any>(() => {
+        const account = useAccount();
+        const notificationsResult = useNotifications();
+        return { account, ...notificationsResult };
+      });
+      const waitForReloaded = testUtils.createWaitFor(renderedReloaded);
+      await waitForReloaded(() => renderedReloaded.result.current.notifications.length === 1);
+      expect(
+        renderedReloaded.result.current.notifications.map((n: any) => [n.cid, n.markedAsRead]),
+      ).toEqual([["reply cid 1", false]]);
+      expect(renderedReloaded.result.current.account.unreadNotificationCount).toBe(1);
+
+      // refresh the parent comment with the old deleted replies plus a brand-new reply 4
+      await waitForReloaded(() => updatingComments.length > 0);
+      const reloadedComment = updatingComments[0];
+      const reply4 = { cid: "reply cid 4", timestamp: 4, depth, communityAddress, parentCid };
+      act(() => {
+        emitReplies(reloadedComment, [reply1, reply2, reply3, reply4]);
+      });
+
+      await waitForReloaded(() => renderedReloaded.result.current.notifications.length === 2);
+      expect(
+        renderedReloaded.result.current.notifications.map((n: any) => [n.cid, n.markedAsRead]),
+      ).toEqual([
+        ["reply cid 4", false],
+        ["reply cid 1", false],
+      ]);
+      expect(renderedReloaded.result.current.account.unreadNotificationCount).toBe(2);
+
+      // deleteAllNotifications removes all notifications for this account only
+      await act(async () => {
+        await accountsActions.createAccount("Account 2");
+      });
+      const account2Id = accountsStore.getState().accountNamesToAccountIds["Account 2"];
+      accountsStore.setState((state) => ({
+        accountsCommentsReplies: {
+          ...state.accountsCommentsReplies,
+          [account2Id]: {
+            "other-reply": {
+              cid: "other-reply",
+              timestamp: 10,
+              communityAddress,
+              parentCid: "other-parent",
+              markedAsRead: false,
+            },
+          },
+        },
+      }));
+
+      await act(async () => {
+        await renderedReloaded.result.current.deleteAllNotifications();
+      });
+      expect(renderedReloaded.result.current.notifications).toEqual([]);
+      expect(renderedReloaded.result.current.account.unreadNotificationCount).toBe(0);
+      expect(
+        accountsStore.getState().accountsCommentsReplies[account2Id]["other-reply"],
+      ).toBeDefined();
+
+      // reload again and refresh with all old replies plus reply 5: only reply 5 should appear
+      updatingComments.length = 0;
+      await testUtils.resetStores();
+
+      const renderedAfterDeleteAll = renderHook<any, any>(() => {
+        const account = useAccount();
+        const notificationsResult = useNotifications();
+        return { account, ...notificationsResult };
+      });
+      const waitForAfterDeleteAll = testUtils.createWaitFor(renderedAfterDeleteAll);
+      await waitForAfterDeleteAll(() => renderedAfterDeleteAll.result.current.account?.name);
+      expect(renderedAfterDeleteAll.result.current.notifications).toEqual([]);
+      expect(renderedAfterDeleteAll.result.current.account.unreadNotificationCount).toBe(0);
+
+      await waitForAfterDeleteAll(() => updatingComments.length > 0);
+      const reply5 = { cid: "reply cid 5", timestamp: 5, depth, communityAddress, parentCid };
+      act(() => {
+        emitReplies(updatingComments[0], [reply1, reply2, reply3, reply4, reply5]);
+      });
+
+      await waitForAfterDeleteAll(
+        () => renderedAfterDeleteAll.result.current.notifications.length === 1,
+      );
+      expect(
+        renderedAfterDeleteAll.result.current.notifications.map((n: any) => [
+          n.cid,
+          n.markedAsRead,
+        ]),
+      ).toEqual([["reply cid 5", false]]);
+      expect(renderedAfterDeleteAll.result.current.account.unreadNotificationCount).toBe(1);
     });
   });
 

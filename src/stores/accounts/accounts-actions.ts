@@ -784,8 +784,9 @@ export const deleteAccount = async (accountName?: string) => {
   deletingAccountIds.add(account.id);
   try {
     abandonAccountPublishSessions(account.id);
-    // a pending comment already saving its first row finishes before the account is cleared
+    // a pending comment or notification write finishes before the account is cleared
     await accountCommentAppendQueues.get(account.id)?.catch(() => {});
+    await accountsActionsInternal.waitForAccountNotificationsMutations(account.id);
     await accountsDatabase.removeAccount(account);
     const [newAccountIds, newActiveAccountId, newAccountNamesToAccountIds] = await Promise.all<any>(
       [

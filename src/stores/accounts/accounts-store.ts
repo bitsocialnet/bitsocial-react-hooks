@@ -201,6 +201,7 @@ export const resetAccountsStore = async () => {
 
   // remove all event listeners
   listeners.forEach((listener: any) => listener.removeAllListeners());
+  await accountsStore.getState().accountsActionsInternal.waitForAccountNotificationsMutations?.();
   accountsStore.getState().accountsActionsInternal.resetLazyAccountHistoryLoaders?.();
   // destroy all component subscriptions to the store
   accountsStore.destroy();

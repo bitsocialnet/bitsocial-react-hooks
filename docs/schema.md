@@ -48,6 +48,7 @@ AccountComment extends Comment {
 }
 AccountCommentReply extends Comment {
   markedAsRead: boolean // has the user read this reply, needed for reply notifications
+  markedAsDeleted?: boolean // has the user removed this notification locally (does not delete the protocol comment)
 }
 UseAccountsCommentsOptions {
   accountName?: string

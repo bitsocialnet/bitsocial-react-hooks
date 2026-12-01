@@ -98,3 +98,58 @@ test("publish onError keeps one- and two-argument callbacks and takes the final 
   `;
   expect(compileConsumer("publish-error-consumer.ts", consumer)).toEqual([]);
 });
+
+test("useNotifications supports bulk markAsRead, event handlers, and individual notification actions", () => {
+  const consumer = `
+    import type { Comment, Notification, NotificationTarget, UseNotificationsResult } from "./types";
+    declare const result: UseNotificationsResult;
+    declare const notification: Notification;
+    declare const comment: Comment;
+    interface ConsumerNotification {
+      cid?: string;
+      content?: string;
+      markedAsRead?: boolean;
+    }
+    declare const customNotification: ConsumerNotification;
+    interface MouseEventLike {
+      preventDefault(): void;
+      target: unknown;
+      nativeEvent: unknown;
+    }
+
+    // existing zero-arg and React onClick={markAsRead} usage stay assignable
+    const markAll: () => Promise<void> = result.markAsRead;
+    const onMarkAllClick: (event: MouseEventLike) => void = result.markAsRead;
+    const onDeleteAllClick: (event: MouseEventLike) => void = result.deleteAllNotifications;
+    void markAll();
+    void onMarkAllClick;
+    void onDeleteAllClick;
+
+    const targetFromObj: NotificationTarget = notification;
+    const targetFromCid: NotificationTarget = "reply-cid";
+    void result.markAsRead();
+    void result.markAsRead(targetFromObj);
+    void result.markAsRead(targetFromCid);
+    void result.markAsRead(comment);
+    void result.markAsRead(customNotification);
+    void result.markAsUnread(notification);
+    void result.markAsUnread("reply-cid");
+    void result.markAsUnread(customNotification);
+    void result.deleteNotification(notification);
+    void result.deleteNotification("reply-cid");
+    void result.deleteNotification(customNotification);
+    void result.deleteAllNotifications();
+
+    // @ts-expect-error markAsUnread requires a notification or cid
+    void result.markAsUnread();
+    // @ts-expect-error deleteNotification requires a notification or cid
+    void result.deleteNotification();
+    // @ts-expect-error numeric target is invalid
+    void result.markAsRead(123);
+    // @ts-expect-error numeric target is invalid
+    void result.markAsUnread(123);
+    // @ts-expect-error numeric target is invalid
+    void result.deleteNotification(123);
+  `;
+  expect(compileConsumer("notifications-consumer.ts", consumer)).toEqual([]);
+});

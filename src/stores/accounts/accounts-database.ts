@@ -914,8 +914,10 @@ const getAccountCommentsReplies = async (accountId: string) => {
   const accountCommentsRepliesEntries = await accountCommentsRepliesDatabase.entries();
   const replies = {};
   for (const [, reply] of accountCommentsRepliesEntries) {
-    // @ts-ignore
-    replies[reply.cid] = reply;
+    if (reply?.cid) {
+      // @ts-ignore
+      replies[reply.cid] = reply;
+    }
   }
   return replies;
 };

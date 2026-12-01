@@ -108,10 +108,14 @@ export interface UseAccountEditsResult extends Result {
 }
 
 // useNotifications(options): result
+export type NotificationTarget = Notification | string;
 export interface UseNotificationsOptions extends Options {}
 export interface UseNotificationsResult extends Result {
   notifications: Notification[];
-  markAsRead(): Promise<void>;
+  markAsRead(notification?: NotificationTarget): Promise<void>;
+  markAsUnread(notification: NotificationTarget): Promise<void>;
+  deleteNotification(notification: NotificationTarget): Promise<void>;
+  deleteAllNotifications(): Promise<void>;
 }
 
 // useAccountCommunities(options): result
@@ -858,6 +862,7 @@ export type CommentCidsToAccountsComments = {
 };
 export interface AccountCommentReply extends Comment {
   markedAsRead: boolean;
+  markedAsDeleted?: boolean;
 }
 export type AccountCommentsReplies = { [replyCid: string]: AccountCommentReply };
 export type AccountsCommentsReplies = { [accountId: string]: AccountCommentsReplies };

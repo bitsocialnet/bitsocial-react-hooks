@@ -117,6 +117,9 @@ const getReplyNotificationsFromAccountCommentsReplies = (
   const replyNotifications: AccountCommentReply[] = [];
   for (const replyCid in accountCommentsReplies) {
     const reply = accountCommentsReplies[replyCid];
+    if (!reply || reply.markedAsDeleted) {
+      continue;
+    }
     if (
       accountBlockedAddresses?.[reply.communityAddress] ||
       accountBlockedAddresses?.[reply.author?.address]
@@ -144,7 +147,7 @@ const useAccountCalculatedProperties = (
   const notifications = useCalculatedNotifications(account, accountCommentsReplies);
   return useMemo(() => {
     return getAccountCalculatedProperties(accountComments, notifications);
-  }, [accountComments, accountCommentsReplies]);
+  }, [accountComments, notifications]);
 };
 
 export const useAccountWithCalculatedProperties = (
@@ -208,7 +211,7 @@ export const useAccountsWithCalculatedProperties = (
       accountsWithCalculatedProperties[accountId] = account;
     }
     return accountsWithCalculatedProperties;
-  }, [accounts, accountsComments, accountsCommentsReplies, accountsShortAuthorAddresses]);
+  }, [accounts, accountsComments, accountsNotifications, accountsShortAuthorAddresses]);
 };
 
 const getAccountCalculatedPropertiesNoCache = (
