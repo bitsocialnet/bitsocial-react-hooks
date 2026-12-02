@@ -12,8 +12,8 @@ const cacheDatabaseNames = [
 // clear an account's databases, getDatabaseName gives each database's full name
 const deleteAccountDatabases = (getDatabaseName: (databaseName: string) => string) =>
   Promise.all([
-    ...["accountComments", "accountVotes", "accountEdits"].map((databaseName) =>
-      localForage.createInstance({ name: getDatabaseName(databaseName) }).clear(),
+    ...["accountComments", "accountVotes", "accountEdits", "accountDeletedNotifications"].map(
+      (databaseName) => localForage.createInstance({ name: getDatabaseName(databaseName) }).clear(),
     ),
     localForageLru.clearInstance(getDatabaseName("accountCommentsReplies")),
   ]);

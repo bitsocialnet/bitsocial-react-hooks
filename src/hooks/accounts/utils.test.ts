@@ -84,6 +84,36 @@ describe("accounts utils", () => {
       expect(result.current.length).toBe(1);
       expect(result.current[0].cid).toBe("reply6");
     });
+
+    test("excludes notifications present in accountDeletedNotifications", () => {
+      const account = {
+        id: "id1",
+        blockedAddresses: {},
+        blockedCids: {},
+      } as any;
+      const accountCommentsReplies = {
+        reply1: {
+          cid: "reply1",
+          communityAddress: "ok.eth",
+          parentCid: "p1",
+          postCid: "post1",
+          timestamp: 1,
+          markedAsRead: false,
+        },
+        reply2: {
+          cid: "reply2",
+          communityAddress: "ok.eth",
+          parentCid: "p2",
+          postCid: "post2",
+          timestamp: 2,
+          markedAsRead: false,
+        },
+      } as any;
+      const { result } = renderHook(() =>
+        useCalculatedNotifications(account, accountCommentsReplies, { reply2: true }),
+      );
+      expect(result.current.map((n) => n.cid)).toEqual(["reply1"]);
+    });
   });
 
   describe("useCalculatedAccountsNotifications", () => {

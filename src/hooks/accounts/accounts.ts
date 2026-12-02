@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { useCallback, useMemo, useState, useEffect } from "react";
 import isEqual from "../../lib/is-equal";
 import useAccountsStore from "../../stores/accounts";
 import useCommunitiesStore from "../../stores/communities";
@@ -26,6 +26,7 @@ import type {
   UseAccountCommentResult,
   UseIsAccountCommentOptions,
   Comment,
+  NotificationTarget,
   UseNotificationsOptions,
   UseNotificationsResult,
   UseAccountEditsOptions,
@@ -145,10 +146,14 @@ export function useAccount(options?: UseAccountOptions): UseAccountResult {
   const accountCommentsReplies = useAccountsStore(
     (state) => state.accountsCommentsReplies[accountId || ""],
   );
+  const accountDeletedNotifications = useAccountsStore(
+    (state) => state.accountsDeletedNotifications[accountId || ""],
+  );
   const account = useAccountWithCalculatedProperties(
     accountStore,
     accountComments,
     accountCommentsReplies,
+    accountDeletedNotifications,
   );
   log("useAccount", { accountId, account, accountName });
   return account;
@@ -162,10 +167,14 @@ export function useAccounts() {
   const accountsStore = useAccountsStore((state) => state.accounts);
   const accountsComments = useAccountsStore((state) => state.accountsComments);
   const accountsCommentsReplies = useAccountsStore((state) => state.accountsCommentsReplies);
+  const accountsDeletedNotifications = useAccountsStore(
+    (state) => state.accountsDeletedNotifications,
+  );
   const accounts = useAccountsWithCalculatedProperties(
     accountsStore,
     accountsComments,
     accountsCommentsReplies,
+    accountsDeletedNotifications,
   );
   const accountsArray: Account[] = useMemo(() => {
     const accountsArray = [];
@@ -342,8 +351,66 @@ export function useAccountCommunities(
   );
 }
 
+const EMPTY_NOTIFICATION_ERRORS: Error[] = [];
+
+// Passing markAsRead directly as an event handler (e.g. `<button onClick={markAsRead}>`)
+// delivers a DOM Event (possibly from another realm/iframe) or React SyntheticEvent.
+// Treat those like a zero-argument mark-all call.
+const isUiEvent = (value: unknown): boolean => {
+  if (!value || typeof value !== "object") {
+    return false;
+  }
+  if (typeof Event !== "undefined" && value instanceof Event) {
+    return true;
+  }
+  const candidate = value as Record<string, unknown>;
+  // Cross-realm native DOM Event (e.g. click inside a same-origin iframe)
+  if (
+    /^\[object .*Event\]$/.test(Object.prototype.toString.call(value)) &&
+    typeof candidate.preventDefault === "function" &&
+    typeof candidate.type === "string" &&
+    typeof candidate.isTrusted === "boolean"
+  ) {
+    return true;
+  }
+  if (typeof candidate.cid === "string") {
+    return false;
+  }
+  return (
+    typeof candidate.preventDefault === "function" &&
+    typeof candidate.stopPropagation === "function" &&
+    typeof candidate.isDefaultPrevented === "function" &&
+    typeof candidate.isPropagationStopped === "function" &&
+    typeof candidate.nativeEvent === "object" &&
+    candidate.nativeEvent !== null
+  );
+};
+
+const assertNotificationCid = (notification: unknown, actionName: string): string => {
+  if (typeof notification === "string") {
+    assert(
+      notification.length > 0,
+      `useNotifications.${actionName} notification argument is an empty string`,
+    );
+    return notification;
+  }
+  if (
+    notification &&
+    typeof notification === "object" &&
+    typeof (notification as { cid?: unknown }).cid === "string" &&
+    (notification as { cid: string }).cid.length > 0
+  ) {
+    return (notification as { cid: string }).cid;
+  }
+  throw Error(
+    `useNotifications.${actionName} invalid notification argument '${notification}', expected a notification object with a cid or a notification cid string`,
+  );
+};
+
 /**
- * Returns an account's notifications in an array. Unread notifications have a field markedAsRead: false.
+ * Returns an account's notifications in an array along with actions to mark notifications read or
+ * unread and remove them locally from the account's inbox. Unread notifications have
+ * `markedAsRead: false`.
  *
  * @param accountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, return
  * the active account's notifications.
@@ -353,27 +420,102 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
     !options || typeof options === "object",
     `useNotifications options argument '${options}' not an object`,
   );
-  const { accountName } = options || {};
+  const { accountName, onError } = options || {};
   // get state
   const accountId = useAccountId(accountName);
   const account = useAccountsStore((state) => state.accounts[accountId || ""]);
   const accountCommentsReplies = useAccountsStore(
     (state) => state.accountsCommentsReplies[accountId || ""],
   );
+  const accountDeletedNotifications = useAccountsStore(
+    (state) => state.accountsDeletedNotifications[accountId || ""],
+  );
   const accountsActionsInternal = useAccountsStore((state) => state.accountsActionsInternal);
-  const notifications = useCalculatedNotifications(account, accountCommentsReplies);
-  const [errors, setErrors] = useState<Error[]>([]);
+  const notifications = useCalculatedNotifications(
+    account,
+    accountCommentsReplies,
+    accountDeletedNotifications,
+  );
+  const errorAccountKey = accountId ? `id:${accountId}` : `name:${accountName || ""}`;
+  const [errorsByAccountKey, setErrorsByAccountKey] = useState<Record<string, Error[]>>({});
+  const errors = errorsByAccountKey[errorAccountKey] || EMPTY_NOTIFICATION_ERRORS;
 
-  const markAsRead = async () => {
+  const recordError = useCallback((targetAccountKey: string, error: Error) => {
+    setErrorsByAccountKey((current) => ({
+      ...current,
+      [targetAccountKey]: [...(current[targetAccountKey] || []), error],
+    }));
+  }, []);
+
+  const markAsRead = useCallback(
+    async (notification?: NotificationTarget) => {
+      const actionAccountKey = errorAccountKey;
+      try {
+        if (!account) {
+          throw Error("useNotifications cannot mark as read accounts not initalized yet");
+        }
+        if (notification === undefined || isUiEvent(notification)) {
+          await accountsActionsInternal.markNotificationsAsRead(account);
+        } else {
+          const notificationCid = assertNotificationCid(notification, "markAsRead");
+          await accountsActionsInternal.markNotificationAsRead(account, notificationCid);
+        }
+      } catch (e: any) {
+        recordError(actionAccountKey, e);
+        onError?.(e);
+      }
+    },
+    [account, accountsActionsInternal, errorAccountKey, onError, recordError],
+  );
+
+  const markAsUnread = useCallback(
+    async (notification: NotificationTarget) => {
+      const actionAccountKey = errorAccountKey;
+      try {
+        if (!account) {
+          throw Error("useNotifications cannot mark as unread, account not initialized yet");
+        }
+        const notificationCid = assertNotificationCid(notification, "markAsUnread");
+        await accountsActionsInternal.markNotificationAsUnread(account, notificationCid);
+      } catch (e: any) {
+        recordError(actionAccountKey, e);
+        onError?.(e);
+      }
+    },
+    [account, accountsActionsInternal, errorAccountKey, onError, recordError],
+  );
+
+  const deleteNotification = useCallback(
+    async (notification: NotificationTarget) => {
+      const actionAccountKey = errorAccountKey;
+      try {
+        if (!account) {
+          throw Error("useNotifications cannot delete notification, account not initialized yet");
+        }
+        const notificationCid = assertNotificationCid(notification, "deleteNotification");
+        await accountsActionsInternal.deleteNotification(account, notificationCid);
+      } catch (e: any) {
+        recordError(actionAccountKey, e);
+        onError?.(e);
+      }
+    },
+    [account, accountsActionsInternal, errorAccountKey, onError, recordError],
+  );
+
+  const deleteAllNotifications = useCallback(async () => {
+    const actionAccountKey = errorAccountKey;
     try {
       if (!account) {
-        throw Error("useNotifications cannot mark as read accounts not initalized yet");
+        throw Error(
+          "useNotifications cannot delete all notifications, account not initialized yet",
+        );
       }
-      accountsActionsInternal.markNotificationsAsRead(account);
+      await accountsActionsInternal.deleteAllNotifications(account);
     } catch (e: any) {
-      setErrors([...errors, e]);
+      recordError(actionAccountKey, e);
+      onError?.(e);
     }
-  };
+  }, [account, accountsActionsInternal, errorAccountKey, onError, recordError]);
 
   if (account) {
     log("useNotifications", { notifications });
@@ -385,11 +527,22 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
     () => ({
       notifications,
       markAsRead,
+      markAsUnread,
+      deleteNotification,
+      deleteAllNotifications,
       state,
       error: errors[errors.length - 1],
       errors,
     }),
-    [notifications, errors],
+    [
+      notifications,
+      markAsRead,
+      markAsUnread,
+      deleteNotification,
+      deleteAllNotifications,
+      state,
+      errors,
+    ],
   );
 }
 

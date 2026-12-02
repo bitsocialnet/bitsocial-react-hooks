@@ -1348,6 +1348,587 @@ describe("accounts-actions-internal", () => {
       const replies = accountsStore.getState().accountsCommentsReplies[account.id] || {};
       expect(replies["reply-1"]?.markedAsRead).toBe(true);
     });
+
+    test("skips and prunes cross-tab deleted notifications recorded in durable storage", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      await accountsDatabase.addAccountDeletedNotification(account.id, "reply-deleted");
+      accountsStore.setState((s) => ({
+        accountsCommentsReplies: {
+          ...s.accountsCommentsReplies,
+          [account.id]: {
+            "reply-1": { cid: "reply-1", markedAsRead: false, timestamp: 1 },
+            "reply-deleted": { cid: "reply-deleted", markedAsRead: false, timestamp: 2 },
+          },
+        },
+        accountsDeletedNotifications: {
+          ...s.accountsDeletedNotifications,
+          [account.id]: {},
+        },
+      }));
+
+      await accountsActionsInternal.markNotificationsAsRead(account);
+
+      const replies = accountsStore.getState().accountsCommentsReplies[account.id] || {};
+      expect(replies["reply-1"]?.markedAsRead).toBe(true);
+      expect(replies["reply-deleted"]).toBeUndefined();
+      expect(
+        accountsStore.getState().accountsDeletedNotifications[account.id]["reply-deleted"],
+      ).toBe(true);
+
+      // also prunes when the cross-tab deleted notification was the only unread entry
+      await accountsDatabase.addAccountDeletedNotification(account.id, "reply-only-deleted");
+      accountsStore.setState((s) => ({
+        accountsCommentsReplies: {
+          ...s.accountsCommentsReplies,
+          [account.id]: {
+            ...s.accountsCommentsReplies[account.id],
+            "reply-only-deleted": { cid: "reply-only-deleted", markedAsRead: false, timestamp: 3 },
+          },
+        },
+      }));
+
+      await accountsActionsInternal.markNotificationsAsRead(account);
+      expect(
+        accountsStore.getState().accountsCommentsReplies[account.id]["reply-only-deleted"],
+      ).toBeUndefined();
+      expect(
+        accountsStore.getState().accountsDeletedNotifications[account.id]["reply-only-deleted"],
+      ).toBe(true);
+    });
+
+    test("reconciles already-persisted replies into store when a later bulk-read write fails", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      accountsStore.setState((s) => ({
+        accountsCommentsReplies: {
+          ...s.accountsCommentsReplies,
+          [account.id]: {
+            "reply-1": { cid: "reply-1", markedAsRead: false, timestamp: 1 },
+            "reply-2": { cid: "reply-2", markedAsRead: false, timestamp: 2 },
+          },
+        },
+      }));
+
+      const origAddReply = accountsDatabase.addAccountCommentReply;
+      const spy = vi
+        .spyOn(accountsDatabase, "addAccountCommentReply")
+        .mockImplementation(async (accountId, reply) => {
+          if (reply.cid === "reply-2") {
+            throw Error("disk full");
+          }
+          return origAddReply(accountId, reply);
+        });
+
+      try {
+        await expect(accountsActionsInternal.markNotificationsAsRead(account)).rejects.toThrow(
+          "disk full",
+        );
+        const replies = accountsStore.getState().accountsCommentsReplies[account.id];
+        expect(replies["reply-1"]?.markedAsRead).toBe(true);
+        expect(replies["reply-2"]?.markedAsRead).toBe(false);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+  });
+
+  describe("individual notification read, unread and delete actions", () => {
+    beforeEach(async () => {
+      await testUtils.resetDatabasesAndStores();
+    });
+
+    test("markNotificationAsRead and markNotificationAsUnread update only the target reply and persist", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const reply1 = { cid: "reply-1", content: "one", timestamp: 1, markedAsRead: false };
+      const reply2 = { cid: "reply-2", content: "two", timestamp: 2, markedAsRead: false };
+      await accountsDatabase.addAccountCommentReply(account.id, reply1 as any);
+      await accountsDatabase.addAccountCommentReply(account.id, reply2 as any);
+      accountsStore.setState((s) => ({
+        accountsCommentsReplies: {
+          ...s.accountsCommentsReplies,
+          [account.id]: {
+            "reply-1": reply1,
+            "reply-2": reply2,
+          },
+        },
+      }));
+
+      await accountsActionsInternal.markNotificationAsRead(account, "reply-1");
+      expect(
+        accountsStore.getState().accountsCommentsReplies[account.id]["reply-1"]?.markedAsRead,
+      ).toBe(true);
+      expect(
+        accountsStore.getState().accountsCommentsReplies[account.id]["reply-2"]?.markedAsRead,
+      ).toBe(false);
+      let persisted = await accountsDatabase.getAccountCommentsReplies(account.id);
+      expect((persisted as any)["reply-1"]?.markedAsRead).toBe(true);
+      expect((persisted as any)["reply-2"]?.markedAsRead).toBe(false);
+
+      await accountsActionsInternal.markNotificationAsUnread(account, "reply-1");
+      expect(
+        accountsStore.getState().accountsCommentsReplies[account.id]["reply-1"]?.markedAsRead,
+      ).toBe(false);
+      persisted = await accountsDatabase.getAccountCommentsReplies(account.id);
+      expect((persisted as any)["reply-1"]?.markedAsRead).toBe(false);
+    });
+
+    test("deleteNotification persists outside the reply LRU and never resurrects on updates, cross-tab refresh, or LRU clear", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const comment = new Comment({
+        cid: "cid-delete-persist",
+        author: { address: account.author.address },
+        communityAddress: "sub.eth",
+        depth: 0,
+      });
+      await accountsDatabase.addAccountComment(account.id, {
+        cid: "cid-delete-persist",
+        index: 0,
+        accountId: account.id,
+        timestamp: 1,
+        author: { address: account.author.address },
+        communityAddress: "sub.eth",
+      } as any);
+      const reply1 = {
+        cid: "reply-keep",
+        content: "keep",
+        author: { address: "r1" },
+        communityAddress: "sub.eth",
+        parentCid: "cid-delete-persist",
+        timestamp: 10,
+        markedAsRead: false,
+      };
+      const reply2 = {
+        cid: "reply-remove",
+        content: "remove",
+        author: { address: "r2" },
+        communityAddress: "sub.eth",
+        parentCid: "cid-delete-persist",
+        timestamp: 20,
+        markedAsRead: false,
+      };
+      const replyCrossTabDeleted = {
+        cid: "reply-cross-tab-deleted",
+        content: "deleted in another tab",
+        author: { address: "r4" },
+        communityAddress: "sub.eth",
+        parentCid: "cid-delete-persist",
+        timestamp: 25,
+        markedAsRead: false,
+      };
+      await accountsDatabase.addAccountCommentReply(account.id, reply1 as any);
+      await accountsDatabase.addAccountCommentReply(account.id, reply2 as any);
+      await accountsDatabase.addAccountCommentReply(account.id, replyCrossTabDeleted as any);
+      accountsStore.setState((s) => ({
+        accountsComments: {
+          ...s.accountsComments,
+          [account.id]: [
+            {
+              cid: "cid-delete-persist",
+              index: 0,
+              accountId: account.id,
+              timestamp: 1,
+              communityAddress: "sub.eth",
+            },
+          ],
+        },
+        commentCidsToAccountsComments: {
+          "cid-delete-persist": { accountId: account.id, accountCommentIndex: 0 },
+        },
+        accountsCommentsReplies: {
+          ...s.accountsCommentsReplies,
+          [account.id]: {
+            "reply-keep": reply1,
+            "reply-remove": reply2,
+            "reply-cross-tab-deleted": replyCrossTabDeleted,
+          },
+        },
+      }));
+
+      await accountsActionsInternal.deleteNotification(account, "reply-remove");
+      // marking a deleted notification unread must not resurrect it
+      await accountsActionsInternal.markNotificationAsUnread(account, "reply-remove");
+      await accountsActionsInternal.markNotificationAsRead(account, "reply-remove");
+
+      expect(
+        accountsStore.getState().accountsCommentsReplies[account.id]["reply-remove"],
+      ).toBeUndefined();
+      expect(
+        accountsStore.getState().accountsDeletedNotifications[account.id]["reply-remove"],
+      ).toBe(true);
+      expect(
+        accountsStore.getState().accountsCommentsReplies[account.id]["reply-keep"],
+      ).toBeDefined();
+      // protocol account comment history is untouched
+      expect(accountsStore.getState().accountsComments[account.id].length).toBe(1);
+
+      const persistedReplies = await accountsDatabase.getAccountCommentsReplies(account.id);
+      expect((persistedReplies as any)["reply-remove"]).toBeUndefined();
+      const persistedDeleted = await accountsDatabase.getAccountDeletedNotifications(account.id);
+      expect(persistedDeleted["reply-remove"]).toBe(true);
+
+      // simulate another tab deleting reply-cross-tab-deleted directly in durable storage
+      await accountsDatabase.addAccountDeletedNotification(account.id, "reply-cross-tab-deleted");
+      // simulate LRU eviction clearing the entire reply cache while durable deleted markers survive
+      const localForageLru = (await import("../../lib/localforage-lru")).default;
+      await localForageLru.clearInstance(
+        accountsDatabase.getPerAccountDatabaseName("accountCommentsReplies", account.id),
+      );
+      expect(await accountsDatabase.getAccountDeletedNotifications(account.id)).toEqual({
+        "reply-remove": true,
+        "reply-cross-tab-deleted": true,
+      });
+
+      // refreshing the parent comment keeps both locally and cross-tab deleted replies hidden
+      // while adding fresh replies
+      await accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(
+        comment,
+        account,
+        0,
+      );
+      await act(async () => {
+        comment.emit("update", {
+          cid: "cid-delete-persist",
+          author: { address: account.author.address },
+          communityAddress: "sub.eth",
+          depth: 0,
+          replies: {
+            pages: {
+              page1: {
+                comments: [
+                  reply1,
+                  reply2,
+                  replyCrossTabDeleted,
+                  {
+                    cid: "reply-new",
+                    content: "fresh",
+                    author: { address: "r3" },
+                    communityAddress: "sub.eth",
+                    parentCid: "cid-delete-persist",
+                    timestamp: 30,
+                  },
+                ],
+              },
+            },
+          },
+        });
+      });
+
+      await vi.waitFor(() => {
+        const afterRefresh = accountsStore.getState().accountsCommentsReplies[account.id];
+        expect(afterRefresh["reply-new"]?.markedAsRead).toBe(false);
+        expect(afterRefresh["reply-remove"]).toBeUndefined();
+        expect(afterRefresh["reply-cross-tab-deleted"]).toBeUndefined();
+      });
+      expect(
+        accountsStore.getState().accountsDeletedNotifications[account.id][
+          "reply-cross-tab-deleted"
+        ],
+      ).toBe(true);
+    });
+
+    test("reply refresh continues persisting remaining replies when one reply write fails", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const comment = new Comment({
+        cid: "cid-partial-refresh",
+        author: { address: account.author.address },
+        communityAddress: "sub.eth",
+        depth: 0,
+      });
+      await accountsDatabase.addAccountComment(account.id, {
+        cid: "cid-partial-refresh",
+        index: 0,
+        accountId: account.id,
+        timestamp: 1,
+        author: { address: account.author.address },
+        communityAddress: "sub.eth",
+      } as any);
+      accountsStore.setState((s) => ({
+        accountsComments: {
+          ...s.accountsComments,
+          [account.id]: [
+            {
+              cid: "cid-partial-refresh",
+              index: 0,
+              accountId: account.id,
+              timestamp: 1,
+              communityAddress: "sub.eth",
+            },
+          ],
+        },
+        commentCidsToAccountsComments: {
+          "cid-partial-refresh": { accountId: account.id, accountCommentIndex: 0 },
+        },
+        accountsCommentsReplies: {
+          ...s.accountsCommentsReplies,
+          [account.id]: {},
+        },
+      }));
+
+      const origAddReply = accountsDatabase.addAccountCommentReply;
+      const spy = vi
+        .spyOn(accountsDatabase, "addAccountCommentReply")
+        .mockImplementation(async (accountId, reply) => {
+          if (reply.cid === "reply-fail") {
+            throw Error("write error");
+          }
+          return origAddReply(accountId, reply);
+        });
+
+      try {
+        await accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(
+          comment,
+          account,
+          0,
+        );
+        await act(async () => {
+          comment.emit("update", {
+            cid: "cid-partial-refresh",
+            author: { address: account.author.address },
+            communityAddress: "sub.eth",
+            depth: 0,
+            replies: {
+              pages: {
+                page1: {
+                  comments: [
+                    {
+                      cid: "reply-a",
+                      communityAddress: "sub.eth",
+                      parentCid: "cid-partial-refresh",
+                      timestamp: 1,
+                    },
+                    {
+                      cid: "reply-fail",
+                      communityAddress: "sub.eth",
+                      parentCid: "cid-partial-refresh",
+                      timestamp: 2,
+                    },
+                    {
+                      cid: "reply-c",
+                      communityAddress: "sub.eth",
+                      parentCid: "cid-partial-refresh",
+                      timestamp: 3,
+                    },
+                  ],
+                },
+              },
+            },
+          });
+        });
+
+        await vi.waitFor(() => {
+          const replies = accountsStore.getState().accountsCommentsReplies[account.id];
+          expect(replies["reply-a"]).toBeDefined();
+          expect(replies["reply-fail"]).toBeDefined();
+          expect(replies["reply-c"]).toBeDefined();
+        });
+        const persistedReplies = await accountsDatabase.getAccountCommentsReplies(account.id);
+        expect((persistedReplies as any)["reply-a"]).toBeDefined();
+        expect((persistedReplies as any)["reply-c"]).toBeDefined();
+        expect((persistedReplies as any)["reply-fail"]).toBeUndefined();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    test("deleteNotification does not hide reply when durable deletion write fails", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const reply = { cid: "reply-durable-fail", timestamp: 1, markedAsRead: false };
+      accountsStore.setState((s) => ({
+        accountsCommentsReplies: {
+          ...s.accountsCommentsReplies,
+          [account.id]: { "reply-durable-fail": reply },
+        },
+      }));
+
+      const spy = vi
+        .spyOn(accountsDatabase, "addAccountDeletedNotification")
+        .mockRejectedValueOnce(Error("storage quota exceeded"));
+
+      try {
+        await expect(
+          accountsActionsInternal.deleteNotification(account, "reply-durable-fail"),
+        ).rejects.toThrow("storage quota exceeded");
+        expect(
+          accountsStore.getState().accountsCommentsReplies[account.id]["reply-durable-fail"],
+        ).toEqual(reply);
+        expect(
+          accountsStore.getState().accountsDeletedNotifications[account.id]?.["reply-durable-fail"],
+        ).toBeUndefined();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    test("deleteAllNotifications deletes all active replies for the target account only and reconciles partial failures", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      accountsStore.setState((s) => ({
+        accountsCommentsReplies: {
+          ...s.accountsCommentsReplies,
+          [account.id]: {
+            "reply-1": { cid: "reply-1", timestamp: 1, markedAsRead: false },
+            "reply-2": { cid: "reply-2", timestamp: 2, markedAsRead: true },
+          },
+          "other-account": {
+            "reply-other": { cid: "reply-other", timestamp: 3, markedAsRead: false },
+          },
+        },
+      }));
+
+      const origAddDeleted = accountsDatabase.addAccountDeletedNotification;
+      const spy = vi
+        .spyOn(accountsDatabase, "addAccountDeletedNotification")
+        .mockImplementationOnce((accountId, cid) => origAddDeleted(accountId, cid))
+        .mockRejectedValueOnce(Error("second delete failed"));
+
+      try {
+        await expect(accountsActionsInternal.deleteAllNotifications(account)).rejects.toThrow(
+          "second delete failed",
+        );
+        // first deletion succeeded and is already reconciled into store; second stays for retry
+        expect(
+          accountsStore.getState().accountsCommentsReplies[account.id]["reply-1"],
+        ).toBeUndefined();
+        expect(accountsStore.getState().accountsDeletedNotifications[account.id]["reply-1"]).toBe(
+          true,
+        );
+        expect(
+          accountsStore.getState().accountsCommentsReplies[account.id]["reply-2"],
+        ).toBeDefined();
+      } finally {
+        spy.mockRestore();
+      }
+
+      // retry finishes the remaining deletion without touching other accounts
+      await accountsActionsInternal.deleteAllNotifications(account);
+      expect(accountsStore.getState().accountsCommentsReplies[account.id]).toEqual({});
+      expect(accountsStore.getState().accountsDeletedNotifications[account.id]).toEqual({
+        "reply-1": true,
+        "reply-2": true,
+      });
+      expect(
+        accountsStore.getState().accountsCommentsReplies["other-account"]["reply-other"],
+      ).toBeDefined();
+    });
+
+    test("blocks new notification mutations while account deletion or store reset is active", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      accountsStore.setState((s) => ({
+        accountsCommentsReplies: {
+          ...s.accountsCommentsReplies,
+          [account.id]: {
+            "reply-block": { cid: "reply-block", timestamp: 1, markedAsRead: false },
+          },
+        },
+      }));
+
+      accountsActionsInternal.beginDeletingAccountNotifications(account.id);
+      try {
+        await expect(
+          accountsActionsInternal.markNotificationAsRead(account, "reply-block"),
+        ).rejects.toThrow(/unavailable for notification updates/i);
+        expect(
+          accountsStore.getState().accountsCommentsReplies[account.id]["reply-block"]?.markedAsRead,
+        ).toBe(false);
+      } finally {
+        accountsActionsInternal.endDeletingAccountNotifications(account.id);
+      }
+
+      accountsActionsInternal.beginResettingAccountNotifications();
+      accountsActionsInternal.beginResettingAccountNotifications();
+      try {
+        accountsActionsInternal.endResettingAccountNotifications();
+        // overlapping reset keeps admission closed until every active reset finishes
+        await expect(accountsActionsInternal.deleteAllNotifications(account)).rejects.toThrow(
+          /unavailable for notification updates/i,
+        );
+        expect(
+          accountsStore.getState().accountsCommentsReplies[account.id]["reply-block"],
+        ).toBeDefined();
+      } finally {
+        accountsActionsInternal.endResettingAccountNotifications();
+      }
+    });
+
+    test("serializes overlapping read, unread and delete mutations in call order", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const reply = { cid: "reply-race", content: "race", timestamp: 1, markedAsRead: false };
+      await accountsDatabase.addAccountCommentReply(account.id, reply as any);
+      accountsStore.setState((s) => ({
+        accountsCommentsReplies: {
+          ...s.accountsCommentsReplies,
+          [account.id]: {
+            "reply-race": reply,
+          },
+        },
+      }));
+
+      const origAddReply = accountsDatabase.addAccountCommentReply;
+      let releaseFirstWrite!: () => void;
+      const firstWriteGate = new Promise<void>((resolve) => {
+        releaseFirstWrite = resolve;
+      });
+      const recordedReplyWrites: boolean[] = [];
+      let callCount = 0;
+      const addReplySpy = vi
+        .spyOn(accountsDatabase, "addAccountCommentReply")
+        .mockImplementation(async (accountId, replyArg) => {
+          callCount++;
+          recordedReplyWrites.push(replyArg.markedAsRead);
+          if (callCount === 1) {
+            await firstWriteGate;
+          }
+          return origAddReply(accountId, replyArg);
+        });
+
+      const launchedPromises: Promise<unknown>[] = [];
+      try {
+        const readPromise = accountsActionsInternal.markNotificationAsRead(account, "reply-race");
+        const unreadPromise = accountsActionsInternal.markNotificationAsUnread(
+          account,
+          "reply-race",
+        );
+        const deletePromise = accountsActionsInternal.deleteNotification(account, "reply-race");
+        launchedPromises.push(readPromise, unreadPromise, deletePromise);
+
+        await vi.waitFor(() => expect(callCount).toBe(1));
+        releaseFirstWrite();
+        await Promise.all(launchedPromises);
+
+        expect(recordedReplyWrites).toEqual([true, false]);
+        expect(
+          accountsStore.getState().accountsCommentsReplies[account.id]["reply-race"],
+        ).toBeUndefined();
+        expect(
+          accountsStore.getState().accountsDeletedNotifications[account.id]["reply-race"],
+        ).toBe(true);
+        const persistedReplies = await accountsDatabase.getAccountCommentsReplies(account.id);
+        expect((persistedReplies as any)["reply-race"]).toBeUndefined();
+        const persistedDeleted = await accountsDatabase.getAccountDeletedNotifications(account.id);
+        expect(persistedDeleted["reply-race"]).toBe(true);
+      } finally {
+        releaseFirstWrite();
+        await Promise.allSettled(launchedPromises);
+        addReplySpy.mockRestore();
+      }
+    });
+
+    test("validates arguments on individual and bulk notification actions", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      await expect(
+        accountsActionsInternal.markNotificationAsRead({} as any, "reply-1"),
+      ).rejects.toThrow(/invalid account argument/i);
+      await expect(accountsActionsInternal.markNotificationAsRead(account, "")).rejects.toThrow(
+        /invalid notificationCid argument/i,
+      );
+      await expect(
+        accountsActionsInternal.markNotificationAsUnread(account, "" as any),
+      ).rejects.toThrow(/invalid notificationCid argument/i);
+      await expect(
+        accountsActionsInternal.deleteNotification(account, undefined as any),
+      ).rejects.toThrow(/invalid notificationCid argument/i);
+      await expect(accountsActionsInternal.deleteAllNotifications({} as any)).rejects.toThrow(
+        /invalid account argument/i,
+      );
+    });
   });
 
   describe("addCommunityRoleToAccountsCommunities", () => {

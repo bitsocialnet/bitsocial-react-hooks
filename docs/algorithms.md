@@ -4,7 +4,7 @@
 
 On startup, and every time a comment is created, it is added to the AccountsComments store and database. On the comment challengeverification event, the comment CID is received from the community owner, and we can start listening to comment update events, and update the store and database every time. Sometimes the user closes the page and the challengeverification event is never received, so every time a comment, community or community page is fetched, we awkwardly check to see if it has one of our own comment with a missing CID, and update it if found.
 
-AccountsCommentsReplies are found on the comment update events and are stored in a last rencently used database and have the field "markedAsRead" once read. `useAccountNotifications` uses the AccountsCommentsReplies to compile the read/unread notifications. TODO: add notifications for upvotes e.g. "Your comment has 10 upvotes".
+AccountsCommentsReplies are found on the comment update events and are stored in a last recently used database with `markedAsRead` tracking read/unread state, while locally deleted notification CIDs are persisted separately in a durable per-account `accountDeletedNotifications` store so deleted notifications stay hidden across reloads, LRU rotations, and comment refreshes without altering protocol comments. `useNotifications` uses AccountsCommentsReplies and AccountsDeletedNotifications to compile the visible read/unread notifications and expose bulk and per-notification actions. TODO: add notifications for upvotes e.g. "Your comment has 10 upvotes".
 
 #### Feed pages and infinite scrolling
 

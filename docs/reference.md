@@ -116,7 +116,7 @@ useAccountVote({commentCid: string}): Vote // know if you already voted on some 
 useAccountEdits({filer: AccountPublicationsFilter}):  {accountEdits: AccountEdit[]}
 useAccountCommunities(): {accountCommunities: {[communityAddress: string]: AccountCommunity}, onlyIfCached?: boolean}
 useAccounts(): Account[]
-useNotifications(): {notifications: Notification[], markAsRead: Function}
+useNotifications(): {notifications: Notification[], markAsRead: (notification?: Notification | string) => Promise<void>, markAsUnread: (notification: Notification | string) => Promise<void>, deleteNotification: (notification: Notification | string) => Promise<void>, deleteAllNotifications: () => Promise<void>}
 ```
 
 #### Comments Hooks
@@ -1376,12 +1376,30 @@ const isMyOwnComment = account?.author.address === comment?.author.address;
 
 #### Get account notifications
 
+`useNotifications` returns the account's notifications (newest first) along with read/unread and local removal actions. Call `markAsRead()` with no argument to mark every unread notification as read, or pass a notification object (or its `cid`) to `markAsRead`, `markAsUnread`, or `deleteNotification` to act on one notification. `deleteNotification` and `deleteAllNotifications` only remove notifications locally from the account's inbox and persist durable per-account deletion markers outside the bounded reply cache so deleted notifications stay hidden across reloads, LRU rotations, and comment refreshes; they never delete protocol comments.
+
 ```jsx
-const { notifications, markAsRead } = useNotifications();
+const {
+  notifications,
+  markAsRead,
+  markAsUnread,
+  deleteNotification,
+  deleteAllNotifications,
+} = useNotifications();
 for (const notification of notifications) {
   console.log(notification);
 }
+
+// mark one notification as read or unread, or delete it locally (accepts a notification object or its cid)
+if (notifications[0]) {
+  await markAsRead(notifications[0]);
+  await markAsUnread(notifications[0].cid);
+  await deleteNotification(notifications[0]);
+}
+
+// mark all unread notifications as read or clear all notifications locally from the inbox
 await markAsRead();
+await deleteAllNotifications();
 
 const johnsNotifications = useNotifications({ accountName: "John" });
 for (const notification of johnsNotifications.notifications) {

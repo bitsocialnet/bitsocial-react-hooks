@@ -14,6 +14,8 @@ import {
   AccountsComments,
   AccountCommentReply,
   AccountsCommentsReplies,
+  AccountDeletedNotifications,
+  AccountsDeletedNotifications,
   AccountEdit,
   AccountEditsSummary,
 } from "../../types";
@@ -571,6 +573,9 @@ const removeAccountUnqueued = async (account: Account) => {
   const accountCommentsRepliesDatabase = getAccountCommentsRepliesDatabase(account.id);
   await accountCommentsRepliesDatabase.clear();
 
+  const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(account.id);
+  await accountDeletedNotificationsDatabase.clear();
+
   const accountEditsDatabase = getAccountEditsDatabase(account.id);
   await accountEditsDatabase.clear();
 };
@@ -909,13 +914,20 @@ const addAccountCommentReply = async (accountId: string, reply: AccountCommentRe
   await accountCommentsRepliesDatabase.setItem(reply.cid, utils.clone(reply));
 };
 
+const removeAccountCommentReply = async (accountId: string, replyCid: string) => {
+  const accountCommentsRepliesDatabase = getAccountCommentsRepliesDatabase(accountId);
+  await accountCommentsRepliesDatabase.removeItem(replyCid);
+};
+
 const getAccountCommentsReplies = async (accountId: string) => {
   const accountCommentsRepliesDatabase = getAccountCommentsRepliesDatabase(accountId);
   const accountCommentsRepliesEntries = await accountCommentsRepliesDatabase.entries();
   const replies = {};
   for (const [, reply] of accountCommentsRepliesEntries) {
-    // @ts-ignore
-    replies[reply.cid] = reply;
+    if (reply?.cid) {
+      // @ts-ignore
+      replies[reply.cid] = reply;
+    }
   }
   return replies;
 };
@@ -935,6 +947,68 @@ const getAccountsCommentsReplies = async (accountIds: string[]) => {
     accountsCommentsReplies[accountId] = accountsCommentsRepliesArray[i];
   }
   return accountsCommentsReplies;
+};
+
+// Durable per-account store for locally deleted notification CIDs, separate from the bounded
+// accountCommentsReplies LRU so deleted notifications are never evicted by cache rotation or
+// overwritten by a live reply write from another tab.
+const accountsDeletedNotificationsDatabases: any = {};
+const getAccountDeletedNotificationsDatabase = (accountId: string) => {
+  assert(
+    accountId && typeof accountId === "string",
+    `getAccountDeletedNotificationsDatabase '${accountId}' not a string`,
+  );
+  if (!accountsDeletedNotificationsDatabases[accountId]) {
+    accountsDeletedNotificationsDatabases[accountId] = localForage.createInstance({
+      name: getPerAccountDatabaseName("accountDeletedNotifications", accountId),
+    });
+  }
+  return accountsDeletedNotificationsDatabases[accountId];
+};
+
+const addAccountDeletedNotification = async (accountId: string, replyCid: string) => {
+  assert(
+    typeof replyCid === "string" && replyCid.length > 0,
+    `addAccountDeletedNotification invalid replyCid '${replyCid}'`,
+  );
+  const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(accountId);
+  await accountDeletedNotificationsDatabase.setItem(replyCid, true);
+};
+
+const isAccountNotificationDeleted = async (accountId: string, replyCid: string) => {
+  const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(accountId);
+  return (await accountDeletedNotificationsDatabase.getItem(replyCid)) === true;
+};
+
+const getAccountDeletedNotifications = async (
+  accountId: string,
+): Promise<AccountDeletedNotifications> => {
+  const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(accountId);
+  const replyCids: string[] = await accountDeletedNotificationsDatabase.keys();
+  const deletedNotifications: AccountDeletedNotifications = {};
+  for (const replyCid of replyCids) {
+    if (replyCid) {
+      deletedNotifications[replyCid] = true;
+    }
+  }
+  return deletedNotifications;
+};
+
+const getAccountsDeletedNotifications = async (
+  accountIds: string[],
+): Promise<AccountsDeletedNotifications> => {
+  assert(
+    Array.isArray(accountIds),
+    `getAccountsDeletedNotifications invalid accountIds '${accountIds}' not an array`,
+  );
+  const deletedNotificationsArray = await Promise.all(
+    accountIds.map((accountId) => getAccountDeletedNotifications(accountId)),
+  );
+  const accountsDeletedNotifications: AccountsDeletedNotifications = {};
+  for (const [i, accountId] of accountIds.entries()) {
+    accountsDeletedNotifications[accountId] = deletedNotificationsArray[i];
+  }
+  return accountsDeletedNotifications;
 };
 
 const accountsEditsDatabases: any = {};
@@ -1211,8 +1285,13 @@ const database = {
   getAccounts,
   getAccount,
   addAccountCommentReply,
+  removeAccountCommentReply,
   getAccountCommentsReplies,
   getAccountsCommentsReplies,
+  addAccountDeletedNotification,
+  isAccountNotificationDeleted,
+  getAccountDeletedNotifications,
+  getAccountsDeletedNotifications,
   getAccountsEdits,
   getAccountEdits,
   getAccountsEditsSummaries,

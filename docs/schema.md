@@ -96,6 +96,9 @@ Challenge {
   AccountsCommentsReplies (each database named accountCommentsReplies-[accountId]) {
     [commentCid: string]: AccountCommentReply // keep replies to own account comments in a separate last recently used database because they should be cached for a different amount of time than regular comments and account comments
   }
+  AccountsDeletedNotifications (each database named accountDeletedNotifications-[accountId]) {
+    [commentCid: string]: true // durable local deletion markers kept outside the bounded reply LRU so deleted notifications stay hidden across reloads and refreshes without deleting protocol comments
+  }
   AccountsVotes (each database named accountVotes-[accountId]) {
     [commentCid: string]: AccountVote
   }

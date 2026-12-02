@@ -11,7 +11,13 @@ const cacheDatabaseNames = ["communities", "comments", "communitiesPages", "repl
   (name) => [`bitsocialReactHooks-${name}`, `bitsocialReactHooks-${name}2`],
 );
 const getAccountDatabaseNames = (accountId: string) =>
-  ["accountComments", "accountVotes", "accountEdits", "accountCommentsReplies"]
+  [
+    "accountComments",
+    "accountVotes",
+    "accountEdits",
+    "accountDeletedNotifications",
+    "accountCommentsReplies",
+  ]
     .map((name) => accountsDatabase.getPerAccountDatabaseName(name, accountId))
     .flatMap((name) => (name.includes("accountCommentsReplies") ? [name, name + "2"] : [name]));
 const accountsDatabaseNames = [

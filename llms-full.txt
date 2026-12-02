@@ -254,7 +254,7 @@ useAccountVote({commentCid: string}): Vote // know if you already voted on some 
 useAccountEdits({filer: AccountPublicationsFilter}):  {accountEdits: AccountEdit[]}
 useAccountCommunities(): {accountCommunities: {[communityAddress: string]: AccountCommunity}, onlyIfCached?: boolean}
 useAccounts(): Account[]
-useNotifications(): {notifications: Notification[], markAsRead: Function}
+useNotifications(): {notifications: Notification[], markAsRead: (notification?: Notification | string) => Promise<void>, markAsUnread: (notification: Notification | string) => Promise<void>, deleteNotification: (notification: Notification | string) => Promise<void>, deleteAllNotifications: () => Promise<void>}
 ```
 
 #### Comments Hooks
@@ -1514,12 +1514,30 @@ const isMyOwnComment = account?.author.address === comment?.author.address;
 
 #### Get account notifications
 
+`useNotifications` returns the account's notifications (newest first) along with read/unread and local removal actions. Call `markAsRead()` with no argument to mark every unread notification as read, or pass a notification object (or its `cid`) to `markAsRead`, `markAsUnread`, or `deleteNotification` to act on one notification. `deleteNotification` and `deleteAllNotifications` only remove notifications locally from the account's inbox and persist durable per-account deletion markers outside the bounded reply cache so deleted notifications stay hidden across reloads, LRU rotations, and comment refreshes; they never delete protocol comments.
+
 ```jsx
-const { notifications, markAsRead } = useNotifications();
+const {
+  notifications,
+  markAsRead,
+  markAsUnread,
+  deleteNotification,
+  deleteAllNotifications,
+} = useNotifications();
 for (const notification of notifications) {
   console.log(notification);
 }
+
+// mark one notification as read or unread, or delete it locally (accepts a notification object or its cid)
+if (notifications[0]) {
+  await markAsRead(notifications[0]);
+  await markAsUnread(notifications[0].cid);
+  await deleteNotification(notifications[0]);
+}
+
+// mark all unread notifications as read or clear all notifications locally from the inbox
 await markAsRead();
+await deleteAllNotifications();
 
 const johnsNotifications = useNotifications({ accountName: "John" });
 for (const notification of johnsNotifications.notifications) {
@@ -2401,7 +2419,7 @@ Source: https://github.com/bitsocialnet/bitsocial-react-hooks/blob/master/docs/a
 
 On startup, and every time a comment is created, it is added to the AccountsComments store and database. On the comment challengeverification event, the comment CID is received from the community owner, and we can start listening to comment update events, and update the store and database every time. Sometimes the user closes the page and the challengeverification event is never received, so every time a comment, community or community page is fetched, we awkwardly check to see if it has one of our own comment with a missing CID, and update it if found.
 
-AccountsCommentsReplies are found on the comment update events and are stored in a last rencently used database and have the field "markedAsRead" once read. `useAccountNotifications` uses the AccountsCommentsReplies to compile the read/unread notifications. TODO: add notifications for upvotes e.g. "Your comment has 10 upvotes".
+AccountsCommentsReplies are found on the comment update events and are stored in a last recently used database with `markedAsRead` tracking read/unread state, while locally deleted notification CIDs are persisted separately in a durable per-account `accountDeletedNotifications` store so deleted notifications stay hidden across reloads, LRU rotations, and comment refreshes without altering protocol comments. `useNotifications` uses AccountsCommentsReplies and AccountsDeletedNotifications to compile the visible read/unread notifications and expose bulk and per-notification actions. TODO: add notifications for upvotes e.g. "Your comment has 10 upvotes".
 
 #### Feed pages and infinite scrolling
 
@@ -3600,6 +3618,9 @@ Challenge {
   AccountsCommentsReplies (each database named accountCommentsReplies-[accountId]) {
     [commentCid: string]: AccountCommentReply // keep replies to own account comments in a separate last recently used database because they should be cached for a different amount of time than regular comments and account comments
   }
+  AccountsDeletedNotifications (each database named accountDeletedNotifications-[accountId]) {
+    [commentCid: string]: true // durable local deletion markers kept outside the bounded reply LRU so deleted notifications stay hidden across reloads and refreshes without deleting protocol comments
+  }
   AccountsVotes (each database named accountVotes-[accountId]) {
     [commentCid: string]: AccountVote
   }
@@ -4072,6 +4093,15 @@ Native references: [Codex hooks](https://learn.chatgpt.com/docs/hooks), [Claude 
 Source: https://github.com/bitsocialnet/bitsocial-react-hooks/blob/master/CHANGELOG.md
 
 ```markdown
+## [0.4.3](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.4.2...v0.4.3) (2026-11-26)
+
+
+### Bug Fixes
+
+* **deps:** upgrade pkc-js to 0.0.163, keep account wallets out of other signers' publications, and prepare 0.4.3 ([#205](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/205)) ([b5e1818](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/b5e18184041373f7915b24201376d3afff2d2bed)), closes [#606](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/606) [#586](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/586)
+
+
+
 ## [0.4.2](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.4.1...v0.4.2) (2026-11-25)
 
 

@@ -69,6 +69,10 @@ describe("accounts-store", () => {
       ).toBe("function");
       expect(typeof state.accountsActionsInternal?.addCidToAccountComment).toBe("function");
       expect(typeof state.accountsActionsInternal?.markNotificationsAsRead).toBe("function");
+      expect(typeof state.accountsActionsInternal?.markNotificationAsRead).toBe("function");
+      expect(typeof state.accountsActionsInternal?.markNotificationAsUnread).toBe("function");
+      expect(typeof state.accountsActionsInternal?.deleteNotification).toBe("function");
+      expect(typeof state.accountsActionsInternal?.deleteAllNotifications).toBe("function");
       expect(typeof state.accountsActionsInternal?.addCommunityRoleToAccountsCommunities).toBe(
         "function",
       );
