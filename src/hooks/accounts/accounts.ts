@@ -354,7 +354,8 @@ export function useAccountCommunities(
 const EMPTY_NOTIFICATION_ERRORS: Error[] = [];
 
 // Passing markAsRead directly as an event handler (e.g. `<button onClick={markAsRead}>`)
-// delivers a DOM Event or React SyntheticEvent. Treat those like a zero-argument mark-all call.
+// delivers a DOM Event (possibly from another realm/iframe) or React SyntheticEvent.
+// Treat those like a zero-argument mark-all call.
 const isUiEvent = (value: unknown): boolean => {
   if (!value || typeof value !== "object") {
     return false;
@@ -363,6 +364,15 @@ const isUiEvent = (value: unknown): boolean => {
     return true;
   }
   const candidate = value as Record<string, unknown>;
+  // Cross-realm native DOM Event (e.g. click inside a same-origin iframe)
+  if (
+    /^\[object .*Event\]$/.test(Object.prototype.toString.call(value)) &&
+    typeof candidate.preventDefault === "function" &&
+    typeof candidate.type === "string" &&
+    typeof candidate.isTrusted === "boolean"
+  ) {
+    return true;
+  }
   if (typeof candidate.cid === "string") {
     return false;
   }
@@ -426,7 +436,7 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
     accountCommentsReplies,
     accountDeletedNotifications,
   );
-  const errorAccountKey = accountId || accountName || "";
+  const errorAccountKey = accountId ? `id:${accountId}` : `name:${accountName || ""}`;
   const [errorsByAccountKey, setErrorsByAccountKey] = useState<Record<string, Error[]>>({});
   const errors = errorsByAccountKey[errorAccountKey] || EMPTY_NOTIFICATION_ERRORS;
 

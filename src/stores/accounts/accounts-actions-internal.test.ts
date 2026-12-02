@@ -1349,7 +1349,7 @@ describe("accounts-actions-internal", () => {
       expect(replies["reply-1"]?.markedAsRead).toBe(true);
     });
 
-    test("skips deleted notifications recorded in accountsDeletedNotifications", async () => {
+    test("skips and prunes cross-tab deleted notifications recorded in durable storage", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       await accountsDatabase.addAccountDeletedNotification(account.id, "reply-deleted");
       accountsStore.setState((s) => ({
@@ -1362,7 +1362,7 @@ describe("accounts-actions-internal", () => {
         },
         accountsDeletedNotifications: {
           ...s.accountsDeletedNotifications,
-          [account.id]: { "reply-deleted": true },
+          [account.id]: {},
         },
       }));
 
@@ -1370,7 +1370,30 @@ describe("accounts-actions-internal", () => {
 
       const replies = accountsStore.getState().accountsCommentsReplies[account.id] || {};
       expect(replies["reply-1"]?.markedAsRead).toBe(true);
-      expect(replies["reply-deleted"]?.markedAsRead).toBe(false);
+      expect(replies["reply-deleted"]).toBeUndefined();
+      expect(
+        accountsStore.getState().accountsDeletedNotifications[account.id]["reply-deleted"],
+      ).toBe(true);
+
+      // also prunes when the cross-tab deleted notification was the only unread entry
+      await accountsDatabase.addAccountDeletedNotification(account.id, "reply-only-deleted");
+      accountsStore.setState((s) => ({
+        accountsCommentsReplies: {
+          ...s.accountsCommentsReplies,
+          [account.id]: {
+            ...s.accountsCommentsReplies[account.id],
+            "reply-only-deleted": { cid: "reply-only-deleted", markedAsRead: false, timestamp: 3 },
+          },
+        },
+      }));
+
+      await accountsActionsInternal.markNotificationsAsRead(account);
+      expect(
+        accountsStore.getState().accountsCommentsReplies[account.id]["reply-only-deleted"],
+      ).toBeUndefined();
+      expect(
+        accountsStore.getState().accountsDeletedNotifications[account.id]["reply-only-deleted"],
+      ).toBe(true);
     });
 
     test("reconciles already-persisted replies into store when a later bulk-read write fails", async () => {
@@ -1694,9 +1717,13 @@ describe("accounts-actions-internal", () => {
         await vi.waitFor(() => {
           const replies = accountsStore.getState().accountsCommentsReplies[account.id];
           expect(replies["reply-a"]).toBeDefined();
+          expect(replies["reply-fail"]).toBeDefined();
           expect(replies["reply-c"]).toBeDefined();
-          expect(replies["reply-fail"]).toBeUndefined();
         });
+        const persistedReplies = await accountsDatabase.getAccountCommentsReplies(account.id);
+        expect((persistedReplies as any)["reply-a"]).toBeDefined();
+        expect((persistedReplies as any)["reply-c"]).toBeDefined();
+        expect((persistedReplies as any)["reply-fail"]).toBeUndefined();
       } finally {
         spy.mockRestore();
       }
@@ -1806,7 +1833,10 @@ describe("accounts-actions-internal", () => {
       }
 
       accountsActionsInternal.beginResettingAccountNotifications();
+      accountsActionsInternal.beginResettingAccountNotifications();
       try {
+        accountsActionsInternal.endResettingAccountNotifications();
+        // overlapping reset keeps admission closed until every active reset finishes
         await expect(accountsActionsInternal.deleteAllNotifications(account)).rejects.toThrow(
           /unavailable for notification updates/i,
         );
@@ -1832,7 +1862,10 @@ describe("accounts-actions-internal", () => {
       }));
 
       const origAddReply = accountsDatabase.addAccountCommentReply;
-      let releaseFirstWrite: (() => void) | undefined;
+      let releaseFirstWrite!: () => void;
+      const firstWriteGate = new Promise<void>((resolve) => {
+        releaseFirstWrite = resolve;
+      });
       const recordedReplyWrites: boolean[] = [];
       let callCount = 0;
       const addReplySpy = vi
@@ -1841,9 +1874,7 @@ describe("accounts-actions-internal", () => {
           callCount++;
           recordedReplyWrites.push(replyArg.markedAsRead);
           if (callCount === 1) {
-            await new Promise<void>((resolve) => {
-              releaseFirstWrite = resolve;
-            });
+            await firstWriteGate;
           }
           return origAddReply(accountId, replyArg);
         });
@@ -1859,8 +1890,7 @@ describe("accounts-actions-internal", () => {
         launchedPromises.push(readPromise, unreadPromise, deletePromise);
 
         await vi.waitFor(() => expect(callCount).toBe(1));
-        releaseFirstWrite?.();
-        releaseFirstWrite = undefined;
+        releaseFirstWrite();
         await Promise.all(launchedPromises);
 
         expect(recordedReplyWrites).toEqual([true, false]);
@@ -1875,7 +1905,7 @@ describe("accounts-actions-internal", () => {
         const persistedDeleted = await accountsDatabase.getAccountDeletedNotifications(account.id);
         expect(persistedDeleted["reply-race"]).toBe(true);
       } finally {
-        releaseFirstWrite?.();
+        releaseFirstWrite();
         await Promise.allSettled(launchedPromises);
         addReplySpy.mockRestore();
       }

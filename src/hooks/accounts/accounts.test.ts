@@ -3269,6 +3269,24 @@ describe("accounts", () => {
       });
       expect(rendered.result.current.account.unreadNotificationCount).toBe(2);
 
+      // cross-realm native Event (e.g. iframe click) also preserves bulk markAsRead
+      const crossRealmEvent = {
+        [Symbol.toStringTag]: "MouseEvent",
+        type: "click",
+        isTrusted: true,
+        preventDefault: () => {},
+      };
+      await act(async () => {
+        await rendered.result.current.markAsRead(crossRealmEvent as any);
+      });
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(0);
+
+      await act(async () => {
+        await rendered.result.current.markAsUnread("reply cid 3");
+        await rendered.result.current.markAsUnread("reply cid 2");
+      });
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(2);
+
       await act(async () => {
         await rendered.result.current.markAsRead({
           preventDefault: () => {},
