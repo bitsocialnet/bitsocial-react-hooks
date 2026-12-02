@@ -862,10 +862,11 @@ export type CommentCidsToAccountsComments = {
 };
 export interface AccountCommentReply extends Comment {
   markedAsRead: boolean;
-  markedAsDeleted?: boolean;
 }
 export type AccountCommentsReplies = { [replyCid: string]: AccountCommentReply };
 export type AccountsCommentsReplies = { [accountId: string]: AccountCommentsReplies };
+export type AccountDeletedNotifications = { [replyCid: string]: true };
+export type AccountsDeletedNotifications = { [accountId: string]: AccountDeletedNotifications };
 export type AccountsNotifications = { [accountId: string]: Notification[] };
 export type Role = {
   role: "owner" | "admin" | "moderator";

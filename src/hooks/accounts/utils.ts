@@ -3,6 +3,8 @@ import type {
   Account,
   AccountsCommentsReplies,
   AccountCommentsReplies,
+  AccountDeletedNotifications,
+  AccountsDeletedNotifications,
   AccountsComments,
   AccountComments,
   Accounts,
@@ -20,6 +22,7 @@ const log = Logger("bitsocial-react-hooks:accounts:hooks");
 export const useCalculatedNotifications = (
   account?: Account,
   accountCommentsReplies?: AccountCommentsReplies,
+  accountDeletedNotifications?: AccountDeletedNotifications,
 ) => {
   return useMemo(() => {
     if (!account || !accountCommentsReplies) {
@@ -31,8 +34,14 @@ export const useCalculatedNotifications = (
       accountCommentsReplies,
       account?.blockedAddresses,
       account?.blockedCids,
+      accountDeletedNotifications,
     );
-  }, [accountCommentsReplies, account?.blockedAddresses, account?.blockedCids]);
+  }, [
+    accountCommentsReplies,
+    account?.blockedAddresses,
+    account?.blockedCids,
+    accountDeletedNotifications,
+  ]);
 };
 
 // accountsBlockedAddresses must be cached to prevent rerenders
@@ -70,6 +79,7 @@ const getAccountsBlockedCidsCached = memoize(getAccountsBlockedCidsNoCache, { ma
 export const useCalculatedAccountsNotifications = (
   accounts?: Accounts,
   accountsCommentsReplies?: AccountsCommentsReplies,
+  accountsDeletedNotifications?: AccountsDeletedNotifications,
 ) => {
   // accountsBlockedAddresses and accountsBlockedCids must be cached to prevent rerenders
   // TODO: add accountsBlockedAddresses and accountsBlockedCids as objects in the store that can easily be === checked for equality
@@ -102,22 +112,29 @@ export const useCalculatedAccountsNotifications = (
         accountsCommentsReplies[accountId],
         accountsBlockedAddresses[accountId],
         accountsBlockedCids[accountId],
+        accountsDeletedNotifications?.[accountId],
       );
     }
     return accountsNotifications;
-  }, [accountsCommentsReplies, accountsBlockedAddresses, accountsBlockedCids]);
+  }, [
+    accountsCommentsReplies,
+    accountsBlockedAddresses,
+    accountsBlockedCids,
+    accountsDeletedNotifications,
+  ]);
 };
 
 const getReplyNotificationsFromAccountCommentsReplies = (
   accountCommentsReplies: AccountCommentsReplies,
   accountBlockedAddresses?: { [address: string]: boolean },
   accountBlockedCids?: { [cid: string]: boolean },
+  accountDeletedNotifications?: AccountDeletedNotifications,
 ) => {
   // get reply notifications
   const replyNotifications: AccountCommentReply[] = [];
   for (const replyCid in accountCommentsReplies) {
     const reply = accountCommentsReplies[replyCid];
-    if (!reply || reply.markedAsDeleted) {
+    if (!reply || accountDeletedNotifications?.[reply.cid || replyCid]) {
       continue;
     }
     if (
@@ -143,8 +160,13 @@ const useAccountCalculatedProperties = (
   account?: Account,
   accountComments?: AccountComments,
   accountCommentsReplies?: AccountCommentsReplies,
+  accountDeletedNotifications?: AccountDeletedNotifications,
 ) => {
-  const notifications = useCalculatedNotifications(account, accountCommentsReplies);
+  const notifications = useCalculatedNotifications(
+    account,
+    accountCommentsReplies,
+    accountDeletedNotifications,
+  );
   return useMemo(() => {
     return getAccountCalculatedProperties(accountComments, notifications);
   }, [accountComments, notifications]);
@@ -154,11 +176,13 @@ export const useAccountWithCalculatedProperties = (
   account?: Accounts,
   accountComments?: AccountComments,
   accountCommentsReplies?: AccountCommentsReplies,
+  accountDeletedNotifications?: AccountDeletedNotifications,
 ) => {
   const accountCalculatedProperties = useAccountCalculatedProperties(
     account,
     accountComments,
     accountCommentsReplies,
+    accountDeletedNotifications,
   );
   const shortAddress =
     account?.author?.address && PkcJs.PKC.getShortAddress({ address: account?.author?.address });
@@ -180,10 +204,12 @@ export const useAccountsWithCalculatedProperties = (
   accounts?: Accounts,
   accountsComments?: AccountsComments,
   accountsCommentsReplies?: AccountsCommentsReplies,
+  accountsDeletedNotifications?: AccountsDeletedNotifications,
 ) => {
   const accountsNotifications = useCalculatedAccountsNotifications(
     accounts,
     accountsCommentsReplies,
+    accountsDeletedNotifications,
   );
   const accountsShortAuthorAddresses = useAccountsAuthorShortAddresses(accounts);
 

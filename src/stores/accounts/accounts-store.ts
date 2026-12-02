@@ -17,6 +17,7 @@ import {
   AccountsComments,
   AccountsCommentsIndexes,
   AccountsCommentsReplies,
+  AccountsDeletedNotifications,
   CommentCidsToAccountsComments,
 } from "../../types";
 import createStore from "zustand";
@@ -43,6 +44,7 @@ type AccountsState = {
   // keyed by `${accountId}:${commentCid}`
   accountsCommentsUpdating: { [accountIdAndCommentCid: string]: boolean };
   accountsCommentsReplies: AccountsCommentsReplies;
+  accountsDeletedNotifications: AccountsDeletedNotifications;
   accountsVotes: AccountsVotes;
   accountsEdits: AccountsEdits;
   accountsEditsSummaries: AccountsEditsSummaries;
@@ -61,6 +63,7 @@ const accountsStore = createStore<AccountsState>((setState: Function, getState: 
   commentCidsToAccountsComments: {},
   accountsCommentsUpdating: {},
   accountsCommentsReplies: {},
+  accountsDeletedNotifications: {},
   accountsVotes: {},
   accountsEdits: {},
   accountsEditsSummaries: {},
@@ -103,13 +106,29 @@ const initializeAccountsStore = async () => {
       )}'`,
     );
   }
-  const [accountsComments, accountsVotes, accountsCommentsReplies, accountsEditsSummaries] =
-    await Promise.all<any>([
-      accountsDatabase.getAccountsComments(accountIds),
-      accountsDatabase.getAccountsVotes(accountIds),
-      accountsDatabase.getAccountsCommentsReplies(accountIds),
-      accountsDatabase.getAccountsEditsSummaries(accountIds),
-    ]);
+  const [
+    accountsComments,
+    accountsVotes,
+    accountsCommentsReplies,
+    accountsDeletedNotifications,
+    accountsEditsSummaries,
+  ] = await Promise.all<any>([
+    accountsDatabase.getAccountsComments(accountIds),
+    accountsDatabase.getAccountsVotes(accountIds),
+    accountsDatabase.getAccountsCommentsReplies(accountIds),
+    accountsDatabase.getAccountsDeletedNotifications(accountIds),
+    accountsDatabase.getAccountsEditsSummaries(accountIds),
+  ]);
+  for (const accountId of accountIds) {
+    const deletedNotifications = accountsDeletedNotifications[accountId];
+    const replies = accountsCommentsReplies[accountId];
+    if (!deletedNotifications || !replies) {
+      continue;
+    }
+    for (const deletedCid in deletedNotifications) {
+      delete replies[deletedCid];
+    }
+  }
   const commentCidsToAccountsComments = getCommentCidsToAccountsComments(accountsComments);
   const accountsCommentsIndexes = getAccountsCommentsIndexes(accountsComments);
   accountsStore.setState((state) => ({
@@ -122,6 +141,7 @@ const initializeAccountsStore = async () => {
     commentCidsToAccountsComments,
     accountsVotes,
     accountsCommentsReplies,
+    accountsDeletedNotifications,
     // Keep accountsEditsSummaries hot while accountsEdits stays cold until accountsEditsLoaded flips true.
     accountsEdits: Object.fromEntries(accountIds.map((accountId) => [accountId, {}])),
     accountsEditsSummaries,
@@ -199,16 +219,23 @@ export const resetAccountsStore = async () => {
 
   log("accounts store reset started");
 
-  // remove all event listeners
-  listeners.forEach((listener: any) => listener.removeAllListeners());
-  await accountsStore.getState().accountsActionsInternal.waitForAccountNotificationsMutations?.();
-  accountsStore.getState().accountsActionsInternal.resetLazyAccountHistoryLoaders?.();
-  // destroy all component subscriptions to the store
-  accountsStore.destroy();
-  // restore original state
-  accountsStore.setState(originalState);
-  // init the store
-  await initializeAccountsStore();
+  // block new notification mutations and drain queued ones before wiping and reloading the store
+  const { accountsActionsInternal } = accountsStore.getState();
+  accountsActionsInternal.beginResettingAccountNotifications?.();
+  try {
+    // remove all event listeners
+    listeners.forEach((listener: any) => listener.removeAllListeners());
+    await accountsActionsInternal.waitForAccountNotificationsMutations?.();
+    accountsActionsInternal.resetLazyAccountHistoryLoaders?.();
+    // destroy all component subscriptions to the store
+    accountsStore.destroy();
+    // restore original state
+    accountsStore.setState(originalState);
+    // init the store
+    await initializeAccountsStore();
+  } finally {
+    accountsActionsInternal.endResettingAccountNotifications?.();
+  }
 
   log("accounts store reset finished");
 };

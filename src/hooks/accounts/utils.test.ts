@@ -85,7 +85,7 @@ describe("accounts utils", () => {
       expect(result.current[0].cid).toBe("reply6");
     });
 
-    test("excludes notifications with markedAsDeleted tombstones", () => {
+    test("excludes notifications present in accountDeletedNotifications", () => {
       const account = {
         id: "id1",
         blockedAddresses: {},
@@ -102,12 +102,15 @@ describe("accounts utils", () => {
         },
         reply2: {
           cid: "reply2",
-          markedAsRead: true,
-          markedAsDeleted: true,
+          communityAddress: "ok.eth",
+          parentCid: "p2",
+          postCid: "post2",
+          timestamp: 2,
+          markedAsRead: false,
         },
       } as any;
       const { result } = renderHook(() =>
-        useCalculatedNotifications(account, accountCommentsReplies),
+        useCalculatedNotifications(account, accountCommentsReplies, { reply2: true }),
       );
       expect(result.current.map((n) => n.cid)).toEqual(["reply1"]);
     });

@@ -731,6 +731,7 @@ const addNewAccountToDatabaseAndState = async (newAccount: Account) => {
     accountsEditsSummaries,
     accountsEditsLoaded,
     accountsCommentsReplies,
+    accountsDeletedNotifications,
   } = accountsStore.getState();
   const newAccounts = { ...accounts, [newAccount.id]: newAccount };
   const newState: any = {
@@ -747,6 +748,7 @@ const addNewAccountToDatabaseAndState = async (newAccount: Account) => {
     accountsEditsSummaries: { ...accountsEditsSummaries, [newAccount.id]: {} },
     accountsEditsLoaded: { ...accountsEditsLoaded, [newAccount.id]: false },
     accountsCommentsReplies: { ...accountsCommentsReplies, [newAccount.id]: {} },
+    accountsDeletedNotifications: { ...accountsDeletedNotifications, [newAccount.id]: {} },
   };
   // if there is only 1 account, make it active
   // otherwise stay on the same active account
@@ -780,11 +782,12 @@ export const deleteAccount = async (accountName?: string) => {
     account?.id,
     `accountsActions.deleteAccount account.id '${account?.id}' doesn't exist, activeAccountId '${activeAccountId}' accountName '${accountName}'`,
   );
-  // until the store drops the account, a publication that has not started yet must not start
+  // until the store drops the account, publications and notification mutations must not start
   deletingAccountIds.add(account.id);
+  accountsActionsInternal.beginDeletingAccountNotifications(account.id);
   try {
     abandonAccountPublishSessions(account.id);
-    // a pending comment or notification write finishes before the account is cleared
+    // pending comment or notification writes already queued finish before the account is cleared
     await accountCommentAppendQueues.get(account.id)?.catch(() => {});
     await accountsActionsInternal.waitForAccountNotificationsMutations(account.id);
     await accountsDatabase.removeAccount(account);
@@ -817,10 +820,12 @@ export const deleteAccount = async (accountName?: string) => {
         accountsEditsSummaries: withoutAccount(state.accountsEditsSummaries),
         accountsEditsLoaded: withoutAccount(state.accountsEditsLoaded),
         accountsCommentsReplies: withoutAccount(state.accountsCommentsReplies),
+        accountsDeletedNotifications: withoutAccount(state.accountsDeletedNotifications),
       };
     });
   } finally {
     deletingAccountIds.delete(account.id);
+    accountsActionsInternal.endDeletingAccountNotifications(account.id);
   }
 };
 
@@ -976,6 +981,7 @@ export const importAccount = async (serializedAccount: string) => {
     accountsEditsLoaded: { ...state.accountsEditsLoaded, [newAccount.id]: false },
     // don't import/export replies to own comments, those are just cached and can be refetched
     accountsCommentsReplies: { ...state.accountsCommentsReplies, [newAccount.id]: {} },
+    accountsDeletedNotifications: { ...state.accountsDeletedNotifications, [newAccount.id]: {} },
   }));
 
   log("accountsActions.importAccount", {

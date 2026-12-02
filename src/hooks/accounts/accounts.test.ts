@@ -3237,11 +3237,45 @@ describe("accounts", () => {
       expect(rendered.result.current.account.unreadNotificationCount).toBe(2);
       expect(rendered.result.current.accounts.accounts[0].unreadNotificationCount).toBe(2);
 
-      // passing a React synthetic click event to markAsRead still marks all unread notifications read
+      // passing a genuine React SyntheticEvent or native Event (even with a cid property) to
+      // markAsRead marks all unread notifications read, whereas an arbitrary object with target
+      // and preventDefault is rejected as an invalid notification target
       await act(async () => {
         await rendered.result.current.markAsRead({
           preventDefault: () => {},
-          nativeEvent: {},
+          target: {},
+        } as any);
+      });
+      expect(rendered.result.current.errors.length).toBe(1);
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(2);
+
+      const customEventWithCid = new Event("click") as Event & { cid?: string };
+      customEventWithCid.cid = "reply cid 3";
+      await act(async () => {
+        await rendered.result.current.markAsRead(customEventWithCid as any);
+      });
+      expect(
+        rendered.result.current.notifications.map((n: any) => [n.cid, n.markedAsRead]),
+      ).toEqual([
+        ["reply cid 3", true],
+        ["reply cid 2", true],
+        ["reply cid 1", true],
+      ]);
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(0);
+
+      await act(async () => {
+        await rendered.result.current.markAsUnread("reply cid 3");
+        await rendered.result.current.markAsUnread("reply cid 2");
+      });
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(2);
+
+      await act(async () => {
+        await rendered.result.current.markAsRead({
+          preventDefault: () => {},
+          stopPropagation: () => {},
+          isDefaultPrevented: () => false,
+          isPropagationStopped: () => false,
+          nativeEvent: new Event("click"),
           target: {},
         });
       });
@@ -3267,7 +3301,7 @@ describe("accounts", () => {
         await rendered.result.current.markAsUnread(undefined as any);
         await rendered.result.current.deleteNotification({ cid: 123 } as any);
       });
-      expect(rendered.result.current.errors.length).toBe(4);
+      expect(rendered.result.current.errors.length).toBe(5);
       expect(rendered.result.current.notifications.length).toBe(3);
 
       // delete reply 3 (read) and reply 2 (unread)
@@ -3394,6 +3428,75 @@ describe("accounts", () => {
         ]),
       ).toEqual([["reply cid 5", false]]);
       expect(renderedAfterDeleteAll.result.current.account.unreadNotificationCount).toBe(1);
+    });
+
+    test("useNotifications scopes errors per account and still calls the original onError after account switch", async () => {
+      await act(async () => {
+        await accountsActions.createAccount("Account B");
+      });
+      const accountAName = rendered.result.current.account.name;
+      const onErrorA = vi.fn();
+      const onErrorB = vi.fn();
+
+      const scoped = renderHook<any, any>(
+        (props: { accountName: string; onError: (error: Error) => void }) =>
+          useNotifications(props),
+        { initialProps: { accountName: accountAName, onError: onErrorA } },
+      );
+      const waitForScoped = testUtils.createWaitFor(scoped);
+      await waitForScoped(() => scoped.result.current.state === "succeeded");
+
+      const accountAId = accountsStore.getState().accountNamesToAccountIds[accountAName];
+      accountsStore.setState((state) => ({
+        accountsCommentsReplies: {
+          ...state.accountsCommentsReplies,
+          [accountAId]: {
+            "reply-fail-scoped": {
+              cid: "reply-fail-scoped",
+              timestamp: 1,
+              markedAsRead: false,
+            },
+          },
+        },
+      }));
+
+      let rejectDelete: ((error: Error) => void) | undefined;
+      const deleteSpy = vi
+        .spyOn(accountsStore.getState().accountsActionsInternal, "deleteNotification")
+        .mockImplementationOnce(
+          () =>
+            new Promise<void>((_resolve, reject) => {
+              rejectDelete = reject;
+            }),
+        );
+
+      try {
+        const pendingDelete = scoped.result.current.deleteNotification("reply-fail-scoped");
+        // switch hook to Account B before Account A's action fails
+        act(() => {
+          scoped.rerender({ accountName: "Account B", onError: onErrorB });
+        });
+        await waitForScoped(() => scoped.result.current.state === "succeeded");
+
+        await act(async () => {
+          rejectDelete?.(Error("account A failure"));
+          await pendingDelete;
+        });
+
+        expect(onErrorA).toHaveBeenCalledTimes(1);
+        expect(onErrorB).not.toHaveBeenCalled();
+        expect(scoped.result.current.errors).toEqual([]);
+        expect(scoped.result.current.error).toBeUndefined();
+
+        // switching back to Account A shows Account A's recorded error
+        act(() => {
+          scoped.rerender({ accountName: accountAName, onError: onErrorA });
+        });
+        expect(scoped.result.current.errors.length).toBe(1);
+        expect(scoped.result.current.error?.message).toBe("account A failure");
+      } finally {
+        deleteSpy.mockRestore();
+      }
     });
   });
 

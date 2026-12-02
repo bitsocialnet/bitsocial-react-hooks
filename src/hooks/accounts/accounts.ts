@@ -146,10 +146,14 @@ export function useAccount(options?: UseAccountOptions): UseAccountResult {
   const accountCommentsReplies = useAccountsStore(
     (state) => state.accountsCommentsReplies[accountId || ""],
   );
+  const accountDeletedNotifications = useAccountsStore(
+    (state) => state.accountsDeletedNotifications[accountId || ""],
+  );
   const account = useAccountWithCalculatedProperties(
     accountStore,
     accountComments,
     accountCommentsReplies,
+    accountDeletedNotifications,
   );
   log("useAccount", { accountId, account, accountName });
   return account;
@@ -163,10 +167,14 @@ export function useAccounts() {
   const accountsStore = useAccountsStore((state) => state.accounts);
   const accountsComments = useAccountsStore((state) => state.accountsComments);
   const accountsCommentsReplies = useAccountsStore((state) => state.accountsCommentsReplies);
+  const accountsDeletedNotifications = useAccountsStore(
+    (state) => state.accountsDeletedNotifications,
+  );
   const accounts = useAccountsWithCalculatedProperties(
     accountsStore,
     accountsComments,
     accountsCommentsReplies,
+    accountsDeletedNotifications,
   );
   const accountsArray: Account[] = useMemo(() => {
     const accountsArray = [];
@@ -343,22 +351,28 @@ export function useAccountCommunities(
   );
 }
 
+const EMPTY_NOTIFICATION_ERRORS: Error[] = [];
+
 // Passing markAsRead directly as an event handler (e.g. `<button onClick={markAsRead}>`)
 // delivers a DOM Event or React SyntheticEvent. Treat those like a zero-argument mark-all call.
 const isUiEvent = (value: unknown): boolean => {
   if (!value || typeof value !== "object") {
     return false;
   }
+  if (typeof Event !== "undefined" && value instanceof Event) {
+    return true;
+  }
   const candidate = value as Record<string, unknown>;
   if (typeof candidate.cid === "string") {
     return false;
   }
-  if (typeof Event !== "undefined" && value instanceof Event) {
-    return true;
-  }
   return (
     typeof candidate.preventDefault === "function" &&
-    ("nativeEvent" in candidate || "target" in candidate || "currentTarget" in candidate)
+    typeof candidate.stopPropagation === "function" &&
+    typeof candidate.isDefaultPrevented === "function" &&
+    typeof candidate.isPropagationStopped === "function" &&
+    typeof candidate.nativeEvent === "object" &&
+    candidate.nativeEvent !== null
   );
 };
 
@@ -403,12 +417,29 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
   const accountCommentsReplies = useAccountsStore(
     (state) => state.accountsCommentsReplies[accountId || ""],
   );
+  const accountDeletedNotifications = useAccountsStore(
+    (state) => state.accountsDeletedNotifications[accountId || ""],
+  );
   const accountsActionsInternal = useAccountsStore((state) => state.accountsActionsInternal);
-  const notifications = useCalculatedNotifications(account, accountCommentsReplies);
-  const [errors, setErrors] = useState<Error[]>([]);
+  const notifications = useCalculatedNotifications(
+    account,
+    accountCommentsReplies,
+    accountDeletedNotifications,
+  );
+  const errorAccountKey = accountId || accountName || "";
+  const [errorsByAccountKey, setErrorsByAccountKey] = useState<Record<string, Error[]>>({});
+  const errors = errorsByAccountKey[errorAccountKey] || EMPTY_NOTIFICATION_ERRORS;
+
+  const recordError = useCallback((targetAccountKey: string, error: Error) => {
+    setErrorsByAccountKey((current) => ({
+      ...current,
+      [targetAccountKey]: [...(current[targetAccountKey] || []), error],
+    }));
+  }, []);
 
   const markAsRead = useCallback(
     async (notification?: NotificationTarget) => {
+      const actionAccountKey = errorAccountKey;
       try {
         if (!account) {
           throw Error("useNotifications cannot mark as read accounts not initalized yet");
@@ -420,15 +451,16 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
           await accountsActionsInternal.markNotificationAsRead(account, notificationCid);
         }
       } catch (e: any) {
-        setErrors((errors) => [...errors, e]);
+        recordError(actionAccountKey, e);
         onError?.(e);
       }
     },
-    [account, accountsActionsInternal, onError],
+    [account, accountsActionsInternal, errorAccountKey, onError, recordError],
   );
 
   const markAsUnread = useCallback(
     async (notification: NotificationTarget) => {
+      const actionAccountKey = errorAccountKey;
       try {
         if (!account) {
           throw Error("useNotifications cannot mark as unread, account not initialized yet");
@@ -436,15 +468,16 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
         const notificationCid = assertNotificationCid(notification, "markAsUnread");
         await accountsActionsInternal.markNotificationAsUnread(account, notificationCid);
       } catch (e: any) {
-        setErrors((errors) => [...errors, e]);
+        recordError(actionAccountKey, e);
         onError?.(e);
       }
     },
-    [account, accountsActionsInternal, onError],
+    [account, accountsActionsInternal, errorAccountKey, onError, recordError],
   );
 
   const deleteNotification = useCallback(
     async (notification: NotificationTarget) => {
+      const actionAccountKey = errorAccountKey;
       try {
         if (!account) {
           throw Error("useNotifications cannot delete notification, account not initialized yet");
@@ -452,14 +485,15 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
         const notificationCid = assertNotificationCid(notification, "deleteNotification");
         await accountsActionsInternal.deleteNotification(account, notificationCid);
       } catch (e: any) {
-        setErrors((errors) => [...errors, e]);
+        recordError(actionAccountKey, e);
         onError?.(e);
       }
     },
-    [account, accountsActionsInternal, onError],
+    [account, accountsActionsInternal, errorAccountKey, onError, recordError],
   );
 
   const deleteAllNotifications = useCallback(async () => {
+    const actionAccountKey = errorAccountKey;
     try {
       if (!account) {
         throw Error(
@@ -468,10 +502,10 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
       }
       await accountsActionsInternal.deleteAllNotifications(account);
     } catch (e: any) {
-      setErrors((errors) => [...errors, e]);
+      recordError(actionAccountKey, e);
       onError?.(e);
     }
-  }, [account, accountsActionsInternal, onError]);
+  }, [account, accountsActionsInternal, errorAccountKey, onError, recordError]);
 
   if (account) {
     log("useNotifications", { notifications });
