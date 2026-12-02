@@ -86,11 +86,15 @@ export interface UseAccountEditsOptions extends Options {
 export interface UseAccountEditsResult extends Result {
     accountEdits: AccountEdit[];
 }
+export type NotificationTarget = Notification | string;
 export interface UseNotificationsOptions extends Options {
 }
 export interface UseNotificationsResult extends Result {
     notifications: Notification[];
-    markAsRead(): Promise<void>;
+    markAsRead(notification?: NotificationTarget): Promise<void>;
+    markAsUnread(notification: NotificationTarget): Promise<void>;
+    deleteNotification(notification: NotificationTarget): Promise<void>;
+    deleteAllNotifications(): Promise<void>;
 }
 export interface UseAccountCommunitiesOptions extends Options {
     onlyIfCached?: boolean;
@@ -705,6 +709,12 @@ export type AccountCommentsReplies = {
 };
 export type AccountsCommentsReplies = {
     [accountId: string]: AccountCommentsReplies;
+};
+export type AccountDeletedNotifications = {
+    [replyCid: string]: true;
+};
+export type AccountsDeletedNotifications = {
+    [accountId: string]: AccountDeletedNotifications;
 };
 export type AccountsNotifications = {
     [accountId: string]: Notification[];

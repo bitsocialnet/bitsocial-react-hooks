@@ -18,6 +18,51 @@ import utils from "../../lib/utils/index.js";
 import { backfillPublicationCommunityAddress, getCommentCommunityAddress, normalizePublicationOptionsForPkc, normalizePublicationOptionsForStore, } from "../../lib/pkc-compat.js";
 import { addShortAddressesToAccountComment, getAccountsCommentsIndexes, sanitizeStoredAccountComment, } from "./utils.js";
 const accountEditsLoadPromises = new Map();
+const accountNotificationsMutationQueues = new Map();
+const deletingNotificationAccountIds = new Set();
+let resettingAccountNotificationsCount = 0;
+const isAccountNotificationsBlocked = (accountId) => resettingAccountNotificationsCount > 0 || deletingNotificationAccountIds.has(accountId);
+export const beginDeletingAccountNotifications = (accountId) => {
+    deletingNotificationAccountIds.add(accountId);
+};
+export const endDeletingAccountNotifications = (accountId) => {
+    deletingNotificationAccountIds.delete(accountId);
+};
+export const beginResettingAccountNotifications = () => {
+    resettingAccountNotificationsCount++;
+};
+export const endResettingAccountNotifications = () => {
+    resettingAccountNotificationsCount = Math.max(0, resettingAccountNotificationsCount - 1);
+};
+const queueAccountNotificationsMutation = (accountId, mutation, options) => {
+    if (isAccountNotificationsBlocked(accountId)) {
+        if (options === null || options === void 0 ? void 0 : options.rejectIfBlocked) {
+            return Promise.reject(Error(`account '${accountId}' is unavailable for notification updates`));
+        }
+        return Promise.resolve(undefined);
+    }
+    const previousMutation = accountNotificationsMutationQueues.get(accountId) || Promise.resolve();
+    const queuedMutation = previousMutation.catch(() => { }).then(mutation);
+    accountNotificationsMutationQueues.set(accountId, queuedMutation);
+    return queuedMutation.finally(() => {
+        if (accountNotificationsMutationQueues.get(accountId) === queuedMutation) {
+            accountNotificationsMutationQueues.delete(accountId);
+        }
+    });
+};
+export const waitForAccountNotificationsMutations = (accountId) => __awaiter(void 0, void 0, void 0, function* () {
+    if (accountId) {
+        while (accountNotificationsMutationQueues.has(accountId)) {
+            const pending = accountNotificationsMutationQueues.get(accountId);
+            yield (pending === null || pending === void 0 ? void 0 : pending.catch(() => { }));
+        }
+        return;
+    }
+    while (accountNotificationsMutationQueues.size > 0) {
+        const pending = [...accountNotificationsMutationQueues.values()];
+        yield Promise.all(pending.map((promise) => promise.catch(() => { })));
+    }
+});
 const doesStoredAccountEditMatch = (storedAccountEdit, targetStoredAccountEdit) => (storedAccountEdit === null || storedAccountEdit === void 0 ? void 0 : storedAccountEdit.clientId) && (targetStoredAccountEdit === null || targetStoredAccountEdit === void 0 ? void 0 : targetStoredAccountEdit.clientId)
     ? storedAccountEdit.clientId === targetStoredAccountEdit.clientId
     : isEqual(storedAccountEdit, targetStoredAccountEdit);
@@ -181,40 +226,89 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = (comment, accoun
         const hasReplies = replyCount > 0;
         const repliesAreValid = yield utils.repliesAreValid(normalizedUpdatedComment, { validateReplies: false, blockCommunity: true }, account.pkc);
         if (hasReplies && repliesAreValid) {
-            accountsStore.setState(({ accountsCommentsReplies }) => {
-                var _a, _b;
+            yield queueAccountNotificationsMutation(account.id, () => __awaiter(void 0, void 0, void 0, function* () {
+                var _a;
+                const { accountsCommentsReplies, accountsDeletedNotifications } = accountsStore.getState();
                 // account no longer exists
                 if (!accountsCommentsReplies[account.id]) {
                     log.error(`startUpdatingAccountCommentOnCommentUpdateEvents comment.on('update') invalid accountsStore.accountsCommentsReplies['${account.id}'] '${accountsCommentsReplies[account.id]}', account may have been deleted`);
-                    return {};
+                    return;
                 }
-                // check which replies are read or not
+                // Merge durable deleted notification markers from storage so deletions made in another
+                // tab or prior to an LRU rotation are never resurrected by a comment refresh. Fall back
+                // to in-memory markers if storage reads fail so live notifications still arrive.
+                let persistedDeletedNotifications = {};
+                try {
+                    persistedDeletedNotifications = yield accountsDatabase.getAccountDeletedNotifications(account.id);
+                }
+                catch (error) {
+                    log.error("startUpdatingAccountCommentOnCommentUpdateEvents getAccountDeletedNotifications error", { accountId: account.id, error });
+                }
+                const currentDeletedNotifications = accountsDeletedNotifications[account.id] || {};
+                const deletedNotifications = Object.assign(Object.assign({}, currentDeletedNotifications), persistedDeletedNotifications);
+                // check which replies are read or locally deleted
                 const updatedAccountCommentsReplies = {};
                 for (const replyPage of replyPageArray) {
                     for (const reply of (replyPage === null || replyPage === void 0 ? void 0 : replyPage.comments) || []) {
+                        if (!(reply === null || reply === void 0 ? void 0 : reply.cid)) {
+                            continue;
+                        }
+                        if (deletedNotifications[reply.cid]) {
+                            continue;
+                        }
+                        const existingReply = (_a = accountsCommentsReplies[account.id]) === null || _a === void 0 ? void 0 : _a[reply.cid];
                         const normalizedReply = normalizePublicationOptionsForStore(reply);
                         normalizedReply.communityAddress =
                             getCommentCommunityAddress(normalizedReply) ||
                                 normalizedUpdatedComment.communityAddress ||
                                 storedUpdatedComment.communityAddress;
-                        const markedAsRead = ((_b = (_a = accountsCommentsReplies[account.id]) === null || _a === void 0 ? void 0 : _a[reply.cid]) === null || _b === void 0 ? void 0 : _b.markedAsRead) === true
-                            ? true
-                            : false;
+                        const markedAsRead = (existingReply === null || existingReply === void 0 ? void 0 : existingReply.markedAsRead) === true;
                         updatedAccountCommentsReplies[normalizedReply.cid] = Object.assign(Object.assign({}, normalizedReply), { markedAsRead });
                     }
                 }
-                // add all to database
-                const promises = [];
-                for (const replyCid in updatedAccountCommentsReplies) {
-                    promises.push(accountsDatabase.addAccountCommentReply(account.id, updatedAccountCommentsReplies[replyCid]));
+                const replyCidsToPersist = Object.keys(updatedAccountCommentsReplies);
+                // persist oldest first sequentially so localForageLru rotation stays deterministic;
+                // treat storage writes as best-effort so a storage failure never hides live replies
+                replyCidsToPersist.sort((a, b) => (updatedAccountCommentsReplies[a].timestamp || 0) -
+                    (updatedAccountCommentsReplies[b].timestamp || 0));
+                for (const replyCid of replyCidsToPersist) {
+                    try {
+                        yield accountsDatabase.addAccountCommentReply(account.id, updatedAccountCommentsReplies[replyCid]);
+                    }
+                    catch (error) {
+                        log.error("startUpdatingAccountCommentOnCommentUpdateEvents addAccountCommentReply error", { accountId: account.id, replyCid, error });
+                    }
                 }
-                Promise.all(promises);
+                // Re-read deletion markers after persistence so a deletion committed in another tab
+                // during the writes above is also pruned from the live store.
+                let latestDeletedNotifications = persistedDeletedNotifications;
+                try {
+                    latestDeletedNotifications = yield accountsDatabase.getAccountDeletedNotifications(account.id);
+                }
+                catch (error) {
+                    log.trace("startUpdatingAccountCommentOnCommentUpdateEvents re-read getAccountDeletedNotifications error", { accountId: account.id, error });
+                }
+                const hasUpdatedReplies = replyCidsToPersist.length > 0;
+                const newlyObservedDeletedCids = Object.keys(latestDeletedNotifications).filter((cid) => !currentDeletedNotifications[cid] || cid in accountsCommentsReplies[account.id]);
+                if (!hasUpdatedReplies && newlyObservedDeletedCids.length === 0) {
+                    return;
+                }
                 // set new store
-                const newAccountCommentsReplies = Object.assign(Object.assign({}, accountsCommentsReplies[account.id]), updatedAccountCommentsReplies);
-                return {
-                    accountsCommentsReplies: Object.assign(Object.assign({}, accountsCommentsReplies), { [account.id]: newAccountCommentsReplies }),
-                };
-            });
+                accountsStore.setState(({ accountsCommentsReplies, accountsDeletedNotifications }) => {
+                    if (!accountsCommentsReplies[account.id]) {
+                        return {};
+                    }
+                    const nextAccountCommentsReplies = Object.assign(Object.assign({}, accountsCommentsReplies[account.id]), updatedAccountCommentsReplies);
+                    const nextAccountDeletedNotifications = Object.assign(Object.assign({}, accountsDeletedNotifications[account.id]), latestDeletedNotifications);
+                    for (const deletedCid in nextAccountDeletedNotifications) {
+                        delete nextAccountCommentsReplies[deletedCid];
+                    }
+                    return {
+                        accountsCommentsReplies: Object.assign(Object.assign({}, accountsCommentsReplies), { [account.id]: nextAccountCommentsReplies }),
+                        accountsDeletedNotifications: Object.assign(Object.assign({}, accountsDeletedNotifications), { [account.id]: nextAccountDeletedNotifications }),
+                    };
+                });
+            }), { rejectIfBlocked: false });
         }
     }));
     listeners.push(comment);
@@ -327,31 +421,205 @@ export const ensureAccountEditsLoaded = (accountId) => __awaiter(void 0, void 0,
 export const resetLazyAccountHistoryLoaders = () => {
     accountEditsLoadPromises.clear();
 };
-// internal accounts action: mark an account's notifications as read
+// internal accounts action: mark all of an account's unread notifications as read
 export const markNotificationsAsRead = (account) => __awaiter(void 0, void 0, void 0, function* () {
-    const { accountsCommentsReplies } = accountsStore.getState();
     assert(typeof (account === null || account === void 0 ? void 0 : account.id) === "string", `accountsStore.markNotificationsAsRead invalid account argument '${account}'`);
-    // find all unread replies
-    const repliesToMarkAsRead = {};
-    for (const replyCid in accountsCommentsReplies[account.id]) {
-        if (!accountsCommentsReplies[account.id][replyCid].markedAsRead) {
-            repliesToMarkAsRead[replyCid] = Object.assign(Object.assign({}, accountsCommentsReplies[account.id][replyCid]), { markedAsRead: true });
+    yield queueAccountNotificationsMutation(account.id, () => __awaiter(void 0, void 0, void 0, function* () {
+        const { accountsCommentsReplies, accountsDeletedNotifications } = accountsStore.getState();
+        const accountCommentsReplies = accountsCommentsReplies[account.id];
+        if (!accountCommentsReplies) {
+            return;
         }
-    }
-    // add all to database
-    const promises = [];
-    for (const replyCid in repliesToMarkAsRead) {
-        promises.push(accountsDatabase.addAccountCommentReply(account.id, repliesToMarkAsRead[replyCid]));
-    }
-    yield Promise.all(promises);
-    // add all to react store
-    log("accountsActions.markNotificationsAsRead", { account, repliesToMarkAsRead });
-    accountsStore.setState(({ accountsCommentsReplies }) => {
-        const updatedAccountCommentsReplies = Object.assign(Object.assign({}, accountsCommentsReplies[account.id]), repliesToMarkAsRead);
-        return {
-            accountsCommentsReplies: Object.assign(Object.assign({}, accountsCommentsReplies), { [account.id]: updatedAccountCommentsReplies }),
-        };
-    });
+        const persistedDeletedNotifications = yield accountsDatabase.getAccountDeletedNotifications(account.id);
+        const currentDeletedNotifications = accountsDeletedNotifications[account.id] || {};
+        const deletedNotifications = Object.assign(Object.assign({}, currentDeletedNotifications), persistedDeletedNotifications);
+        const hasStaleDeletedReplies = Object.keys(persistedDeletedNotifications).some((cid) => !currentDeletedNotifications[cid] || cid in accountCommentsReplies);
+        // find all unread, non-deleted replies
+        const repliesToMarkAsRead = {};
+        for (const replyCid in accountCommentsReplies) {
+            const reply = accountCommentsReplies[replyCid];
+            if (!reply || deletedNotifications[replyCid] || reply.markedAsRead) {
+                continue;
+            }
+            repliesToMarkAsRead[replyCid] = Object.assign(Object.assign({}, reply), { markedAsRead: true });
+        }
+        const replyCidsToPersist = Object.keys(repliesToMarkAsRead);
+        if (replyCidsToPersist.length === 0 && !hasStaleDeletedReplies) {
+            return;
+        }
+        // persist oldest first sequentially so localForageLru rotation stays deterministic
+        replyCidsToPersist.sort((a, b) => (repliesToMarkAsRead[a].timestamp || 0) - (repliesToMarkAsRead[b].timestamp || 0));
+        const persistedReplies = {};
+        try {
+            for (const replyCid of replyCidsToPersist) {
+                yield accountsDatabase.addAccountCommentReply(account.id, repliesToMarkAsRead[replyCid]);
+                persistedReplies[replyCid] = repliesToMarkAsRead[replyCid];
+            }
+        }
+        finally {
+            if (Object.keys(persistedReplies).length > 0 || hasStaleDeletedReplies) {
+                log("accountsActions.markNotificationsAsRead", {
+                    account,
+                    repliesToMarkAsRead: persistedReplies,
+                });
+                accountsStore.setState(({ accountsCommentsReplies, accountsDeletedNotifications }) => {
+                    if (!accountsCommentsReplies[account.id]) {
+                        return {};
+                    }
+                    const nextReplies = Object.assign(Object.assign({}, accountsCommentsReplies[account.id]), persistedReplies);
+                    const nextDeletedNotifications = Object.assign(Object.assign({}, accountsDeletedNotifications[account.id]), persistedDeletedNotifications);
+                    for (const deletedCid in nextDeletedNotifications) {
+                        delete nextReplies[deletedCid];
+                    }
+                    return {
+                        accountsCommentsReplies: Object.assign(Object.assign({}, accountsCommentsReplies), { [account.id]: nextReplies }),
+                        accountsDeletedNotifications: Object.assign(Object.assign({}, accountsDeletedNotifications), { [account.id]: nextDeletedNotifications }),
+                    };
+                });
+            }
+        }
+    }), { rejectIfBlocked: true });
+});
+const setNotificationReadState = (account, notificationCid, markedAsRead, actionName) => __awaiter(void 0, void 0, void 0, function* () {
+    assert(typeof (account === null || account === void 0 ? void 0 : account.id) === "string", `accountsStore.${actionName} invalid account argument '${account}'`);
+    assert(typeof notificationCid === "string" && notificationCid.length > 0, `accountsStore.${actionName} invalid notificationCid argument '${notificationCid}'`);
+    yield queueAccountNotificationsMutation(account.id, () => __awaiter(void 0, void 0, void 0, function* () {
+        var _a, _b;
+        const { accountsCommentsReplies, accountsDeletedNotifications } = accountsStore.getState();
+        const reply = (_a = accountsCommentsReplies[account.id]) === null || _a === void 0 ? void 0 : _a[notificationCid];
+        if (!reply ||
+            ((_b = accountsDeletedNotifications[account.id]) === null || _b === void 0 ? void 0 : _b[notificationCid]) ||
+            reply.markedAsRead === markedAsRead) {
+            return;
+        }
+        if (yield accountsDatabase.isAccountNotificationDeleted(account.id, notificationCid)) {
+            accountsStore.setState(({ accountsCommentsReplies, accountsDeletedNotifications }) => {
+                if (!accountsCommentsReplies[account.id]) {
+                    return {};
+                }
+                const nextReplies = Object.assign({}, accountsCommentsReplies[account.id]);
+                delete nextReplies[notificationCid];
+                return {
+                    accountsCommentsReplies: Object.assign(Object.assign({}, accountsCommentsReplies), { [account.id]: nextReplies }),
+                    accountsDeletedNotifications: Object.assign(Object.assign({}, accountsDeletedNotifications), { [account.id]: Object.assign(Object.assign({}, accountsDeletedNotifications[account.id]), { [notificationCid]: true }) }),
+                };
+            });
+            return;
+        }
+        const updatedReply = Object.assign(Object.assign({}, reply), { markedAsRead });
+        yield accountsDatabase.addAccountCommentReply(account.id, updatedReply);
+        log(`accountsActions.${actionName}`, { account, notificationCid, updatedReply });
+        accountsStore.setState(({ accountsCommentsReplies }) => {
+            if (!accountsCommentsReplies[account.id]) {
+                return {};
+            }
+            return {
+                accountsCommentsReplies: Object.assign(Object.assign({}, accountsCommentsReplies), { [account.id]: Object.assign(Object.assign({}, accountsCommentsReplies[account.id]), { [notificationCid]: updatedReply }) }),
+            };
+        });
+    }), { rejectIfBlocked: true });
+});
+// internal accounts action: mark a single notification as read
+export const markNotificationAsRead = (account, notificationCid) => __awaiter(void 0, void 0, void 0, function* () { return setNotificationReadState(account, notificationCid, true, "markNotificationAsRead"); });
+// internal accounts action: mark a single notification as unread
+export const markNotificationAsUnread = (account, notificationCid) => __awaiter(void 0, void 0, void 0, function* () { return setNotificationReadState(account, notificationCid, false, "markNotificationAsUnread"); });
+// internal accounts action: delete a single notification locally without affecting the protocol comment
+export const deleteNotification = (account, notificationCid) => __awaiter(void 0, void 0, void 0, function* () {
+    assert(typeof (account === null || account === void 0 ? void 0 : account.id) === "string", `accountsStore.deleteNotification invalid account argument '${account}'`);
+    assert(typeof notificationCid === "string" && notificationCid.length > 0, `accountsStore.deleteNotification invalid notificationCid argument '${notificationCid}'`);
+    yield queueAccountNotificationsMutation(account.id, () => __awaiter(void 0, void 0, void 0, function* () {
+        var _a, _b;
+        const { accountsCommentsReplies, accountsDeletedNotifications } = accountsStore.getState();
+        const reply = (_a = accountsCommentsReplies[account.id]) === null || _a === void 0 ? void 0 : _a[notificationCid];
+        if (!reply || ((_b = accountsDeletedNotifications[account.id]) === null || _b === void 0 ? void 0 : _b[notificationCid])) {
+            return;
+        }
+        // Persist the durable deletion marker first (rejects on storage failure so we never hide
+        // a notification that failed to persist), then remove the cached reply payload best-effort.
+        yield accountsDatabase.addAccountDeletedNotification(account.id, notificationCid);
+        try {
+            yield accountsDatabase.removeAccountCommentReply(account.id, notificationCid);
+        }
+        catch (error) {
+            log.trace("accountsActions.deleteNotification removeAccountCommentReply error", {
+                accountId: account.id,
+                notificationCid,
+                error,
+            });
+        }
+        log("accountsActions.deleteNotification", { account, notificationCid });
+        accountsStore.setState(({ accountsCommentsReplies, accountsDeletedNotifications }) => {
+            if (!accountsCommentsReplies[account.id]) {
+                return {};
+            }
+            const nextAccountCommentsReplies = Object.assign({}, accountsCommentsReplies[account.id]);
+            delete nextAccountCommentsReplies[notificationCid];
+            return {
+                accountsCommentsReplies: Object.assign(Object.assign({}, accountsCommentsReplies), { [account.id]: nextAccountCommentsReplies }),
+                accountsDeletedNotifications: Object.assign(Object.assign({}, accountsDeletedNotifications), { [account.id]: Object.assign(Object.assign({}, accountsDeletedNotifications[account.id]), { [notificationCid]: true }) }),
+            };
+        });
+    }), { rejectIfBlocked: true });
+});
+// internal accounts action: delete all notifications locally without affecting protocol comments
+export const deleteAllNotifications = (account) => __awaiter(void 0, void 0, void 0, function* () {
+    assert(typeof (account === null || account === void 0 ? void 0 : account.id) === "string", `accountsStore.deleteAllNotifications invalid account argument '${account}'`);
+    yield queueAccountNotificationsMutation(account.id, () => __awaiter(void 0, void 0, void 0, function* () {
+        const { accountsCommentsReplies, accountsDeletedNotifications } = accountsStore.getState();
+        const accountCommentsReplies = accountsCommentsReplies[account.id];
+        if (!accountCommentsReplies) {
+            return;
+        }
+        const currentDeletedNotifications = accountsDeletedNotifications[account.id] || {};
+        const replyCidsToDelete = Object.keys(accountCommentsReplies).filter((replyCid) => {
+            const reply = accountCommentsReplies[replyCid];
+            return Boolean(reply && !currentDeletedNotifications[replyCid]);
+        });
+        if (replyCidsToDelete.length === 0) {
+            return;
+        }
+        replyCidsToDelete.sort((a, b) => { var _a, _b; return (((_a = accountCommentsReplies[a]) === null || _a === void 0 ? void 0 : _a.timestamp) || 0) - (((_b = accountCommentsReplies[b]) === null || _b === void 0 ? void 0 : _b.timestamp) || 0); });
+        const persistedDeletedCids = [];
+        try {
+            for (const replyCid of replyCidsToDelete) {
+                yield accountsDatabase.addAccountDeletedNotification(account.id, replyCid);
+                persistedDeletedCids.push(replyCid);
+                try {
+                    yield accountsDatabase.removeAccountCommentReply(account.id, replyCid);
+                }
+                catch (error) {
+                    log.trace("accountsActions.deleteAllNotifications removeAccountCommentReply error", {
+                        accountId: account.id,
+                        replyCid,
+                        error,
+                    });
+                }
+            }
+        }
+        finally {
+            if (persistedDeletedCids.length > 0) {
+                log("accountsActions.deleteAllNotifications", {
+                    account,
+                    deletedReplyCids: persistedDeletedCids,
+                });
+                accountsStore.setState(({ accountsCommentsReplies, accountsDeletedNotifications }) => {
+                    if (!accountsCommentsReplies[account.id]) {
+                        return {};
+                    }
+                    const nextAccountCommentsReplies = Object.assign({}, accountsCommentsReplies[account.id]);
+                    const nextAccountDeletedNotifications = Object.assign({}, accountsDeletedNotifications[account.id]);
+                    for (const replyCid of persistedDeletedCids) {
+                        delete nextAccountCommentsReplies[replyCid];
+                        nextAccountDeletedNotifications[replyCid] = true;
+                    }
+                    return {
+                        accountsCommentsReplies: Object.assign(Object.assign({}, accountsCommentsReplies), { [account.id]: nextAccountCommentsReplies }),
+                        accountsDeletedNotifications: Object.assign(Object.assign({}, accountsDeletedNotifications), { [account.id]: nextAccountDeletedNotifications }),
+                    };
+                });
+            }
+        }
+    }), { rejectIfBlocked: true });
 });
 // internal accounts action: if a community has a role with an account's address
 // add it to the account.communities database

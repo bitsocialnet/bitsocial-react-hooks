@@ -7,7 +7,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
         step((generator = generator.apply(thisArg, _arguments || [])).next());
     });
 };
-import { useMemo, useState, useEffect } from "react";
+import { useCallback, useMemo, useState, useEffect } from "react";
 import isEqual from "../../lib/is-equal.js";
 import useAccountsStore from "../../stores/accounts/index.js";
 import useCommunitiesStore from "../../stores/communities/index.js";
@@ -95,7 +95,8 @@ export function useAccount(options) {
     const accountStore = useAccountsStore((state) => state.accounts[accountId || ""]);
     const accountComments = useAccountsStore((state) => state.accountsComments[accountId || ""]);
     const accountCommentsReplies = useAccountsStore((state) => state.accountsCommentsReplies[accountId || ""]);
-    const account = useAccountWithCalculatedProperties(accountStore, accountComments, accountCommentsReplies);
+    const accountDeletedNotifications = useAccountsStore((state) => state.accountsDeletedNotifications[accountId || ""]);
+    const account = useAccountWithCalculatedProperties(accountStore, accountComments, accountCommentsReplies, accountDeletedNotifications);
     log("useAccount", { accountId, account, accountName });
     return account;
 }
@@ -107,7 +108,8 @@ export function useAccounts() {
     const accountsStore = useAccountsStore((state) => state.accounts);
     const accountsComments = useAccountsStore((state) => state.accountsComments);
     const accountsCommentsReplies = useAccountsStore((state) => state.accountsCommentsReplies);
-    const accounts = useAccountsWithCalculatedProperties(accountsStore, accountsComments, accountsCommentsReplies);
+    const accountsDeletedNotifications = useAccountsStore((state) => state.accountsDeletedNotifications);
+    const accounts = useAccountsWithCalculatedProperties(accountsStore, accountsComments, accountsCommentsReplies, accountsDeletedNotifications);
     const accountsArray = useMemo(() => {
         const accountsArray = [];
         if ((accountIds === null || accountIds === void 0 ? void 0 : accountIds.length) && accounts) {
@@ -236,33 +238,132 @@ export function useAccountCommunities(options) {
         errors,
     }), [accountCommunities, state, error, errors]);
 }
+const EMPTY_NOTIFICATION_ERRORS = [];
+// Passing markAsRead directly as an event handler (e.g. `<button onClick={markAsRead}>`)
+// delivers a DOM Event (possibly from another realm/iframe) or React SyntheticEvent.
+// Treat those like a zero-argument mark-all call.
+const isUiEvent = (value) => {
+    if (!value || typeof value !== "object") {
+        return false;
+    }
+    if (typeof Event !== "undefined" && value instanceof Event) {
+        return true;
+    }
+    const candidate = value;
+    // Cross-realm native DOM Event (e.g. click inside a same-origin iframe)
+    if (/^\[object .*Event\]$/.test(Object.prototype.toString.call(value)) &&
+        typeof candidate.preventDefault === "function" &&
+        typeof candidate.type === "string" &&
+        typeof candidate.isTrusted === "boolean") {
+        return true;
+    }
+    if (typeof candidate.cid === "string") {
+        return false;
+    }
+    return (typeof candidate.preventDefault === "function" &&
+        typeof candidate.stopPropagation === "function" &&
+        typeof candidate.isDefaultPrevented === "function" &&
+        typeof candidate.isPropagationStopped === "function" &&
+        typeof candidate.nativeEvent === "object" &&
+        candidate.nativeEvent !== null);
+};
+const assertNotificationCid = (notification, actionName) => {
+    if (typeof notification === "string") {
+        assert(notification.length > 0, `useNotifications.${actionName} notification argument is an empty string`);
+        return notification;
+    }
+    if (notification &&
+        typeof notification === "object" &&
+        typeof notification.cid === "string" &&
+        notification.cid.length > 0) {
+        return notification.cid;
+    }
+    throw Error(`useNotifications.${actionName} invalid notification argument '${notification}', expected a notification object with a cid or a notification cid string`);
+};
 /**
- * Returns an account's notifications in an array. Unread notifications have a field markedAsRead: false.
+ * Returns an account's notifications in an array along with actions to mark notifications read or
+ * unread and remove them locally from the account's inbox. Unread notifications have
+ * `markedAsRead: false`.
  *
  * @param accountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, return
  * the active account's notifications.
  */
 export function useNotifications(options) {
     assert(!options || typeof options === "object", `useNotifications options argument '${options}' not an object`);
-    const { accountName } = options || {};
+    const { accountName, onError } = options || {};
     // get state
     const accountId = useAccountId(accountName);
     const account = useAccountsStore((state) => state.accounts[accountId || ""]);
     const accountCommentsReplies = useAccountsStore((state) => state.accountsCommentsReplies[accountId || ""]);
+    const accountDeletedNotifications = useAccountsStore((state) => state.accountsDeletedNotifications[accountId || ""]);
     const accountsActionsInternal = useAccountsStore((state) => state.accountsActionsInternal);
-    const notifications = useCalculatedNotifications(account, accountCommentsReplies);
-    const [errors, setErrors] = useState([]);
-    const markAsRead = () => __awaiter(this, void 0, void 0, function* () {
+    const notifications = useCalculatedNotifications(account, accountCommentsReplies, accountDeletedNotifications);
+    const errorAccountKey = accountId ? `id:${accountId}` : `name:${accountName || ""}`;
+    const [errorsByAccountKey, setErrorsByAccountKey] = useState({});
+    const errors = errorsByAccountKey[errorAccountKey] || EMPTY_NOTIFICATION_ERRORS;
+    const recordError = useCallback((targetAccountKey, error) => {
+        setErrorsByAccountKey((current) => (Object.assign(Object.assign({}, current), { [targetAccountKey]: [...(current[targetAccountKey] || []), error] })));
+    }, []);
+    const markAsRead = useCallback((notification) => __awaiter(this, void 0, void 0, function* () {
+        const actionAccountKey = errorAccountKey;
         try {
             if (!account) {
                 throw Error("useNotifications cannot mark as read accounts not initalized yet");
             }
-            accountsActionsInternal.markNotificationsAsRead(account);
+            if (notification === undefined || isUiEvent(notification)) {
+                yield accountsActionsInternal.markNotificationsAsRead(account);
+            }
+            else {
+                const notificationCid = assertNotificationCid(notification, "markAsRead");
+                yield accountsActionsInternal.markNotificationAsRead(account, notificationCid);
+            }
         }
         catch (e) {
-            setErrors([...errors, e]);
+            recordError(actionAccountKey, e);
+            onError === null || onError === void 0 ? void 0 : onError(e);
         }
-    });
+    }), [account, accountsActionsInternal, errorAccountKey, onError, recordError]);
+    const markAsUnread = useCallback((notification) => __awaiter(this, void 0, void 0, function* () {
+        const actionAccountKey = errorAccountKey;
+        try {
+            if (!account) {
+                throw Error("useNotifications cannot mark as unread, account not initialized yet");
+            }
+            const notificationCid = assertNotificationCid(notification, "markAsUnread");
+            yield accountsActionsInternal.markNotificationAsUnread(account, notificationCid);
+        }
+        catch (e) {
+            recordError(actionAccountKey, e);
+            onError === null || onError === void 0 ? void 0 : onError(e);
+        }
+    }), [account, accountsActionsInternal, errorAccountKey, onError, recordError]);
+    const deleteNotification = useCallback((notification) => __awaiter(this, void 0, void 0, function* () {
+        const actionAccountKey = errorAccountKey;
+        try {
+            if (!account) {
+                throw Error("useNotifications cannot delete notification, account not initialized yet");
+            }
+            const notificationCid = assertNotificationCid(notification, "deleteNotification");
+            yield accountsActionsInternal.deleteNotification(account, notificationCid);
+        }
+        catch (e) {
+            recordError(actionAccountKey, e);
+            onError === null || onError === void 0 ? void 0 : onError(e);
+        }
+    }), [account, accountsActionsInternal, errorAccountKey, onError, recordError]);
+    const deleteAllNotifications = useCallback(() => __awaiter(this, void 0, void 0, function* () {
+        const actionAccountKey = errorAccountKey;
+        try {
+            if (!account) {
+                throw Error("useNotifications cannot delete all notifications, account not initialized yet");
+            }
+            yield accountsActionsInternal.deleteAllNotifications(account);
+        }
+        catch (e) {
+            recordError(actionAccountKey, e);
+            onError === null || onError === void 0 ? void 0 : onError(e);
+        }
+    }), [account, accountsActionsInternal, errorAccountKey, onError, recordError]);
     if (account) {
         log("useNotifications", { notifications });
     }
@@ -270,10 +371,21 @@ export function useNotifications(options) {
     return useMemo(() => ({
         notifications,
         markAsRead,
+        markAsUnread,
+        deleteNotification,
+        deleteAllNotifications,
         state,
         error: errors[errors.length - 1],
         errors,
-    }), [notifications, errors]);
+    }), [
+        notifications,
+        markAsRead,
+        markAsUnread,
+        deleteNotification,
+        deleteAllNotifications,
+        state,
+        errors,
+    ]);
 }
 // a pending comment or edit that nothing resolved within this time is considered failed
 const pendingExpirySeconds = 60 * 20;

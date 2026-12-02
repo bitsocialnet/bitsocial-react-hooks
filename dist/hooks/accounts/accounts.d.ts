@@ -23,7 +23,9 @@ export declare function useAccounts(): {
  */
 export declare function useAccountCommunities(options?: UseAccountCommunitiesOptions): UseAccountCommunitiesResult;
 /**
- * Returns an account's notifications in an array. Unread notifications have a field markedAsRead: false.
+ * Returns an account's notifications in an array along with actions to mark notifications read or
+ * unread and remove them locally from the account's inbox. Unread notifications have
+ * `markedAsRead: false`.
  *
  * @param accountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, return
  * the active account's notifications.

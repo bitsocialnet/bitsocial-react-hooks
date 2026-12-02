@@ -1,4 +1,4 @@
-import { Accounts, CreateCommentOptions, Account, Comment, AccountsComments, AccountCommentReply, AccountsCommentsReplies, AccountEditsSummary } from "../../types.js";
+import { Accounts, CreateCommentOptions, Account, Comment, AccountsComments, AccountCommentReply, AccountsCommentsReplies, AccountDeletedNotifications, AccountsDeletedNotifications, AccountEditsSummary } from "../../types.js";
 export declare const replaceDatabaseArraysWithRollback: (replacements: {
     database: any;
     items: any[];
@@ -23,8 +23,13 @@ declare const database: {
     getAccounts: (accountIds: string[]) => Promise<Accounts>;
     getAccount: (accountId: string) => Promise<Account>;
     addAccountCommentReply: (accountId: string, reply: AccountCommentReply) => Promise<void>;
+    removeAccountCommentReply: (accountId: string, replyCid: string) => Promise<void>;
     getAccountCommentsReplies: (accountId: string) => Promise<{}>;
     getAccountsCommentsReplies: (accountIds: string[]) => Promise<AccountsCommentsReplies>;
+    addAccountDeletedNotification: (accountId: string, replyCid: string) => Promise<void>;
+    isAccountNotificationDeleted: (accountId: string, replyCid: string) => Promise<boolean>;
+    getAccountDeletedNotifications: (accountId: string) => Promise<AccountDeletedNotifications>;
+    getAccountsDeletedNotifications: (accountIds: string[]) => Promise<AccountsDeletedNotifications>;
     getAccountsEdits: (accountIds: string[]) => Promise<any>;
     getAccountEdits: (accountId: string) => Promise<any>;
     getAccountsEditsSummaries: (accountIds: string[]) => Promise<{

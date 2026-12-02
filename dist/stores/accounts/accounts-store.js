@@ -30,6 +30,7 @@ const accountsStore = createStore((setState, getState) => ({
     commentCidsToAccountsComments: {},
     accountsCommentsUpdating: {},
     accountsCommentsReplies: {},
+    accountsDeletedNotifications: {},
     accountsVotes: {},
     accountsEdits: {},
     accountsEditsSummaries: {},
@@ -65,12 +66,23 @@ const initializeAccountsStore = () => __awaiter(void 0, void 0, void 0, function
         ]);
         assert(accountIds && activeAccountId && accountNamesToAccountIds, `accountsStore error creating a default account during initialization accountsMetadataDatabase.accountIds '${accountIds}' accountsMetadataDatabase.activeAccountId '${activeAccountId}' accountsMetadataDatabase.accountNamesToAccountIds '${JSON.stringify(accountNamesToAccountIds)}'`);
     }
-    const [accountsComments, accountsVotes, accountsCommentsReplies, accountsEditsSummaries] = yield Promise.all([
+    const [accountsComments, accountsVotes, accountsCommentsReplies, accountsDeletedNotifications, accountsEditsSummaries,] = yield Promise.all([
         accountsDatabase.getAccountsComments(accountIds),
         accountsDatabase.getAccountsVotes(accountIds),
         accountsDatabase.getAccountsCommentsReplies(accountIds),
+        accountsDatabase.getAccountsDeletedNotifications(accountIds),
         accountsDatabase.getAccountsEditsSummaries(accountIds),
     ]);
+    for (const accountId of accountIds) {
+        const deletedNotifications = accountsDeletedNotifications[accountId];
+        const replies = accountsCommentsReplies[accountId];
+        if (!deletedNotifications || !replies) {
+            continue;
+        }
+        for (const deletedCid in deletedNotifications) {
+            delete replies[deletedCid];
+        }
+    }
     const commentCidsToAccountsComments = getCommentCidsToAccountsComments(accountsComments);
     const accountsCommentsIndexes = getAccountsCommentsIndexes(accountsComments);
     accountsStore.setState((state) => ({
@@ -83,6 +95,7 @@ const initializeAccountsStore = () => __awaiter(void 0, void 0, void 0, function
         commentCidsToAccountsComments,
         accountsVotes,
         accountsCommentsReplies,
+        accountsDeletedNotifications,
         // Keep accountsEditsSummaries hot while accountsEdits stays cold until accountsEditsLoaded flips true.
         accountsEdits: Object.fromEntries(accountIds.map((accountId) => [accountId, {}])),
         accountsEditsSummaries,
@@ -142,19 +155,28 @@ const waitForInitialized = () => __awaiter(void 0, void 0, void 0, function* () 
 const originalState = accountsStore.getState();
 // async function because some stores have async init
 export const resetAccountsStore = () => __awaiter(void 0, void 0, void 0, function* () {
-    var _a, _b;
+    var _a, _b, _c, _d;
     // don't reset while initializing, it could happen during quick successive tests
     yield waitForInitialized();
     log("accounts store reset started");
-    // remove all event listeners
-    listeners.forEach((listener) => listener.removeAllListeners());
-    (_b = (_a = accountsStore.getState().accountsActionsInternal).resetLazyAccountHistoryLoaders) === null || _b === void 0 ? void 0 : _b.call(_a);
-    // destroy all component subscriptions to the store
-    accountsStore.destroy();
-    // restore original state
-    accountsStore.setState(originalState);
-    // init the store
-    yield initializeAccountsStore();
+    // block new notification mutations and drain queued ones before wiping and reloading the store
+    const { accountsActionsInternal } = accountsStore.getState();
+    (_a = accountsActionsInternal.beginResettingAccountNotifications) === null || _a === void 0 ? void 0 : _a.call(accountsActionsInternal);
+    try {
+        // remove all event listeners
+        listeners.forEach((listener) => listener.removeAllListeners());
+        yield ((_b = accountsActionsInternal.waitForAccountNotificationsMutations) === null || _b === void 0 ? void 0 : _b.call(accountsActionsInternal));
+        (_c = accountsActionsInternal.resetLazyAccountHistoryLoaders) === null || _c === void 0 ? void 0 : _c.call(accountsActionsInternal);
+        // destroy all component subscriptions to the store
+        accountsStore.destroy();
+        // restore original state
+        accountsStore.setState(originalState);
+        // init the store
+        yield initializeAccountsStore();
+    }
+    finally {
+        (_d = accountsActionsInternal.endResettingAccountNotifications) === null || _d === void 0 ? void 0 : _d.call(accountsActionsInternal);
+    }
     log("accounts store reset finished");
 });
 // reset database and store in between tests

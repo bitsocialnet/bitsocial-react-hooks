@@ -12,15 +12,20 @@ import memoize from "../../lib/memoize.js";
 import PkcJs from "../../lib/pkc-js/index.js";
 import Logger from "@pkcprotocol/pkc-logger";
 const log = Logger("bitsocial-react-hooks:accounts:hooks");
-export const useCalculatedNotifications = (account, accountCommentsReplies) => {
+export const useCalculatedNotifications = (account, accountCommentsReplies, accountDeletedNotifications) => {
     return useMemo(() => {
         if (!account || !accountCommentsReplies) {
             return [];
         }
         // get reply notifications only
         // TODO: at some point we should also add upvote notifications like 'your post has gotten 10 upvotes'
-        return getReplyNotificationsFromAccountCommentsReplies(accountCommentsReplies, account === null || account === void 0 ? void 0 : account.blockedAddresses, account === null || account === void 0 ? void 0 : account.blockedCids);
-    }, [accountCommentsReplies, account === null || account === void 0 ? void 0 : account.blockedAddresses, account === null || account === void 0 ? void 0 : account.blockedCids]);
+        return getReplyNotificationsFromAccountCommentsReplies(accountCommentsReplies, account === null || account === void 0 ? void 0 : account.blockedAddresses, account === null || account === void 0 ? void 0 : account.blockedCids, accountDeletedNotifications);
+    }, [
+        accountCommentsReplies,
+        account === null || account === void 0 ? void 0 : account.blockedAddresses,
+        account === null || account === void 0 ? void 0 : account.blockedCids,
+        accountDeletedNotifications,
+    ]);
 };
 // accountsBlockedAddresses must be cached to prevent rerenders
 // TODO: add accountsBlockedAddresses as an object in the store that can easily be === checked for equality
@@ -52,7 +57,7 @@ const getAccountsBlockedCidsNoCache = (...args) => {
     return accountsBlockedCids;
 };
 const getAccountsBlockedCidsCached = memoize(getAccountsBlockedCidsNoCache, { max: 100 });
-export const useCalculatedAccountsNotifications = (accounts, accountsCommentsReplies) => {
+export const useCalculatedAccountsNotifications = (accounts, accountsCommentsReplies, accountsDeletedNotifications) => {
     // accountsBlockedAddresses and accountsBlockedCids must be cached to prevent rerenders
     // TODO: add accountsBlockedAddresses and accountsBlockedCids as objects in the store that can easily be === checked for equality
     let accountsBlockedAddresses;
@@ -72,17 +77,25 @@ export const useCalculatedAccountsNotifications = (accounts, accountsCommentsRep
         for (const accountId in accountsCommentsReplies) {
             // get reply notifications only
             // TODO: at some point we should also add upvote notifications like 'your post has gotten 10 upvotes'
-            accountsNotifications[accountId] = getReplyNotificationsFromAccountCommentsReplies(accountsCommentsReplies[accountId], accountsBlockedAddresses[accountId], accountsBlockedCids[accountId]);
+            accountsNotifications[accountId] = getReplyNotificationsFromAccountCommentsReplies(accountsCommentsReplies[accountId], accountsBlockedAddresses[accountId], accountsBlockedCids[accountId], accountsDeletedNotifications === null || accountsDeletedNotifications === void 0 ? void 0 : accountsDeletedNotifications[accountId]);
         }
         return accountsNotifications;
-    }, [accountsCommentsReplies, accountsBlockedAddresses, accountsBlockedCids]);
+    }, [
+        accountsCommentsReplies,
+        accountsBlockedAddresses,
+        accountsBlockedCids,
+        accountsDeletedNotifications,
+    ]);
 };
-const getReplyNotificationsFromAccountCommentsReplies = (accountCommentsReplies, accountBlockedAddresses, accountBlockedCids) => {
+const getReplyNotificationsFromAccountCommentsReplies = (accountCommentsReplies, accountBlockedAddresses, accountBlockedCids, accountDeletedNotifications) => {
     var _a;
     // get reply notifications
     const replyNotifications = [];
     for (const replyCid in accountCommentsReplies) {
         const reply = accountCommentsReplies[replyCid];
+        if (!reply || (accountDeletedNotifications === null || accountDeletedNotifications === void 0 ? void 0 : accountDeletedNotifications[reply.cid || replyCid])) {
+            continue;
+        }
         if ((accountBlockedAddresses === null || accountBlockedAddresses === void 0 ? void 0 : accountBlockedAddresses[reply.communityAddress]) ||
             (accountBlockedAddresses === null || accountBlockedAddresses === void 0 ? void 0 : accountBlockedAddresses[(_a = reply.author) === null || _a === void 0 ? void 0 : _a.address])) {
             continue;
@@ -97,15 +110,15 @@ const getReplyNotificationsFromAccountCommentsReplies = (accountCommentsReplies,
     return replyNotifications.sort((a, b) => b.timestamp - a.timestamp);
 };
 // add calculated properties to accounts, like karma and unreadNotificationCount
-const useAccountCalculatedProperties = (account, accountComments, accountCommentsReplies) => {
-    const notifications = useCalculatedNotifications(account, accountCommentsReplies);
+const useAccountCalculatedProperties = (account, accountComments, accountCommentsReplies, accountDeletedNotifications) => {
+    const notifications = useCalculatedNotifications(account, accountCommentsReplies, accountDeletedNotifications);
     return useMemo(() => {
         return getAccountCalculatedProperties(accountComments, notifications);
-    }, [accountComments, accountCommentsReplies]);
+    }, [accountComments, notifications]);
 };
-export const useAccountWithCalculatedProperties = (account, accountComments, accountCommentsReplies) => {
+export const useAccountWithCalculatedProperties = (account, accountComments, accountCommentsReplies, accountDeletedNotifications) => {
     var _a, _b;
-    const accountCalculatedProperties = useAccountCalculatedProperties(account, accountComments, accountCommentsReplies);
+    const accountCalculatedProperties = useAccountCalculatedProperties(account, accountComments, accountCommentsReplies, accountDeletedNotifications);
     const shortAddress = ((_a = account === null || account === void 0 ? void 0 : account.author) === null || _a === void 0 ? void 0 : _a.address) && PkcJs.PKC.getShortAddress({ address: (_b = account === null || account === void 0 ? void 0 : account.author) === null || _b === void 0 ? void 0 : _b.address });
     return useMemo(() => {
         if (!account) {
@@ -118,8 +131,8 @@ export const useAccountWithCalculatedProperties = (account, accountComments, acc
     }, [account, accountCalculatedProperties, shortAddress]);
 };
 // add calculated properties to accounts, like karma and unreadNotificationCount
-export const useAccountsWithCalculatedProperties = (accounts, accountsComments, accountsCommentsReplies) => {
-    const accountsNotifications = useCalculatedAccountsNotifications(accounts, accountsCommentsReplies);
+export const useAccountsWithCalculatedProperties = (accounts, accountsComments, accountsCommentsReplies, accountsDeletedNotifications) => {
+    const accountsNotifications = useCalculatedAccountsNotifications(accounts, accountsCommentsReplies, accountsDeletedNotifications);
     const accountsShortAuthorAddresses = useAccountsAuthorShortAddresses(accounts);
     return useMemo(() => {
         if (!accounts) {
@@ -142,7 +155,7 @@ export const useAccountsWithCalculatedProperties = (accounts, accountsComments, 
             accountsWithCalculatedProperties[accountId] = account;
         }
         return accountsWithCalculatedProperties;
-    }, [accounts, accountsComments, accountsCommentsReplies, accountsShortAuthorAddresses]);
+    }, [accounts, accountsComments, accountsNotifications, accountsShortAuthorAddresses]);
 };
 const getAccountCalculatedPropertiesNoCache = (accountComments, notifications) => {
     const accountCalculatedProperties = {};

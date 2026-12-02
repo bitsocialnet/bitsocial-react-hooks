@@ -1,6 +1,6 @@
-import type { Account, AccountsCommentsReplies, AccountCommentsReplies, AccountsComments, AccountComments, Accounts, AccountsNotifications, AccountCommentReply } from "../../types.js";
-export declare const useCalculatedNotifications: (account?: Account, accountCommentsReplies?: AccountCommentsReplies) => AccountCommentReply[];
-export declare const useCalculatedAccountsNotifications: (accounts?: Accounts, accountsCommentsReplies?: AccountsCommentsReplies) => AccountsNotifications;
-export declare const useAccountWithCalculatedProperties: (account?: Accounts, accountComments?: AccountComments, accountCommentsReplies?: AccountCommentsReplies) => any;
-export declare const useAccountsWithCalculatedProperties: (accounts?: Accounts, accountsComments?: AccountsComments, accountsCommentsReplies?: AccountsCommentsReplies) => Accounts | undefined;
+import type { Account, AccountsCommentsReplies, AccountCommentsReplies, AccountDeletedNotifications, AccountsDeletedNotifications, AccountsComments, AccountComments, Accounts, AccountsNotifications, AccountCommentReply } from "../../types.js";
+export declare const useCalculatedNotifications: (account?: Account, accountCommentsReplies?: AccountCommentsReplies, accountDeletedNotifications?: AccountDeletedNotifications) => AccountCommentReply[];
+export declare const useCalculatedAccountsNotifications: (accounts?: Accounts, accountsCommentsReplies?: AccountsCommentsReplies, accountsDeletedNotifications?: AccountsDeletedNotifications) => AccountsNotifications;
+export declare const useAccountWithCalculatedProperties: (account?: Accounts, accountComments?: AccountComments, accountCommentsReplies?: AccountCommentsReplies, accountDeletedNotifications?: AccountDeletedNotifications) => any;
+export declare const useAccountsWithCalculatedProperties: (accounts?: Accounts, accountsComments?: AccountsComments, accountsCommentsReplies?: AccountsCommentsReplies, accountsDeletedNotifications?: AccountsDeletedNotifications) => Accounts | undefined;
 //# sourceMappingURL=utils.d.ts.map

@@ -542,7 +542,7 @@ const addNewAccountToDatabaseAndState = (newAccount) => __awaiter(void 0, void 0
         accountsDatabase.accountsMetadataDatabase.getItem("accountNamesToAccountIds"),
     ]);
     // set the new state
-    const { accounts, accountsComments, accountsCommentsIndexes, accountsVotes, accountsEdits, accountsEditsSummaries, accountsEditsLoaded, accountsCommentsReplies, } = accountsStore.getState();
+    const { accounts, accountsComments, accountsCommentsIndexes, accountsVotes, accountsEdits, accountsEditsSummaries, accountsEditsLoaded, accountsCommentsReplies, accountsDeletedNotifications, } = accountsStore.getState();
     const newAccounts = Object.assign(Object.assign({}, accounts), { [newAccount.id]: newAccount });
     const newState = {
         accounts: newAccounts,
@@ -555,6 +555,7 @@ const addNewAccountToDatabaseAndState = (newAccount) => __awaiter(void 0, void 0
         accountsEditsSummaries: Object.assign(Object.assign({}, accountsEditsSummaries), { [newAccount.id]: {} }),
         accountsEditsLoaded: Object.assign(Object.assign({}, accountsEditsLoaded), { [newAccount.id]: false }),
         accountsCommentsReplies: Object.assign(Object.assign({}, accountsCommentsReplies), { [newAccount.id]: {} }),
+        accountsDeletedNotifications: Object.assign(Object.assign({}, accountsDeletedNotifications), { [newAccount.id]: {} }),
     };
     // if there is only 1 account, make it active
     // otherwise stay on the same active account
@@ -581,12 +582,14 @@ export const deleteAccount = (accountName) => __awaiter(void 0, void 0, void 0, 
         account = accounts[accountId];
     }
     assert(account === null || account === void 0 ? void 0 : account.id, `accountsActions.deleteAccount account.id '${account === null || account === void 0 ? void 0 : account.id}' doesn't exist, activeAccountId '${activeAccountId}' accountName '${accountName}'`);
-    // until the store drops the account, a publication that has not started yet must not start
+    // until the store drops the account, publications and notification mutations must not start
     deletingAccountIds.add(account.id);
+    accountsActionsInternal.beginDeletingAccountNotifications(account.id);
     try {
         abandonAccountPublishSessions(account.id);
-        // a pending comment already saving its first row finishes before the account is cleared
+        // pending comment or notification writes already queued finish before the account is cleared
         yield ((_a = accountCommentAppendQueues.get(account.id)) === null || _a === void 0 ? void 0 : _a.catch(() => { }));
+        yield accountsActionsInternal.waitForAccountNotificationsMutations(account.id);
         yield accountsDatabase.removeAccount(account);
         const [newAccountIds, newActiveAccountId, newAccountNamesToAccountIds] = yield Promise.all([
             accountsDatabase.accountsMetadataDatabase.getItem("accountIds"),
@@ -615,11 +618,13 @@ export const deleteAccount = (accountName) => __awaiter(void 0, void 0, void 0, 
                 accountsEditsSummaries: withoutAccount(state.accountsEditsSummaries),
                 accountsEditsLoaded: withoutAccount(state.accountsEditsLoaded),
                 accountsCommentsReplies: withoutAccount(state.accountsCommentsReplies),
+                accountsDeletedNotifications: withoutAccount(state.accountsDeletedNotifications),
             };
         });
     }
     finally {
         deletingAccountIds.delete(account.id);
+        accountsActionsInternal.endDeletingAccountNotifications(account.id);
     }
 });
 export const setActiveAccount = (accountName) => __awaiter(void 0, void 0, void 0, function* () {
@@ -736,6 +741,7 @@ export const importAccount = (serializedAccount) => __awaiter(void 0, void 0, vo
         accountsEditsLoaded: Object.assign(Object.assign({}, state.accountsEditsLoaded), { [newAccount.id]: false }),
         // don't import/export replies to own comments, those are just cached and can be refetched
         accountsCommentsReplies: Object.assign(Object.assign({}, state.accountsCommentsReplies), { [newAccount.id]: {} }),
+        accountsDeletedNotifications: Object.assign(Object.assign({}, state.accountsDeletedNotifications), { [newAccount.id]: {} }),
     }));
     log("accountsActions.importAccount", {
         account: newAccount,

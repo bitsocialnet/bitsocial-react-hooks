@@ -1,4 +1,4 @@
-import { AccountNamesToAccountIds, Accounts, AccountsVotes, AccountsEdits, AccountsEditsSummaries, AccountsComments, AccountsCommentsIndexes, AccountsCommentsReplies, CommentCidsToAccountsComments } from "../../types.js";
+import { AccountNamesToAccountIds, Accounts, AccountsVotes, AccountsEdits, AccountsEditsSummaries, AccountsComments, AccountsCommentsIndexes, AccountsCommentsReplies, AccountsDeletedNotifications, CommentCidsToAccountsComments } from "../../types.js";
 export declare const listeners: any;
 type AccountsState = {
     accounts: Accounts;
@@ -12,6 +12,7 @@ type AccountsState = {
         [accountIdAndCommentCid: string]: boolean;
     };
     accountsCommentsReplies: AccountsCommentsReplies;
+    accountsDeletedNotifications: AccountsDeletedNotifications;
     accountsVotes: AccountsVotes;
     accountsEdits: AccountsEdits;
     accountsEditsSummaries: AccountsEditsSummaries;
