@@ -32,6 +32,21 @@ describe("community refs", () => {
     });
   });
 
+  test("matches a key-only record against the loaded named board's key", () => {
+    const community = { name: "board.bso", publicKey: "board-key" };
+    const comment = {
+      communityAddress: "board.bso",
+      raw: { comment: { communityPublicKey: "other-key" } },
+    };
+    expect(doesCommentMatchCommunityRef(comment, community, community)).toBe(false);
+    comment.raw.comment.communityPublicKey = "board-key";
+    expect(doesCommentMatchCommunityRef(comment, community, community)).toBe(true);
+    const rotated = {
+      raw: { comment: { communityName: community.name, communityPublicKey: "previous-key" } },
+    };
+    expect(doesCommentMatchCommunityRef(rotated, community, community)).toBe(true);
+  });
+
   test("keeps legacy address objects as address lookups", () => {
     expect(getCommunityLookupOptions({ address: "legacy-address" } as any)).toEqual({
       address: "legacy-address",

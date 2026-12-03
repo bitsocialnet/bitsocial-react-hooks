@@ -582,13 +582,17 @@ export function useResolvedCommunityAddress(
   const account = useAccount({ accountName });
   const chainProviders = getChainProviders(account);
   const nameResolversChainProviders = getNameResolversChainProviders(account);
+  const accountId = account?.id;
+  const lookup = useMemo(
+    () => ({ communityAddress, accountId, chainProviders, nameResolversChainProviders }),
+    [communityAddress, accountId, chainProviders, nameResolversChainProviders],
+  );
   const [resolvedAddress, setResolvedAddress] = useState<string>();
   const [errors, setErrors] = useState<Error[]>([]);
   const [state, setState] = useState<string>();
-  // the address that resolvedAddress, state and errors belong to: the ref for completions that land
-  // later, the state for rendering because it updates in the same render as the result
-  const resultAddress = useRef<string | undefined>(undefined);
-  const [renderedResultAddress, setRenderedResultAddress] = useState<string>();
+  const resultLookup = useRef<typeof lookup | undefined>(undefined);
+  const pendingLookup = useRef<typeof lookup | undefined>(undefined);
+  const [renderedLookup, setRenderedLookup] = useState<typeof lookup>();
 
   let initialState = "initializing";
   // before those defined, nothing can happen
@@ -599,20 +603,22 @@ export function useResolvedCommunityAddress(
   useInterval(
     () => {
       if (!account || !communityAddress) {
-        resultAddress.current = undefined;
-        setRenderedResultAddress(undefined);
+        pendingLookup.current = undefined;
+        resultLookup.current = undefined;
+        setRenderedLookup(undefined);
         setResolvedAddress(undefined);
         setState(undefined);
         setErrors((prevErrors) => (prevErrors.length ? [] : prevErrors));
         return;
       }
 
-      // a new address starts without the result of the previous address
+      // A different address or provider configuration starts with a fresh result.
       const address = communityAddress;
       let currentState = state;
-      if (resultAddress.current !== address) {
-        resultAddress.current = address;
-        setRenderedResultAddress(address);
+      if (resultLookup.current !== lookup) {
+        pendingLookup.current = undefined;
+        resultLookup.current = lookup;
+        setRenderedLookup(lookup);
         currentState = undefined;
         setResolvedAddress(undefined);
         setErrors((prevErrors) => (prevErrors.length ? [] : prevErrors));
@@ -638,6 +644,9 @@ export function useResolvedCommunityAddress(
         return;
       }
 
+      // A poll with the same configuration can reuse the pending lookup, even on slow providers.
+      if (pendingLookup.current === lookup) return;
+      pendingLookup.current = lookup;
       (async () => {
         try {
           // later polls keep reporting the current result instead of going back to resolving
@@ -649,15 +658,14 @@ export function useResolvedCommunityAddress(
             chainProviders,
             nameResolversChainProviders,
           );
-          // the address changed while resolving
-          if (resultAddress.current !== address) {
+          if (pendingLookup.current !== lookup) {
             return;
           }
           setState("succeeded");
           setErrors((prevErrors) => (prevErrors.length ? [] : prevErrors));
           setResolvedAddress(res);
         } catch (error: any) {
-          if (resultAddress.current !== address) {
+          if (pendingLookup.current !== lookup) {
             return;
           }
           setErrors((prevErrors) => [...prevErrors, error]);
@@ -668,12 +676,16 @@ export function useResolvedCommunityAddress(
             chainProviders,
             error,
           });
+        } finally {
+          if (pendingLookup.current === lookup) {
+            pendingLookup.current = undefined;
+          }
         }
       })();
     },
     interval,
     true,
-    [communityAddress, chainProviders, nameResolversChainProviders],
+    [lookup],
   );
 
   const chainProvider = nameResolversChainProviders?.eth?.urls?.length
@@ -681,8 +693,7 @@ export function useResolvedCommunityAddress(
     : chainProviders?.eth;
 
   // log('useResolvedCommunityAddress', {communityAddress, state, errors, resolvedAddress, chainProviders})
-  // until the interval has run for a new address, the stored result is the previous address's
-  const isCurrentResult = renderedResultAddress === communityAddress;
+  const isCurrentResult = renderedLookup === lookup;
   return {
     resolvedAddress: isCurrentResult ? resolvedAddress : undefined,
     chainProvider,

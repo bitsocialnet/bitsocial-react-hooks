@@ -131,14 +131,16 @@ export const doesCommentMatchCommunityRef = (
 ) => {
   const record = comment?.raw?.comment;
   const recordKey = getCommunityPublicKeyFromWire(record);
-  const requiredKey = community?.anchor?.publicKey || (!community?.name && community?.publicKey);
-  if (requiredKey && recordKey) {
-    if (recordKey !== requiredKey) return false;
-    if (!community?.name) return true;
-  }
+  const anchorKey = community?.anchor?.publicKey;
+  if (anchorKey && recordKey && anchorKey !== recordKey) return false;
+
   const recordName = getCommunityNameFromWire(record);
   if (community?.name && recordName) {
     return recordName === community.name;
+  }
+  const communityKey = anchorKey || community?.publicKey;
+  if (communityKey && recordKey) {
+    return recordKey === communityKey;
   }
   return doesAddressMatchCommunityRef(comment?.communityAddress, communityRef, community);
 };

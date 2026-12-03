@@ -104,7 +104,7 @@ export const getFilteredSortedFeeds = (
     // filter the feed
     const filteredSortedBufferedFeedReplies = [];
     for (const reply of sortedBufferedFeedReplies) {
-      if (community && !replyMatchesCommunity(reply)) {
+      if (!replyMatchesCommunity(reply)) {
         continue;
       }
       // TODO: maybe skip if comment community address, comment cid or comment author is blocked?

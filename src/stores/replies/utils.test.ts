@@ -440,7 +440,7 @@ describe("replies utils", () => {
       ]);
     });
 
-    test("flattens a flat sort served from the preloaded hierarchical page", () => {
+    test("flattens matching replies from a hierarchical page even without a loaded board", () => {
       const comments = {
         comment1: {
           cid: "comment1",
@@ -459,6 +459,12 @@ describe("replies utils", () => {
                         best: {
                           comments: [
                             { cid: "nested-reply", communityAddress: "sub1", timestamp: 3 },
+                            {
+                              cid: "foreign-nested-reply",
+                              communityAddress: "sub1",
+                              timestamp: 4,
+                              raw: { comment: { communityName: "other.bso" } },
+                            },
                           ],
                         },
                       },

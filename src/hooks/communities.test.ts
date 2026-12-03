@@ -1632,6 +1632,54 @@ describe("communities", () => {
       }
     });
 
+    test.each(["resolves", "rejects"])(
+      "useResolvedCommunityAddress keeps the current provider result when a superseded lookup %s",
+      async (settlement) => {
+        let finishOld: (value: string) => void;
+        let rejectOld: (error: Error) => void;
+        const oldLookup = new Promise<string>((resolve, reject) => {
+          finishOld = resolve;
+          rejectOld = reject;
+        });
+        const resolve = vi
+          .spyOn(chain, "resolveBsoPublicKey")
+          .mockImplementationOnce(() => oldLookup)
+          .mockResolvedValueOnce("current-key");
+        const account = (url: string) => ({
+          id: "same-account",
+          nameResolversChainProviders: { eth: { urls: [url], chainId: 1 } },
+        });
+        const useAccount = vi
+          .spyOn(accountsHooks, "useAccount")
+          .mockReturnValue(account("https://old-provider.example") as any);
+        try {
+          const rendered = renderHook<any, any>(() =>
+            useResolvedCommunityAddress({ communityAddress: "board.bso" }),
+          );
+          await act(async () => {});
+          expect(resolve).toHaveBeenCalledTimes(1);
+          useAccount.mockReturnValue(account("https://new-provider.example") as any);
+          rendered.rerender();
+          await act(async () => {});
+          expect(resolve).toHaveBeenCalledTimes(2);
+          expect(rendered.result.current.resolvedAddress).toBe("current-key");
+
+          await act(async () => {
+            if (settlement === "resolves") finishOld("stale-key");
+            else rejectOld(new Error("old provider failed"));
+          });
+          expect(rendered.result.current).toMatchObject({
+            state: "succeeded",
+            resolvedAddress: "current-key",
+            errors: [],
+          });
+        } finally {
+          resolve.mockRestore();
+          useAccount.mockRestore();
+        }
+      },
+    );
+
     test("useResolvedCommunityAddress never renders the previous address's result for a new address", async () => {
       const resolveSpy = vi
         .spyOn(chain, "resolveBsoPublicKey")
