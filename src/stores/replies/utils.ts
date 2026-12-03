@@ -17,8 +17,7 @@ import repliesSorter from "../feeds/feed-sorter";
 import { getNewestAccountComments } from "../feeds/utils";
 import accountsStore from "../accounts";
 import { flattenCommentsPages, commentIsValid, removeInvalidComments } from "../../lib/utils";
-import { areEquivalentCommunityAddresses } from "../../lib/community-address";
-import { doesCommentMatchCommunityRef, findLoadedCommentCommunity } from "../../lib/community-ref";
+import { doesReplyMatchParentCommunity, findLoadedCommentCommunity } from "../../lib/community-ref";
 import Logger from "@pkcprotocol/pkc-logger";
 import {
   getReplyPageSortType,
@@ -55,9 +54,7 @@ export const getFilteredSortedFeeds = (
 
     const community = findLoadedCommentCommunity(comment, communities);
     const replyMatchesCommunity = (reply: Comment) =>
-      community
-        ? doesCommentMatchCommunityRef(reply, community, community)
-        : areEquivalentCommunityAddresses(reply.communityAddress, comment.communityAddress);
+      doesReplyMatchParentCommunity(reply, comment, community);
     const sortType = getSortTypeFromComment(comment, feedsOptions[feedName]);
     const requestedSortIsUnavailable = requestedSortType !== undefined && sortType === undefined;
     // the page serving the sort, re-sorted client-side when the comment preloads all of its replies

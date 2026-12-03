@@ -3,8 +3,7 @@ import QuickLru from "quick-lru";
 import Logger from "@pkcprotocol/pkc-logger";
 import PkcJs from "../pkc-js";
 import { Comment } from "../../types";
-import { areEquivalentCommunityAddresses } from "../community-address";
-import { doesCommentMatchCommunityRef } from "../community-ref";
+import { doesReplyMatchParentCommunity } from "../community-ref";
 import { getCommentCommunityAddress, normalizePublicationOptionsForStore } from "../pkc-compat";
 import { getPageRpcClients } from "../pkc-compat";
 const log = Logger("bitsocial-react-hooks:utils");
@@ -380,12 +379,7 @@ const repliesAreValid = async (
   // manual validation
   for (const reply of normalizedReplies) {
     if (
-      !(community
-        ? doesCommentMatchCommunityRef(reply, community, community)
-        : areEquivalentCommunityAddresses(
-            getCommentCommunityAddress(reply),
-            commentCommunityAddress,
-          )) ||
+      !doesReplyMatchParentCommunity(reply, comment, community) ||
       reply.depth !== comment.depth + 1 ||
       reply.parentCid !== comment.cid
     ) {

@@ -282,7 +282,7 @@ describe("replies utils", () => {
       expect(feeds.feed1.map((reply: any) => reply.cid)).toEqual([]);
     });
 
-    test("uses the current community name for replies under a parent with an older name", () => {
+    test("uses the signed parent name for standalone replies after the board changes names", () => {
       const raw = (communityName: string) => ({
         comment: {
           communityName,
@@ -296,16 +296,16 @@ describe("replies utils", () => {
         commentUpdate: { signature: { publicKey: "community-signer" } },
       });
       const validReply = {
-        cid: "current-reply",
-        communityAddress: "board.bso",
-        timestamp: 1,
-        raw: raw("board.bso"),
-      };
-      const historicalReply = {
         cid: "historical-reply",
-        communityAddress: "board.bso",
+        communityAddress: "board.eth",
         timestamp: 1,
         raw: raw("board.eth"),
+      };
+      const wrongNameReply = {
+        cid: "current-reply",
+        communityAddress: "board.eth",
+        timestamp: 1,
+        raw: raw("board.bso"),
       };
       const comments = {
         parent: {
@@ -313,7 +313,7 @@ describe("replies utils", () => {
           communityAddress: "board.eth",
           updatedAt: 1,
           raw: raw("board.eth"),
-          replies: { pages: { new: { comments: [validReply, historicalReply] } } },
+          replies: { pages: { new: { comments: [validReply, wrongNameReply] } } },
         },
       };
       const community = {
@@ -327,7 +327,7 @@ describe("replies utils", () => {
       const accounts = { [mockAccountId]: { pkc: {}, blockedAddresses: {}, blockedCids: {} } };
       const communities = { "identity-key": community };
       const feeds = getFilteredSortedFeeds(feedsOptions, comments, {}, accounts, communities);
-      expect(feeds.feed1.map((reply: any) => reply.cid)).toEqual(["current-reply"]);
+      expect(feeds.feed1.map((reply: any) => reply.cid)).toEqual(["historical-reply"]);
     });
 
     test("sorts a complete preloaded page client-side for a standard sort", () => {

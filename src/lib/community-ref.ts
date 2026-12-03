@@ -132,14 +132,38 @@ export const doesCommentMatchCommunityRef = (
   const record = comment?.raw?.comment;
   const recordKey = getCommunityPublicKeyFromWire(record);
   const requiredKey = community?.anchor?.publicKey || (!community?.name && community?.publicKey);
-  if (requiredKey && recordKey && recordKey !== requiredKey) {
-    return false;
+  if (requiredKey && recordKey) {
+    if (recordKey !== requiredKey) return false;
+    if (!community?.name) return true;
   }
   const recordName = getCommunityNameFromWire(record);
   if (community?.name && recordName) {
     return recordName === community.name;
   }
   return doesAddressMatchCommunityRef(comment?.communityAddress, communityRef, community);
+};
+
+export const doesReplyMatchParentCommunity = (
+  reply: Comment,
+  parent: Comment,
+  community?: Community,
+) => {
+  // PKC's standalone RepliesPages validate against the parent comment's recorded identity.
+  const parentRecord = parent.raw?.comment;
+  const name = getCommunityNameFromWire(parentRecord);
+  const publicKey = getCommunityPublicKeyFromWire(parentRecord);
+  const parentCommunity =
+    name || publicKey ? { name, publicKey, anchor: community?.anchor } : community;
+  if (parentCommunity) {
+    return doesCommentMatchCommunityRef(reply, parentCommunity, parentCommunity);
+  }
+
+  const replyRecord = reply.raw?.comment;
+  const replyAddress =
+    getCommunityNameFromWire(replyRecord) ??
+    getCommunityPublicKeyFromWire(replyRecord) ??
+    reply.communityAddress;
+  return replyAddress === parent.communityAddress;
 };
 
 export const findLoadedCommentCommunity = (comment: Comment, communities?: Communities) => {
