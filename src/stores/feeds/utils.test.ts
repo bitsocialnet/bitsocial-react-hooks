@@ -332,7 +332,7 @@ describe("feeds utils", () => {
       expect(feeds.feed1.map((post: any) => post.cid)).toEqual(["pending-cid"]);
     });
 
-    test("keeps posts when requested communityAddress is a .bso alias of the post .eth address", () => {
+    test("rejects cross-suffix post addresses", () => {
       const communities = {
         "music-posting.bso": {
           address: "music-posting.bso",
@@ -357,8 +357,53 @@ describe("feeds utils", () => {
         },
       };
       const feeds = getFilteredSortedFeeds(feedsOptions, communities, {}, makeMockAccounts());
-      expect(feeds.feed1.map((post: any) => post.cid)).toEqual(["c2", "c1"]);
+      expect(feeds.feed1.map((post: any) => post.cid)).toEqual([]);
     });
+
+    test.each([false, true])(
+      "rejects historical posts in preloaded/fetched pages (%s)",
+      (fetched) => {
+        const historical = {
+          cid: "historical-post",
+          communityAddress: "board.bso",
+          timestamp: 1,
+          raw: {
+            comment: {
+              communityName: "board.eth",
+              communityPublicKey: "identity-key",
+              timestamp: 1,
+              signature: {
+                publicKey: "author",
+                signedPropertyNames: ["communityName", "communityPublicKey", "timestamp"],
+              },
+            },
+            commentUpdate: { signature: { publicKey: "community-signer" } },
+          },
+        };
+        const community = {
+          name: "board.bso",
+          publicKey: "identity-key",
+          updatedAt: 1,
+          signature: { publicKey: "community-signer" },
+          posts: fetched
+            ? { pageCids: { new: "page" } }
+            : { pages: { new: { comments: [historical] } } },
+        };
+        const feeds = getFilteredSortedFeeds(
+          {
+            feed1: {
+              communities: [{ name: "board.bso" }],
+              sortType: "new",
+              accountId: mockAccountId,
+            },
+          },
+          { "board.bso": community },
+          fetched ? { page: { comments: [historical] } } : {},
+          makeMockAccounts(),
+        );
+        expect(feeds.feed1).toEqual([]);
+      },
+    );
 
     test("skips post when community address is blocked", () => {
       const blockedSubAddr = "blocked-sub-addr";
@@ -1485,6 +1530,40 @@ describe("feeds utils", () => {
       expect(result).toBe(loadedFeeds);
     });
 
+    test.each([1, 3])(
+      "validates final buffered batches once before displaying posts (requested %s)",
+      async (postsPerPage) => {
+        const validateComment = vi.fn(async (post: any) => {
+          if (post.cid === "invalid-final-post") throw Error("invalid signature");
+        });
+        const feedOptions = {
+          feed1: {
+            communities: toCommunities(["final-batch"]),
+            accountId: mockAccountId,
+            pageNumber: 1,
+            postsPerPage,
+          },
+        };
+        const posts = [
+          { cid: "invalid-final-post", communityAddress: `invalid-final-post-${postsPerPage}` },
+        ];
+        const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+        try {
+          const result = await getLoadedFeeds(
+            feedOptions,
+            { feed1: posts },
+            { feed1: [] },
+            { feed1: posts },
+            makeMockAccounts({ pkc: { validateComment } }),
+          );
+          expect(result.feed1).toEqual([]);
+          expect(validateComment).toHaveBeenCalledTimes(1);
+        } finally {
+          logSpy.mockRestore();
+        }
+      },
+    );
+
     test("adds missing posts from buffered feed", async () => {
       const feedsOptions = {
         feed1: {
@@ -1505,7 +1584,7 @@ describe("feeds utils", () => {
       ];
       const filteredSortedFeeds = { feed1: bufferedPosts };
       const bufferedFeeds = { feed1: bufferedPosts };
-      const accounts = makeMockAccounts();
+      const accounts = makeMockAccounts({ pkc: { validateComment: async () => {} } });
       const result = await getLoadedFeeds(
         feedsOptions,
         filteredSortedFeeds,
@@ -1567,7 +1646,7 @@ describe("feeds utils", () => {
       const bufferedFeeds = {
         [feedName]: [filteredSortedFeeds[feedName][1]],
       };
-      const accounts = makeMockAccounts();
+      const accounts = makeMockAccounts({ pkc: { validateComment: async () => {} } });
 
       const result = await getLoadedFeeds(
         feedsOptions,
@@ -1730,6 +1809,40 @@ describe("feeds utils", () => {
 
       const result = getFeedsHaveMore(feedsOptions, {}, communities, {}, accounts);
       expect(result.feed1).toBe(false);
+    });
+
+    test("excludes a delegated board loaded by name when its anchor key is blocked", () => {
+      const name = "delegated.bso";
+      const anchor = { publicKey: "stable-key" };
+      const post = { cid: "post", communityAddress: name, timestamp: 1 };
+      const feedsOptions = {
+        feed1: { communities: [{ name }], sortType: "new", accountId: mockAccountId },
+      };
+      const communities = {
+        [name]: {
+          name,
+          address: name,
+          publicKey: "minter-key",
+          anchor,
+          updatedAt: 1,
+          posts: { pages: { new: { comments: [post], nextCid: "next-page" } } },
+        },
+      };
+      const accounts = makeMockAccounts({ blockedAddresses: { [anchor.publicKey]: true } });
+      expect(getFilteredSortedFeeds(feedsOptions, communities, {}, accounts)).toEqual({
+        feed1: [],
+      });
+      expect(getFeedsHaveMore(feedsOptions, {}, communities, {}, accounts)).toEqual({
+        feed1: false,
+      });
+      expect(
+        getFeedsCommunityKeysWithMore(feedsOptions, {}, communities, {}, accounts, {}),
+      ).toEqual({
+        feed1: [],
+      });
+      expect(
+        feedsHaveChangedBlockedAddresses(feedsOptions, {}, [anchor.publicKey], [], communities),
+      ).toBe(true);
     });
 
     test("uses modQueue when modQueue option present", () => {

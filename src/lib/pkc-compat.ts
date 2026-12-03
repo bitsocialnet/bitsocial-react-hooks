@@ -1,4 +1,5 @@
 import assert from "./assert";
+import { isBsoName } from "./community-address";
 import type { Challenge, ChallengeAnswersByIndex, PublishChallengeAnswersInput } from "../types";
 import type {
   PkcResolveAuthorName,
@@ -32,10 +33,6 @@ export type NameResolverInfo = {
   provider: string;
   providerLabel: string;
 };
-
-const isEthAliasDomain = (address?: string) =>
-  typeof address === "string" &&
-  (address.toLowerCase().endsWith(".eth") || address.toLowerCase().endsWith(".bso"));
 
 const isSupportedBsoResolverProvider = (provider: string) =>
   provider === "viem" || /^(https?:\/\/|wss?:\/\/)/i.test(provider);
@@ -76,12 +73,13 @@ export const getConfiguredNameResolverInfoByKey = (
     }
 
     const providerLabel = getNameResolverProviderLabel(provider);
-    const key = `eth-${providerLabel}`;
+    // Keep BSIP-13 results separate from cached answers from the ENS-era resolver.
+    const key = `bso-${providerLabel}`;
 
     if (!infoByKey[key]) {
       infoByKey[key] = {
         key,
-        nameSystem: "eth",
+        nameSystem: "bso",
         chainTicker: "eth",
         provider,
         providerLabel,
@@ -93,14 +91,14 @@ export const getConfiguredNameResolverInfoByKey = (
 };
 
 export const getMatchingNameResolvers = (account: any, address?: string): NameResolverInfo[] => {
-  if (!isEthAliasDomain(address)) {
+  if (!isBsoName(address)) {
     return [];
   }
 
   return Object.values(getConfiguredNameResolverInfoByKey(account));
 };
 
-const buildConfiguredNameResolvers = async (account: any, dataPath?: string) => {
+const buildConfiguredNameResolvers = async (account: any) => {
   const resolverInfos = Object.values(getConfiguredNameResolverInfoByKey(account));
   if (!resolverInfos.length) {
     return [];
@@ -113,7 +111,6 @@ const buildConfiguredNameResolvers = async (account: any, dataPath?: string) => 
       new BsoResolver({
         key: resolverInfo.key,
         provider: resolverInfo.provider,
-        dataPath,
       }),
   );
 };
@@ -184,7 +181,7 @@ export const getPkcClientOptions = async <T extends Record<string, any> | undefi
     return normalized;
   }
 
-  const nameResolvers = await buildConfiguredNameResolvers(account, normalized.dataPath);
+  const nameResolvers = await buildConfiguredNameResolvers(account);
   if (nameResolvers.length) {
     normalized.nameResolvers = nameResolvers;
   }

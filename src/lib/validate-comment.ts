@@ -1,6 +1,6 @@
 import { stringify as deterministicStringify } from "safe-stable-stringify";
 import type { Comment, ValidateCommentOptions, ValidateCommentResult } from "../types";
-import { areEquivalentCommunityAddresses } from "./community-address";
+import { getCommunityNameFromWire, getCommunityPublicKeyFromWire } from "./community-address";
 import { getPkcAddressFromPublicKey } from "./pkc-address";
 import PkcJs from "./pkc-js";
 
@@ -11,20 +11,6 @@ const getErrorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 const invalid = (reason: string): ValidateCommentResult => ({ valid: false, reason });
-
-// Same wire fallbacks as pkc-js getCommunityPublicKeyFromWire/getCommunityNameFromWire: old
-// records carry a single subplebbitAddress that is either a domain or a key.
-const isDomain = (value: unknown): value is string =>
-  typeof value === "string" && value.includes(".");
-const getCommunityPublicKeyFromWire = (record: Record<string, any>): string | undefined => {
-  if (typeof record.communityPublicKey === "string") return record.communityPublicKey;
-  if (typeof record.subplebbitAddress === "string" && !isDomain(record.subplebbitAddress))
-    return record.subplebbitAddress;
-};
-const getCommunityNameFromWire = (record: Record<string, any>): string | undefined => {
-  if (typeof record.communityName === "string") return record.communityName;
-  if (isDomain(record.subplebbitAddress)) return record.subplebbitAddress;
-};
 
 /** The CIDv0 of a CommentIpfs record, hashed the way pkc-js hashes page comments. */
 export const calculateCommentCid = async (commentIpfs: Record<string, any>): Promise<string> => {
@@ -142,13 +128,16 @@ export const validateCommentWithPkc = async (
     // both sides the keys must match, and a comment with no comparable identifier is rejected:
     // another community can share this one's signing key (delegated or reused keys).
     const namesMatch =
-      communityName && community.name
-        ? areEquivalentCommunityAddresses(communityName, community.name)
-        : undefined;
+      communityName && community.name ? communityName === community.name : undefined;
+    const identityPublicKey = community.anchor?.publicKey || community.publicKey;
     const keysMatch =
-      communityPublicKey && community.publicKey
-        ? communityPublicKey === community.publicKey
+      communityPublicKey && identityPublicKey
+        ? communityPublicKey === identityPublicKey
         : undefined;
+    // Delegated communities keep their anchor identity across minter rotations.
+    if (community.anchor?.publicKey && communityPublicKey && !keysMatch) {
+      return invalid("comment.raw.comment belongs to a different community than options.community");
+    }
     if (!(namesMatch ?? keysMatch ?? false)) {
       return invalid("comment.raw.comment belongs to a different community than options.community");
     }

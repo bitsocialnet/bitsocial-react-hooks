@@ -1,5 +1,6 @@
 import {
   getChallengeIndexes,
+  getMatchingNameResolvers,
   getPkcClientOptions,
   getPkcCommunityAddresses,
   normalizeChallengeAnswersForPkc,
@@ -31,6 +32,22 @@ describe("getPkcCommunityAddresses", () => {
   });
 });
 
+test("matches the .bso name system on Ethereum without treating ENS names as aliases", () => {
+  const account = {
+    chainProviders: { eth: { urls: ["https://eth.example"], chainId: 1 } },
+  };
+  expect(getMatchingNameResolvers(account, "board.BSO")).toEqual([
+    {
+      key: "bso-eth.example",
+      nameSystem: "bso",
+      chainTicker: "eth",
+      provider: "https://eth.example",
+      providerLabel: "eth.example",
+    },
+  ]);
+  expect(getMatchingNameResolvers(account, "board.eth")).toEqual([]);
+});
+
 describe("getPkcClientOptions", () => {
   test("adds a bso resolver for each configured eth provider", async () => {
     const options = await getPkcClientOptions(
@@ -41,8 +58,8 @@ describe("getPkcClientOptions", () => {
     );
     expect(options.nameResolvers.map((resolver: any) => [resolver.key, resolver.provider])).toEqual(
       [
-        ["eth-eth.example", "https://eth.example"],
-        ["eth-viem", "viem"],
+        ["bso-eth.example", "https://eth.example"],
+        ["bso-viem", "viem"],
       ],
     );
     expect(options.resolveAuthorNames).toBe(true);

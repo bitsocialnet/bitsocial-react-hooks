@@ -1461,29 +1461,14 @@ describe("communities", () => {
   describe("useResolvedCommunityAddress", () => {
     const timeout = 60000;
 
-    // skip because uses internet and not deterministic
-    test.skip("useResolvedCommunityAddress", { timeout }, async () => {
-      const rendered = renderHook<any, any>((communityAddress) =>
-        useResolvedCommunityAddress({ communityAddress }),
-      );
-      const waitFor = testUtils.createWaitFor(rendered, { timeout });
-      expect(rendered.result.current.resolvedAddress).toBe(undefined);
-
-      rendered.rerender("pkc.eth");
-      await waitFor(() => typeof rendered.result.current.resolvedAddress === "string");
-      expect(rendered.result.current.resolvedAddress).toBe(
-        "QmW5Zt7YXmtskSUjjenGNS3QNRbjqjUPaT35zw5RYUCtY1",
-      );
-    });
-
-    test("unsupported crypto domain", { timeout }, async () => {
+    test.each(["pkc.eth", "pkc.com"])("unsupported crypto domain %s", { timeout }, async (name) => {
       const rendered = renderHook<any, any>((communityAddress) =>
         useResolvedCommunityAddress({ communityAddress }),
       );
       const waitFor = testUtils.createWaitFor(rendered);
       expect(rendered.result.current.resolvedAddress).toBe(undefined);
 
-      rendered.rerender("pkc.com");
+      rendered.rerender(name);
       await waitFor(() => rendered.result.current.error);
       expect(rendered.result.current.error.message).toBe("crypto domain type unsupported");
     });
@@ -1502,11 +1487,11 @@ describe("communities", () => {
 
     test("reset when communityAddress undefined", async () => {
       vi.useFakeTimers();
-      const resolveSpy = vi.spyOn(chain, "resolveEnsTxtRecord").mockResolvedValue("resolved-addr");
+      const resolveSpy = vi.spyOn(chain, "resolveBsoPublicKey").mockResolvedValue("resolved-addr");
       const rendered = renderHook<any, any>((opts: any) =>
         useResolvedCommunityAddress({ communityAddress: opts?.communityAddress }),
       );
-      rendered.rerender({ communityAddress: "test.eth" });
+      rendered.rerender({ communityAddress: "test.bso" });
       vi.advanceTimersByTime(2000);
       await act(async () => {});
       expect(rendered.result.current.resolvedAddress || rendered.result.current.state).toBeTruthy();
@@ -1522,10 +1507,10 @@ describe("communities", () => {
     test("success with mocked resolver", async () => {
       vi.useFakeTimers();
       const resolveSpy = vi
-        .spyOn(chain, "resolveEnsTxtRecord")
+        .spyOn(chain, "resolveBsoPublicKey")
         .mockResolvedValue("resolved-cid-123");
       const rendered = renderHook<any, any>(() =>
-        useResolvedCommunityAddress({ communityAddress: "test.eth" }),
+        useResolvedCommunityAddress({ communityAddress: "test.bso" }),
       );
       vi.advanceTimersByTime(2000);
       await act(async () => {});
@@ -1538,10 +1523,10 @@ describe("communities", () => {
     test("failure when resolve throws", async () => {
       vi.useFakeTimers();
       const resolveSpy = vi
-        .spyOn(chain, "resolveEnsTxtRecord")
+        .spyOn(chain, "resolveBsoPublicKey")
         .mockRejectedValue(new Error("name not registered"));
       const rendered = renderHook<any, any>(() =>
-        useResolvedCommunityAddress({ communityAddress: "nonexistent.eth" }),
+        useResolvedCommunityAddress({ communityAddress: "nonexistent.bso" }),
       );
       vi.advanceTimersByTime(2000);
       await act(async () => {});
@@ -1554,9 +1539,9 @@ describe("communities", () => {
     test("resolved address no-change branch when res equals resolvedAddress (line 291)", async () => {
       vi.useFakeTimers();
       const resolvedAddr = "same-resolved-addr";
-      const resolveSpy = vi.spyOn(chain, "resolveEnsTxtRecord").mockResolvedValue(resolvedAddr);
+      const resolveSpy = vi.spyOn(chain, "resolveBsoPublicKey").mockResolvedValue(resolvedAddr);
       const rendered = renderHook<any, any>(() =>
-        useResolvedCommunityAddress({ communityAddress: "test.eth", cache: false }),
+        useResolvedCommunityAddress({ communityAddress: "test.bso", cache: false }),
       );
       vi.advanceTimersByTime(2000);
       await act(async () => {});
@@ -1571,9 +1556,9 @@ describe("communities", () => {
 
     test("useResolvedCommunityAddress reset branch clears state when communityAddress cleared", async () => {
       vi.useFakeTimers();
-      const resolveSpy = vi.spyOn(chain, "resolveEnsTxtRecord").mockResolvedValue("resolved");
+      const resolveSpy = vi.spyOn(chain, "resolveBsoPublicKey").mockResolvedValue("resolved");
       const rendered = renderHook<any, any>((opts: any) => useResolvedCommunityAddress(opts));
-      rendered.rerender({ communityAddress: "test.eth" });
+      rendered.rerender({ communityAddress: "test.bso" });
       vi.advanceTimersByTime(2000);
       await act(async () => {});
       expect(rendered.result.current.resolvedAddress).toBe("resolved");
@@ -1589,10 +1574,10 @@ describe("communities", () => {
     test("useResolvedCommunityAddress reset clears errors when communityAddress cleared (line 289)", async () => {
       vi.useFakeTimers();
       const resolveSpy = vi
-        .spyOn(chain, "resolveEnsTxtRecord")
+        .spyOn(chain, "resolveBsoPublicKey")
         .mockRejectedValue(new Error("name not registered"));
       const rendered = renderHook<any, any>((opts: any) => useResolvedCommunityAddress(opts));
-      rendered.rerender({ communityAddress: "nonexistent.eth" });
+      rendered.rerender({ communityAddress: "nonexistent.bso" });
       vi.advanceTimersByTime(2000);
       await act(async () => {});
       expect(rendered.result.current.resolvedAddress).toBe(undefined);
@@ -1610,7 +1595,7 @@ describe("communities", () => {
     test("useResolvedCommunityAddress only reports the result of the current address", async () => {
       const releases: { [address: string]: (resolved: string) => void } = {};
       const resolveSpy = vi
-        .spyOn(chain, "resolveEnsTxtRecord")
+        .spyOn(chain, "resolveBsoPublicKey")
         .mockImplementation(
           (address: string) => new Promise((resolve) => (releases[address] = resolve)),
         );
@@ -1618,27 +1603,27 @@ describe("communities", () => {
         const rendered = renderHook<any, any>((communityAddress) =>
           useResolvedCommunityAddress({ communityAddress, cache: false }),
         );
-        rendered.rerender("first.eth");
+        rendered.rerender("first.bso");
         await act(async () => {});
-        rendered.rerender("second.eth");
+        rendered.rerender("second.bso");
         await act(async () => {});
-        expect(releases["second.eth"]).toBeDefined();
+        expect(releases["second.bso"]).toBeDefined();
 
         // the first address resolves after the address changed
         await act(async () => {
-          releases["first.eth"]("first-resolved");
+          releases["first.bso"]("first-resolved");
         });
         expect(rendered.result.current.resolvedAddress).toBe(undefined);
         expect(rendered.result.current.state).toBe("resolving");
 
         await act(async () => {
-          releases["second.eth"]("second-resolved");
+          releases["second.bso"]("second-resolved");
         });
         expect(rendered.result.current.resolvedAddress).toBe("second-resolved");
         expect(rendered.result.current.state).toBe("succeeded");
 
         // a new address doesn't report the previous address's result while it resolves
-        rendered.rerender("third.eth");
+        rendered.rerender("third.bso");
         await act(async () => {});
         expect(rendered.result.current.resolvedAddress).toBe(undefined);
         expect(rendered.result.current.state).toBe("resolving");
@@ -1647,14 +1632,62 @@ describe("communities", () => {
       }
     });
 
+    test.each(["resolves", "rejects"])(
+      "useResolvedCommunityAddress keeps the current provider result when a superseded lookup %s",
+      async (settlement) => {
+        let finishOld: (value: string) => void;
+        let rejectOld: (error: Error) => void;
+        const oldLookup = new Promise<string>((resolve, reject) => {
+          finishOld = resolve;
+          rejectOld = reject;
+        });
+        const resolve = vi
+          .spyOn(chain, "resolveBsoPublicKey")
+          .mockImplementationOnce(() => oldLookup)
+          .mockResolvedValueOnce("current-key");
+        const account = (url: string) => ({
+          id: "same-account",
+          nameResolversChainProviders: { eth: { urls: [url], chainId: 1 } },
+        });
+        const useAccount = vi
+          .spyOn(accountsHooks, "useAccount")
+          .mockReturnValue(account("https://old-provider.example") as any);
+        try {
+          const rendered = renderHook<any, any>(() =>
+            useResolvedCommunityAddress({ communityAddress: "board.bso" }),
+          );
+          await act(async () => {});
+          expect(resolve).toHaveBeenCalledTimes(1);
+          useAccount.mockReturnValue(account("https://new-provider.example") as any);
+          rendered.rerender();
+          await act(async () => {});
+          expect(resolve).toHaveBeenCalledTimes(2);
+          expect(rendered.result.current.resolvedAddress).toBe("current-key");
+
+          await act(async () => {
+            if (settlement === "resolves") finishOld("stale-key");
+            else rejectOld(new Error("old provider failed"));
+          });
+          expect(rendered.result.current).toMatchObject({
+            state: "succeeded",
+            resolvedAddress: "current-key",
+            errors: [],
+          });
+        } finally {
+          resolve.mockRestore();
+          useAccount.mockRestore();
+        }
+      },
+    );
+
     test("useResolvedCommunityAddress never renders the previous address's result for a new address", async () => {
       const resolveSpy = vi
-        .spyOn(chain, "resolveEnsTxtRecord")
+        .spyOn(chain, "resolveBsoPublicKey")
         .mockImplementation((address: string) => {
-          if (address === "first.eth") {
+          if (address === "first.bso") {
             return Promise.resolve("first-resolved");
           }
-          if (address === "second.eth") {
+          if (address === "second.bso") {
             return Promise.reject(new Error("name not registered"));
           }
           return new Promise(() => {});
@@ -1673,13 +1706,13 @@ describe("communities", () => {
           return result;
         });
         const waitFor = testUtils.createWaitFor(rendered);
-        rendered.rerender("first.eth");
+        rendered.rerender("first.bso");
         await waitFor(() => rendered.result.current.state === "succeeded");
 
-        rendered.rerender("second.eth");
+        rendered.rerender("second.bso");
         await waitFor(() => rendered.result.current.state === "failed");
         const secondAddressRenders = renders.filter(
-          ({ communityAddress }) => communityAddress === "second.eth",
+          ({ communityAddress }) => communityAddress === "second.bso",
         );
         expect(secondAddressRenders.length).toBeGreaterThan(1);
         for (const render of secondAddressRenders) {
@@ -1687,11 +1720,11 @@ describe("communities", () => {
           expect(render.state).not.toBe("succeeded");
         }
 
-        rendered.rerender("third.eth");
+        rendered.rerender("third.bso");
         await act(async () => {});
         expect(rendered.result.current.state).toBe("resolving");
         const thirdAddressRenders = renders.filter(
-          ({ communityAddress }) => communityAddress === "third.eth",
+          ({ communityAddress }) => communityAddress === "third.bso",
         );
         for (const render of thirdAddressRenders) {
           expect(render.error).toBe(undefined);
@@ -1705,7 +1738,7 @@ describe("communities", () => {
     test("useResolvedCommunityAddress keeps its result while polling and clears a recovered error", async () => {
       vi.useFakeTimers();
       let resolveCalls = 0;
-      const resolveSpy = vi.spyOn(chain, "resolveEnsTxtRecord").mockImplementation(() => {
+      const resolveSpy = vi.spyOn(chain, "resolveBsoPublicKey").mockImplementation(() => {
         resolveCalls++;
         if (resolveCalls === 1) {
           return Promise.reject(new Error("name not registered"));
@@ -1718,7 +1751,7 @@ describe("communities", () => {
       });
       try {
         const rendered = renderHook<any, any>(() =>
-          useResolvedCommunityAddress({ communityAddress: "polled.eth", cache: false }),
+          useResolvedCommunityAddress({ communityAddress: "polled.bso", cache: false }),
         );
         await act(async () => {});
         expect(rendered.result.current.state).toBe("failed");
@@ -1748,7 +1781,35 @@ describe("communities", () => {
     });
   });
 
-  test("resolveCommunityAddress throw for non-.eth", async () => {
+  test("resolves .bso community records with the configured name resolver provider", async () => {
+    const { BsoResolver } = await import("@bitsocial/bso-resolver");
+    const provider = "https://resolver.example";
+    const resolveSpy = vi
+      .spyOn(BsoResolver.prototype, "resolve")
+      .mockImplementation(async function (this: InstanceType<typeof BsoResolver>) {
+        expect(this.provider).toBe(provider);
+        return { publicKey: "12D3KooWCommunity" };
+      });
+    const destroySpy = vi.spyOn(BsoResolver.prototype, "destroy");
+    try {
+      await expect(
+        resolveCommunityAddress(
+          "test-resolver.bso",
+          { eth: { urls: ["https://wallet.example"], chainId: 1 } },
+          { eth: { urls: [provider], chainId: 1 } },
+        ),
+      ).resolves.toBe("12D3KooWCommunity");
+      expect(resolveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ name: "test-resolver.bso", log: expect.any(Function) }),
+      );
+      expect(destroySpy).toHaveBeenCalledOnce();
+    } finally {
+      resolveSpy.mockRestore();
+      destroySpy.mockRestore();
+    }
+  });
+
+  test("resolveCommunityAddress throw for non-.bso", async () => {
     await expect(resolveCommunityAddress("pkc.com", {})).rejects.toThrow(
       "resolveCommunityAddress invalid communityAddress",
     );

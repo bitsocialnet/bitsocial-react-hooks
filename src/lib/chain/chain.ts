@@ -2,7 +2,7 @@ import assert from "../assert";
 import { Nft, ChainProviders, Wallet } from "../../types";
 import utils from "../utils";
 
-// ethers and viem are large and only needed once an author wallet, NFT avatar, or ENS record is
+// ethers and viem are large and only needed once an author wallet, NFT avatar, or .bso record is
 // used, so they load on demand instead of with the hooks that apps import at startup. Every
 // function below that uses `ethers` awaits loadEthers() first.
 let ethers: typeof import("ethers").ethers;
@@ -132,23 +132,24 @@ export const getNftOwner = utils.memo(getNftOwnerNoCache, {
   maxAge: 1000 * 60 * 60 * 24,
 });
 
-const resolveEnsTxtRecordNoCache = async (
-  ensName: string,
-  txtRecordName: string,
-  chainTicker: string,
-  chainProviderUrl?: string,
-  chainId?: number,
-) => {
-  await loadEthers();
-  const chainProvider = getChainProvider(chainTicker, chainProviderUrl, chainId);
-  const resolver = await chainProvider.getResolver(ensName);
-  if (!resolver) {
-    throw Error(`name not registered or network error`);
+const resolveBsoPublicKeyNoCache = async (name: string, provider = "viem") => {
+  const [{ BsoResolver }, { default: Logger }] = await Promise.all([
+    import("@bitsocial/bso-resolver"),
+    import("@pkcprotocol/pkc-logger-v3"),
+  ]);
+  const log = Logger({ namespace: "bitsocial-react-hooks:community-name" });
+  const resolver = new BsoResolver({ key: "bso-community", provider, batch: false });
+  try {
+    const record = await resolver.resolve({ name, log });
+    if (!record) {
+      throw Error("name has no Bitsocial record");
+    }
+    return record.publicKey;
+  } finally {
+    await resolver.destroy({ log });
   }
-  const txtRecordResult = await resolver.getText(txtRecordName);
-  return txtRecordResult;
 };
-export const resolveEnsTxtRecord = utils.memo(resolveEnsTxtRecordNoCache, {
+export const resolveBsoPublicKey = utils.memo(resolveBsoPublicKeyNoCache, {
   maxSize: 10000,
   maxAge: 1000 * 60 * 60 * 24,
 });
@@ -266,7 +267,7 @@ export default {
   getNftOwner,
   getNftMetadataUrl,
   getNftImageUrl,
-  resolveEnsTxtRecord,
+  resolveBsoPublicKey,
   getEthWalletFromPkcPrivateKey,
   getEthPrivateKeyFromPkcPrivateKey,
   validateEthWallet,

@@ -66,7 +66,7 @@ describe.skip("PkcJsMockContent", () => {
     "new page",
     async () => {
       const pkc = await PkcJsMockContent();
-      const address = "news.eth";
+      const address = "news.bso";
       const community: any = await pkc.createCommunity({ address });
       console.log(community);
       community.update().catch(console.error);
@@ -243,13 +243,13 @@ describe("mock content", () => {
     );
     const waitFor = testUtils.createWaitFor(rendered, { timeout });
 
-    rendered.rerender("anything2.eth");
+    rendered.rerender("anything2.bso");
     await waitFor(() => rendered.result.current.state === "fetching-ipns");
     expect(rendered.result.current.state).toBe("fetching-ipns");
     await waitFor(() => typeof rendered.result.current.updatedAt === "number");
     // console.log(rendered.result.current?.posts?.pages?.hot?.comments)
     console.log(rendered.result.current);
-    expect(rendered.result.current.address).toBe("anything2.eth");
+    expect(rendered.result.current.address).toBe("anything2.bso");
     expect(typeof rendered.result.current.updatedAt).toBe("number");
     expect(typeof rendered.result.current.posts?.pages?.hot?.comments?.[0]?.cid).toBe("string");
     expect(typeof rendered.result.current.posts?.pageCids?.new).toBe("string");
@@ -259,11 +259,11 @@ describe("mock content", () => {
     // await waitFor(() => rendered.result.current.updatedAt === undefined)
     // expect(rendered.result.current.updatedAt).toBe(undefined)
 
-    // rendered.rerender('jokes2.eth')
+    // rendered.rerender('jokes2.bso')
     // await waitFor(() => typeof rendered.result.current.updatedAt === 'number')
     // // console.log(rendered.result.current?.posts?.pages?.hot?.comments)
     // console.log(rendered.result.current)
-    // expect(rendered.result.current.address).toBe('jokes2.eth')
+    // expect(rendered.result.current.address).toBe('jokes2.bso')
     // expect(typeof rendered.result.current.updatedAt).toBe('number')
     // expect(typeof rendered.result.current.posts?.pages?.hot?.comments?.[0]?.cid).toBe('string')
     // expect(typeof rendered.result.current.posts?.pageCids?.new).toBe('string')
@@ -283,10 +283,10 @@ describe("mock content", () => {
       useCommunity({ community: communityAddress ? { name: communityAddress } : undefined }),
     );
 
-    rendered2.rerender("anything2.eth");
+    rendered2.rerender("anything2.bso");
     await waitFor(() => typeof rendered2.result.current.updatedAt === "number");
     console.log(rendered2.result.current);
-    expect(rendered2.result.current.address).toBe("anything2.eth");
+    expect(rendered2.result.current.address).toBe("anything2.bso");
     expect(typeof rendered2.result.current.updatedAt).toBe("number");
     expect(typeof rendered2.result.current.posts?.pages?.hot?.comments?.[0]?.cid).toBe("string");
     expect(typeof rendered2.result.current.posts?.pageCids?.new).toBe("string");
@@ -315,7 +315,7 @@ describe("mock content", () => {
       }
     };
 
-    rendered.rerender(["jokes.eth", "news.eth"]);
+    rendered.rerender(["jokes.bso", "news.bso"]);
     await waitFor(() => rendered.result.current.feed?.length > 0);
     expect(rendered.result.current.feed?.length).toBeGreaterThan(0);
     await scrollOnePage();
@@ -351,7 +351,7 @@ describe("mock content", () => {
       }
     };
 
-    rendered.rerender(["jokes.eth", "news.eth"]);
+    rendered.rerender(["jokes.bso", "news.bso"]);
     await waitFor(() => rendered.result.current.feed?.length > 0);
     expect(rendered.result.current.feed?.length).toBeGreaterThan(0);
     await scrollOnePage();
@@ -383,7 +383,7 @@ describe("mock content", () => {
       onChallengeVerificationCalled = true;
     };
     await accountsActions.publishComment({
-      communityAddress: "news.eth",
+      communityAddress: "news.bso",
       content: "content",
       title: "title",
       onChallenge,
@@ -396,7 +396,7 @@ describe("mock content", () => {
     console.log("publishing vote");
     onChallengeVerificationCalled = false;
     await accountsActions.publishVote({
-      communityAddress: "news.eth",
+      communityAddress: "news.bso",
       vote: 1,
       commentCid: "some cid...",
       onChallenge,
@@ -441,10 +441,10 @@ describe("mock content", () => {
     // NOTE: this test won't change accountCommunities state, need to use publishCommunityEdit for that
     console.log("editing community");
     await community.edit({
-      address: "name.eth",
+      address: "name.bso",
     });
     console.log({ community });
-    expect(community.address).toBe("name.eth");
+    expect(community.address).toBe("name.bso");
   });
 
   test("use comment replies", async () => {

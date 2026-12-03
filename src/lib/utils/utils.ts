@@ -3,7 +3,7 @@ import QuickLru from "quick-lru";
 import Logger from "@pkcprotocol/pkc-logger";
 import PkcJs from "../pkc-js";
 import { Comment } from "../../types";
-import { areEquivalentCommunityAddresses } from "../community-address";
+import { doesReplyMatchParentCommunity } from "../community-ref";
 import { getCommentCommunityAddress, normalizePublicationOptionsForStore } from "../pkc-compat";
 import { getPageRpcClients } from "../pkc-compat";
 const log = Logger("bitsocial-react-hooks:utils");
@@ -350,7 +350,7 @@ export const commentIsValid = async (
 
 const repliesAreValid = async (
   comment: Comment,
-  { validateReplies, blockCommunity }: any = {},
+  { validateReplies, blockCommunity, community }: any = {},
   pkc: any,
 ) => {
   validateReplies = Boolean(validateReplies);
@@ -379,10 +379,7 @@ const repliesAreValid = async (
   // manual validation
   for (const reply of normalizedReplies) {
     if (
-      !areEquivalentCommunityAddresses(
-        getCommentCommunityAddress(reply),
-        commentCommunityAddress,
-      ) ||
+      !doesReplyMatchParentCommunity(reply, comment, community) ||
       reply.depth !== comment.depth + 1 ||
       reply.parentCid !== comment.cid
     ) {
@@ -391,8 +388,7 @@ const repliesAreValid = async (
       }
       console.log("invalid comment", {
         comment: reply,
-        error:
-          "!areEquivalentCommunityAddresses(reply.communityAddress, comment.communityAddress) || reply.depth !== comment.depth + 1 || reply.parentCid !== comment.cid",
+        error: "reply does not match the current community, depth, or parentCid",
       });
       return false;
     }

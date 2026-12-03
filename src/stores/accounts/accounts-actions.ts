@@ -58,7 +58,6 @@ import { v4 as uuid } from "uuid";
 import utils from "../../lib/utils";
 import { addOptimisticVoteMetadata } from "../../lib/utils/optimistic-vote-counts";
 import { applyCommunityWordfilters } from "../../lib/wordfilters";
-import { doesAddressMatchCommunityRef } from "../../lib/community-ref";
 
 const getAccountCommentByCid = (commentCid?: string) => {
   const { commentCidsToAccountsComments, accountsComments } = accountsStore.getState();
@@ -2033,7 +2032,7 @@ export const publishComment = async (
     listeners.push(activeComment);
     try {
       // publish will resolve after the challenge request
-      // if it fails before, like failing to resolve ENS, we can emit the error
+      // if it fails before, like failing to resolve a name, we can emit the error
       await activeComment.publish();
     } catch (error) {
       reportActivePublishCommentError(error, activeComment, true);
@@ -2320,7 +2319,7 @@ export const publishVote = async (publishVoteOptions: PublishVoteOptions, accoun
     listeners.push(vote);
     try {
       // publish will resolve after the challenge request
-      // if it fails before, like failing to resolve ENS, we can emit the error
+      // if it fails before, like failing to resolve a name, we can emit the error
       await vote.publish();
     } catch (error) {
       await errorReporter.reportPublishRejection(error);
@@ -2532,7 +2531,7 @@ export const publishCommentEdit = async (
     listeners.push(commentEdit);
     try {
       // publish will resolve after the challenge request
-      // if it fails before, like failing to resolve ENS, we can emit the error
+      // if it fails before, like failing to resolve a name, we can emit the error
       await commentEdit.publish();
     } catch (error) {
       await errorReporter.reportPublishRejection(error);
@@ -2677,7 +2676,7 @@ export const publishCommentModeration = async (
     listeners.push(commentModeration);
     try {
       // publish will resolve after the challenge request
-      // if it fails before, like failing to resolve ENS, we can emit the error
+      // if it fails before, like failing to resolve a name, we can emit the error
       await commentModeration.publish();
     } catch (error) {
       await errorReporter.reportPublishRejection(error);
@@ -2862,7 +2861,7 @@ export const publishCommunityEdit = async (
     listeners.push(communityEdit);
     try {
       // publish will resolve after the challenge request
-      // if it fails before, like failing to resolve ENS, we can emit the error
+      // if it fails before, like failing to resolve a name, we can emit the error
       await communityEdit.publish();
     } catch (error) {
       await errorReporter.reportPublishRejection(error);
@@ -2916,12 +2915,12 @@ export const deleteCommunity = async (communityAddress: string, accountName?: st
   // remove the deleted community from the deleting account's stored communities, under every
   // address it is known by, or useAccountCommunities keeps listing it. Other local accounts keep
   // their entry: they did not delete the community
-  const isDeletedCommunity = (accountCommunityAddress: string) =>
-    doesAddressMatchCommunityRef(
-      accountCommunityAddress,
-      { address: communityAddress },
-      deletedCommunity,
-    );
+  const deletedIdentifiers = new Set([
+    communityAddress,
+    deletedCommunity?.address,
+    deletedCommunity?.name,
+    deletedCommunity?.publicKey,
+  ]);
   // a saveComment still writing has the database ahead of the store: let it merge first, or the
   // store snapshot written below drops its saved comment
   while (savedCommentMutationQueues.has(account.id)) {
@@ -2934,8 +2933,8 @@ export const deleteCommunity = async (communityAddress: string, accountName?: st
   let updatedAccount: Account | undefined;
   accountsStore.setState(({ accounts }) => {
     const currentAccount = accounts[account.id];
-    const addressesToRemove = Object.keys(currentAccount?.communities || {}).filter(
-      isDeletedCommunity,
+    const addressesToRemove = Object.keys(currentAccount?.communities || {}).filter((address) =>
+      deletedIdentifiers.has(address),
     );
     if (!addressesToRemove.length) {
       return {};

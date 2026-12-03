@@ -1,6 +1,6 @@
 import assert from "./assert";
-import { Community, CommunityIdentifier } from "../types";
-import { areEquivalentCommunityAddresses } from "./community-address";
+import { Comment, Communities, Community, CommunityIdentifier } from "../types";
+import { getCommunityNameFromWire, getCommunityPublicKeyFromWire } from "./community-address";
 
 type LegacyCommunityRef = {
   address: string;
@@ -10,7 +10,7 @@ type LegacyCommunityRef = {
 
 export type CommunityLookupRef = CommunityIdentifier | LegacyCommunityRef;
 
-const getLegacyCommunityAddress = (communityRef: CommunityLookupRef) =>
+const getLegacyCommunityAddress = (communityRef: CommunityLookupRef | Community) =>
   (communityRef as LegacyCommunityRef).address;
 
 export const getCommunityRefKey = (communityRef: CommunityLookupRef): string => {
@@ -103,50 +103,87 @@ export function assertCommunityRef(
   assert(isCommunityRef(value), `${label} must be an object with address, name, or publicKey`);
 }
 
+const getCommunityRefIdentifiers = (
+  communityRef: CommunityLookupRef | Community,
+  community?: Community,
+) => [
+  getLegacyCommunityAddress(communityRef),
+  communityRef.publicKey,
+  communityRef.name,
+  community?.address,
+  community?.publicKey,
+  community?.anchor?.publicKey,
+  community?.name,
+];
+
 export const doesAddressMatchCommunityRef = (
   communityAddress: string | undefined,
-  communityRef: CommunityLookupRef,
+  communityRef: CommunityLookupRef | Community,
+  community?: Community,
+) =>
+  typeof communityAddress === "string" &&
+  getCommunityRefIdentifiers(communityRef, community).includes(communityAddress);
+
+export const doesCommentMatchCommunityRef = (
+  comment: Comment,
+  communityRef: CommunityLookupRef | Community,
   community?: Community,
 ) => {
-  if (typeof communityAddress !== "string") {
-    return false;
+  const record = comment?.raw?.comment;
+  const recordKey = getCommunityPublicKeyFromWire(record);
+  const anchorKey = community?.anchor?.publicKey;
+  if (anchorKey && recordKey && anchorKey !== recordKey) return false;
+
+  const recordName = getCommunityNameFromWire(record);
+  if (community?.name && recordName) {
+    return recordName === community.name;
+  }
+  const communityKey = anchorKey || community?.publicKey;
+  if (communityKey && recordKey) {
+    return recordKey === communityKey;
+  }
+  return doesAddressMatchCommunityRef(comment?.communityAddress, communityRef, community);
+};
+
+export const doesReplyMatchParentCommunity = (
+  reply: Comment,
+  parent: Comment,
+  community?: Community,
+) => {
+  // PKC's standalone RepliesPages validate against the parent comment's recorded identity.
+  const parentRecord = parent.raw?.comment;
+  const name = getCommunityNameFromWire(parentRecord);
+  const publicKey = getCommunityPublicKeyFromWire(parentRecord);
+  const parentCommunity =
+    name || publicKey ? { name, publicKey, anchor: community?.anchor } : community;
+  if (parentCommunity) {
+    return doesCommentMatchCommunityRef(reply, parentCommunity, parentCommunity);
   }
 
-  const legacyCommunityAddress = getLegacyCommunityAddress(communityRef);
-  if (legacyCommunityAddress) {
-    if (communityAddress === legacyCommunityAddress) {
-      return true;
-    }
-    if (areEquivalentCommunityAddresses(communityAddress, legacyCommunityAddress)) {
-      return true;
-    }
-  }
-  if (communityRef.publicKey && communityAddress === communityRef.publicKey) {
-    return true;
-  }
-  if (communityRef.name) {
-    if (communityAddress === communityRef.name) {
-      return true;
-    }
-    if (areEquivalentCommunityAddresses(communityAddress, communityRef.name)) {
-      return true;
-    }
-  }
+  const replyRecord = reply.raw?.comment;
+  const replyAddress =
+    getCommunityNameFromWire(replyRecord) ??
+    getCommunityPublicKeyFromWire(replyRecord) ??
+    reply.communityAddress;
+  return replyAddress === parent.communityAddress;
+};
 
-  const communityIdentifiers = [community?.address, community?.publicKey, community?.name];
-  for (const identifier of communityIdentifiers) {
-    if (typeof identifier !== "string") {
-      continue;
-    }
-    if (communityAddress === identifier) {
-      return true;
-    }
-    if (areEquivalentCommunityAddresses(communityAddress, identifier)) {
-      return true;
-    }
-  }
+export const findLoadedCommentCommunity = (comment: Comment, communities?: Communities) => {
+  if (!comment || !communities) return;
+  const matchByAddress =
+    communities[comment.communityAddress] ||
+    Object.values(communities).find(
+      (community) =>
+        community && doesAddressMatchCommunityRef(comment.communityAddress, community, community),
+    );
+  if (matchByAddress) return matchByAddress;
 
-  return false;
+  // The recorded key can find the currently loaded board even for a parent with an old name.
+  const key = getCommunityPublicKeyFromWire(comment.raw?.comment);
+  if (!key) return;
+  return Object.values(communities).find(
+    (community) => (community?.anchor?.publicKey || community?.publicKey) === key,
+  );
 };
 
 // whether an account's blocked addresses block a community, as feeds leave it out
@@ -154,11 +191,11 @@ export const isCommunityRefBlocked = (
   blockedAddresses: { [address: string]: unknown } | undefined,
   communityRef: CommunityLookupRef | undefined,
   community?: Community,
-) =>
-  Object.keys(blockedAddresses || {}).some(
-    (blockedAddress) =>
-      communityRef && doesAddressMatchCommunityRef(blockedAddress, communityRef, community),
-  );
+) => {
+  if (!communityRef) return false;
+  const identifiers = getCommunityRefIdentifiers(communityRef, community);
+  return Object.keys(blockedAddresses || {}).some((address) => identifiers.includes(address));
+};
 
 export const getMatchingCommunityRefKeys = (
   communityRefs: CommunityLookupRef[],

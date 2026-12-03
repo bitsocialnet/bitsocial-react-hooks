@@ -7,7 +7,7 @@ describe("utils", () => {
   });
 
   describe("repliesAreValid", () => {
-    test("accepts reply pages when comment and reply community addresses are .eth/.bso aliases", async () => {
+    test("rejects cross-suffix replies when only the parent is loaded", async () => {
       const comment = {
         cid: "comment-1",
         depth: 0,
@@ -31,7 +31,50 @@ describe("utils", () => {
         validateComment: async () => true,
       };
 
-      await expect(utils.repliesAreValid(comment as any, {}, pkc)).resolves.toBe(true);
+      await expect(
+        utils.repliesAreValid(comment as any, { blockCommunity: false }, pkc),
+      ).resolves.toBe(false);
+    });
+
+    test("rejects a historical reply whose signed name differs from the loaded community name", async () => {
+      const reply = {
+        cid: "historical-utility-reply",
+        communityAddress: "history-utility.bso",
+        depth: 1,
+        parentCid: "history-utility-parent",
+        raw: {
+          comment: {
+            communityName: "history-utility.eth",
+            communityPublicKey: "identity-key",
+            timestamp: 1,
+            signature: {
+              publicKey: "author",
+              signedPropertyNames: ["communityName", "communityPublicKey", "timestamp"],
+            },
+          },
+          commentUpdate: { signature: { publicKey: "community-signer" } },
+        },
+      };
+      const parent = {
+        cid: "history-utility-parent",
+        depth: 0,
+        communityAddress: "history-utility.bso",
+        replies: { pages: { new: { comments: [reply] } } },
+      };
+      const community = {
+        name: "history-utility.bso",
+        publicKey: "identity-key",
+        signature: { publicKey: "community-signer" },
+      };
+      const validateComment = vi.fn(async () => {});
+      await expect(
+        utils.repliesAreValid(
+          parent as any,
+          { community, blockCommunity: false },
+          { validateComment },
+        ),
+      ).resolves.toBe(false);
+      expect(validateComment).not.toHaveBeenCalled();
     });
 
     test("accepts legacy reply pages that still use communityAddress", async () => {

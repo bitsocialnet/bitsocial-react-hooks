@@ -7,7 +7,6 @@ import {
   Comment,
   Comments,
   Communities,
-  Community,
   Account,
   Accounts,
   RepliesPage,
@@ -18,7 +17,7 @@ import repliesSorter from "../feeds/feed-sorter";
 import { getNewestAccountComments } from "../feeds/utils";
 import accountsStore from "../accounts";
 import { flattenCommentsPages, commentIsValid, removeInvalidComments } from "../../lib/utils";
-import { areEquivalentCommunityAddresses } from "../../lib/community-address";
+import { doesReplyMatchParentCommunity, findLoadedCommentCommunity } from "../../lib/community-ref";
 import Logger from "@pkcprotocol/pkc-logger";
 import {
   getReplyPageSortType,
@@ -27,30 +26,6 @@ import {
   resolveReplySortType,
 } from "../../lib/page-sorts";
 const log = Logger("bitsocial-react-hooks:replies:stores");
-
-// the community record of a comment, which publishes how its reply sorts place pinned replies
-const getCommentCommunity = (
-  comment: Comment | undefined,
-  communities?: Communities,
-): Community | undefined => {
-  const communityAddress = comment?.communityAddress;
-  if (!communityAddress || !communities) {
-    return;
-  }
-  // the store keys a community by its public key, address or name, so match the candidate's own
-  // identifiers rather than the key
-  return (
-    communities[communityAddress] ||
-    Object.values(communities).find((community) =>
-      [community?.address, community?.publicKey, community?.name].some(
-        (identifier) =>
-          typeof identifier === "string" &&
-          (identifier === communityAddress ||
-            areEquivalentCommunityAddresses(identifier, communityAddress)),
-      ),
-    )
-  );
-};
 
 /**
  * Calculate the feeds from all the loaded replies pages, filter and sort them
@@ -77,6 +52,9 @@ export const getFilteredSortedFeeds = (
     let bufferedFeedReplies = [];
     const comment = comments[commentCid];
 
+    const community = findLoadedCommentCommunity(comment, communities);
+    const replyMatchesCommunity = (reply: Comment) =>
+      doesReplyMatchParentCommunity(reply, comment, community);
     const sortType = getSortTypeFromComment(comment, feedsOptions[feedName]);
     const requestedSortIsUnavailable = requestedSortType !== undefined && sortType === undefined;
     // the page serving the sort, re-sorted client-side when the comment preloads all of its replies
@@ -89,7 +67,7 @@ export const getFilteredSortedFeeds = (
       if (preloadedReplies) {
         for (const reply of preloadedReplies) {
           // replies are manually validated, could have fake communityAddress
-          if (!areEquivalentCommunityAddresses(reply.communityAddress, comment.communityAddress)) {
+          if (!replyMatchesCommunity(reply)) {
             break;
           }
           bufferedFeedReplies.push(reply);
@@ -102,9 +80,7 @@ export const getFilteredSortedFeeds = (
         if (repliesPage?.comments) {
           for (const reply of repliesPage.comments) {
             // replies are manually validated, could have fake communityAddress
-            if (
-              !areEquivalentCommunityAddresses(reply.communityAddress, comment.communityAddress)
-            ) {
+            if (!replyMatchesCommunity(reply)) {
               break;
             }
             bufferedFeedReplies.push(reply);
@@ -122,16 +98,15 @@ export const getFilteredSortedFeeds = (
     // pinned replies go first unless the community's record says this sort ranks them like any
     // other reply; without the community record the pkc-js default (pinned first) applies
     const sortedBufferedFeedReplies = repliesSorter.sort(sortType, bufferedFeedReplies, {
-      pinnedFirst: isPinnedFirstReplySortType(
-        getCommentCommunity(comment, communities),
-        comment,
-        sortType,
-      ),
+      pinnedFirst: isPinnedFirstReplySortType(community, comment, sortType),
     });
 
     // filter the feed
     const filteredSortedBufferedFeedReplies = [];
     for (const reply of sortedBufferedFeedReplies) {
+      if (!replyMatchesCommunity(reply)) {
+        continue;
+      }
       // TODO: maybe skip if comment community address, comment cid or comment author is blocked?
 
       // feedOptions filter function
@@ -255,20 +230,22 @@ export const getLoadedFeeds = async (
     // get new replies from buffered feed
     const bufferedFeed = bufferedFeeds[feedName] || [];
 
-    let missingReplies: any[] = [];
+    const missingReplies: Comment[] = [];
+    let pendingReplies: Comment[] = [];
     for (const reply of bufferedFeed) {
-      if (missingReplies.length >= missingRepliesCount) {
-        missingReplies = await removeInvalidComments(
-          missingReplies,
-          { validateReplies: false },
-          pkc,
+      if (missingReplies.length >= missingRepliesCount) break;
+      pendingReplies.push(reply);
+      if (missingReplies.length + pendingReplies.length >= missingRepliesCount) {
+        missingReplies.push(
+          ...(await removeInvalidComments(pendingReplies, { validateReplies: false }, pkc)),
         );
-        // only stop if there were no invalid comments
-        if (missingReplies.length >= missingRepliesCount) {
-          break;
-        }
+        pendingReplies = [];
       }
-      missingReplies.push(reply);
+    }
+    if (pendingReplies.length) {
+      missingReplies.push(
+        ...(await removeInvalidComments(pendingReplies, { validateReplies: false }, pkc)),
+      );
     }
 
     // the current loaded feed already exist and doesn't need new replies

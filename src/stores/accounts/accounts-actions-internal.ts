@@ -16,6 +16,8 @@ import {
   Community,
 } from "../../types";
 import utils from "../../lib/utils";
+import communitiesStore from "../communities";
+import { findLoadedCommentCommunity } from "../../lib/community-ref";
 import {
   backfillPublicationCommunityAddress,
   getCommentCommunityAddress,
@@ -309,7 +311,14 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
     const hasReplies = replyCount > 0;
     const repliesAreValid = await utils.repliesAreValid(
       normalizedUpdatedComment,
-      { validateReplies: false, blockCommunity: true },
+      {
+        validateReplies: false,
+        blockCommunity: true,
+        community: findLoadedCommentCommunity(
+          normalizedUpdatedComment,
+          communitiesStore.getState().communities,
+        ),
+      },
       account.pkc,
     );
 

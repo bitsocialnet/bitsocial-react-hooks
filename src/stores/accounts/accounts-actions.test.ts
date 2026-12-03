@@ -2748,7 +2748,7 @@ describe("accounts-actions", () => {
       });
     });
 
-    test("deleteCommunity removes equivalent address aliases of the deleted community", async () => {
+    test("deleteCommunity removes matching identifiers and preserves the other suffix", async () => {
       await act(async () => {
         await accountsActions.createAccount("DelAlias");
       });
@@ -2780,9 +2780,9 @@ describe("accounts-actions", () => {
         await accountsActions.deleteCommunity("music.bso", "DelAlias");
       });
 
-      expect(getAccount().communities).toEqual({ "musical.bso": { role } });
+      expect(getAccount().communities).toEqual({ "music.eth": { role }, "musical.bso": { role } });
       const stored: any = await accountsDatabase.accountsDatabase.getItem(getAccount().id);
-      expect(stored.communities).toEqual({ "musical.bso": { role } });
+      expect(stored.communities).toEqual({ "music.eth": { role }, "musical.bso": { role } });
     });
 
     test("deleteCommunity does not resurrect an account deleted while the community deletion is pending", async () => {

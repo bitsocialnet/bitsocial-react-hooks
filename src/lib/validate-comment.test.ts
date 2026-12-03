@@ -182,6 +182,55 @@ describe("validateCommentWithPkc", () => {
     ).toBe(false);
   });
 
+  test.each([
+    ["board.eth", 1796640814, false],
+    ["board.eth", 1796640815, false],
+    ["Board.BSO", 1796640814, false],
+    ["board.bso", 1796640814, true],
+  ])(
+    "checks the signed name %s at %d exactly, including before the seed cutoff",
+    async (communityName, timestamp, valid) => {
+      const namedCommunity = { ...community, name: "board.bso" };
+      const comment = clone(commentA);
+      Object.assign(comment.raw.comment, { communityName, timestamp });
+      comment.raw.comment.signature.signedPropertyNames.push("communityName");
+      comment.cid = await calculateCommentCid(comment.raw.comment);
+      expect(
+        (await validateCommentWithPkc(comment, { community: namedCommunity }, createPkc())).valid,
+      ).toBe(valid);
+    },
+  );
+
+  test("delegated membership uses the anchor and rejects a different anchor even with a matching name", async () => {
+    const delegated = {
+      ...community,
+      publicKey: "minter-key",
+      anchor: { publicKey: fixture.communityPublicKey },
+    };
+    expect(
+      (await validateCommentWithPkc(clone(commentA), { community: delegated }, createPkc())).valid,
+    ).toBe(true);
+    const comment = clone(commentA);
+    comment.raw.comment.communityName = "board.bso";
+    comment.raw.comment.signature.signedPropertyNames.push("communityName");
+    comment.cid = await calculateCommentCid(comment.raw.comment);
+    expect(
+      (
+        await validateCommentWithPkc(
+          comment,
+          {
+            community: {
+              ...delegated,
+              name: "board.bso",
+              anchor: { publicKey: "different-anchor" },
+            },
+          },
+          createPkc(),
+        )
+      ).valid,
+    ).toBe(false);
+  });
+
   test("preloaded replies must be covered by the update's signature", async () => {
     const pkc = createPkc();
     const unsignedReplies = clone(commentA);

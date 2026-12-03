@@ -2,6 +2,7 @@ import markdownExample from "./fixtures/markdown-example";
 import EventEmitter from "events";
 import type { PkcResolveAuthorNameOptions, PkcResolveAuthorNameResult } from "../pkc-types";
 import assert from "../assert";
+import { isBsoName } from "../community-address";
 import { sha256 } from "multiformats/hashes/sha2";
 import { fromString as uint8ArrayFromString } from "uint8arrays/from-string";
 import { toString as uint8ArrayToString } from "uint8arrays/to-string";
@@ -321,10 +322,10 @@ const getAuthorAddress = async (_seed: number) => {
     `getAuthorAddress seed argument must be positive number not '${_seed}'`,
   );
   const seed = SeedIncrementer(_seed);
-  const hasEns = await getArrayItem([true, false, false, false], seed.increment());
-  if (hasEns) {
+  const hasBsoName = await getArrayItem([true, false, false, false], seed.increment());
+  if (hasBsoName) {
     const text = await getArrayItem([...firstNames, ...displayNames], seed.increment());
-    return (text.toLowerCase().replace(/[^a-z0-9]/g, "") || "john") + ".eth";
+    return (text.toLowerCase().replace(/[^a-z0-9]/g, "") || "john") + ".bso";
   } else {
     const address = await seedToCid(seed.increment());
     return address;
@@ -336,7 +337,7 @@ const getAuthor = async (seed: string) => {
   const author: any = {
     address: await getAuthorAddress(authorNumberSeed.increment()),
   };
-  author.shortAddress = author.address.endsWith(".eth")
+  author.shortAddress = isBsoName(author.address)
     ? author.address
     : author.address.substring(8, 20);
   const hasDisplayName = await getArrayItem(
@@ -766,7 +767,7 @@ const getCommentUpdateContent = async (comment: any) => {
         commentUpdateSeedNumber.increment(),
       ),
       ...replyContent,
-      communityAddress: comment.communityAddress || "memes.eth",
+      communityAddress: comment.communityAddress || "memes.bso",
     };
     if (replyCids.has(reply.cid)) {
       console.error(`mock content error: duplicate reply cid '${reply.cid}'`);
@@ -1048,7 +1049,7 @@ class PKC extends EventEmitter {
     const createCommentOptions = {
       cid,
       timestamp: await getNumberBetween(NOW - DAY * 30, NOW, commentSeedNumber.increment()),
-      communityAddress: "memes.eth",
+      communityAddress: "memes.bso",
       ...commentContent,
     };
     const comment = new Comment(createCommentOptions);
@@ -1211,9 +1212,7 @@ class Community extends EventEmitter {
     if (!this.address && this.signer?.address) {
       this.address = this.signer.address;
     }
-    this.shortAddress = this.address?.endsWith(".eth")
-      ? this.address
-      : this.address?.substring(8, 20);
+    this.shortAddress = isBsoName(this.address) ? this.address : this.address?.substring(8, 20);
 
     Object.defineProperty(this, "updating", { enumerable: false, writable: true });
     // @ts-ignore

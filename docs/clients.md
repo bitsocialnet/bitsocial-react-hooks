@@ -1,3 +1,9 @@
+#### Upgrading to 0.5.0
+
+Use the current `.bso` names from the BSIP-13 registry or community public keys for links, subscriptions, and feed configuration. Update any app code that relied on the old `.eth` aliases or the internal helpers that merged those identities. The `eth` chain settings still configure the Ethereum RPCs used for `.bso` resolution.
+
+Upgrade and verify the boards before shipping updated clients. Check that their public pages load under the current names, and verify how users can open archived threads and replies that no longer belong to those pages.
+
 #### useStateString example
 
 ```js
@@ -238,7 +244,7 @@ export default useFeedStateString;
 #### Get feed with single sub with state string
 
 ```js
-const communityAddress = "memes.eth";
+const communityAddress = "memes.bso";
 const { feed, hasMore, loadMore } = useFeed({
   communityAddresses: [communityAddress],
   sortType: "topAll",
@@ -266,7 +272,7 @@ if (errorString) {
 #### Get feed with multiple subs with state string
 
 ```js
-const communityAddresses = ["memes.eth", "12D3KooW...", "12D3KooW..."];
+const communityAddresses = ["memes.bso", "12D3KooW...", "12D3KooW..."];
 const { feed, hasMore, loadMore } = useFeed({ communityAddresses, sortType: "topAll" });
 const { communities } = useCommunities({ communityAddresses });
 const stateString = useFeedStateString(communityAddresses);
