@@ -21,6 +21,7 @@ import { isOnline } from "../../lib/online-status";
 import { getCommentCommunityAddress, normalizeCommentCommunityAddress } from "../../lib/pkc-compat";
 import {
   CommunityLookupRef,
+  doesAddressMatchCommunityRef,
   doesCommentMatchCommunityRef,
   getCommunityRefKeys,
   getMatchingCommunityRefKeys,
@@ -170,7 +171,11 @@ export const getFilteredSortedFeeds = (
       const communityRef = communityRefs[communityIndex];
       // community hasn't loaded yet
       const community = communities[communityKey];
-      if (!community || !communityRef) {
+      if (
+        !community ||
+        !communityRef ||
+        isCommunityRefBlocked(accounts[accountId]?.blockedAddresses, communityRef, community)
+      ) {
         continue;
       }
 
@@ -1030,6 +1035,7 @@ export const feedsHaveChangedBlockedAddresses = (
   bufferedFeeds: Feeds,
   blockedAddresses: string[],
   previousBlockedAddresses: string[],
+  communities?: Communities,
 ) => {
   // find the difference between current and previous blocked addresses
   const changedBlockedAddresses = blockedAddresses
@@ -1040,9 +1046,10 @@ export const feedsHaveChangedBlockedAddresses = (
   for (const address of changedBlockedAddresses) {
     for (const feedName in feedsOptions) {
       const feedOptions = feedsOptions[feedName];
+      const communityKeys = getFeedCommunityKeys(feedOptions);
       if (
-        getMatchingCommunityRefKeys(getFeedCommunityRefs(feedOptions), address).some(
-          (communityKey) => getFeedCommunityKeys(feedOptions).includes(communityKey),
+        getFeedCommunityRefs(feedOptions).some((communityRef, index) =>
+          doesAddressMatchCommunityRef(address, communityRef, communities?.[communityKeys[index]]),
         )
       ) {
         return true;

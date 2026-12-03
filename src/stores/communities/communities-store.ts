@@ -548,6 +548,16 @@ const communitiesStore = createStore<CommunitiesState>(
             "publicKey" in communityLookupOptions ? communityLookupOptions.publicKey : undefined;
           const lookupAddress =
             "address" in communityLookupOptions ? communityLookupOptions.address : undefined;
+          const requestedName =
+            lookupName ?? (lookupAddress?.includes(".") ? lookupAddress : undefined);
+          const cachedName = communityData?.name ?? communityData?.address;
+          const cachedRecord =
+            communityData?.raw?.communityIpfs ?? communityData?.raw?.subplebbitIpfs;
+          const cachedRecordName = cachedRecord?.name ?? cachedRecord?.address;
+          // Pre-upgrade caches could use a .bso lookup key for an .eth record.
+          const hasMismatchedName =
+            requestedName &&
+            (cachedName !== requestedName || (cachedRecord && cachedRecordName !== requestedName));
           const hasCachedPosts =
             Object.keys(communityData?.posts?.pageCids || {}).length > 0 ||
             Object.keys(communityData?.posts?.pages || {}).length > 0;
@@ -562,7 +572,7 @@ const communitiesStore = createStore<CommunitiesState>(
             !communityData.title &&
             !communityData.description &&
             !hasCachedPosts;
-          if (communityData && !isUnresolvedNameCache) {
+          if (communityData && !hasMismatchedName && !isUnresolvedNameCache) {
             fetchedAt = communityData.fetchedAt;
             delete communityData.fetchedAt; // not part of pkc-js schema
             try {

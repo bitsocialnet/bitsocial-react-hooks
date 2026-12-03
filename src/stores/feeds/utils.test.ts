@@ -1811,6 +1811,40 @@ describe("feeds utils", () => {
       expect(result.feed1).toBe(false);
     });
 
+    test("excludes a delegated board loaded by name when its anchor key is blocked", () => {
+      const name = "delegated.bso";
+      const anchor = { publicKey: "stable-key" };
+      const post = { cid: "post", communityAddress: name, timestamp: 1 };
+      const feedsOptions = {
+        feed1: { communities: [{ name }], sortType: "new", accountId: mockAccountId },
+      };
+      const communities = {
+        [name]: {
+          name,
+          address: name,
+          publicKey: "minter-key",
+          anchor,
+          updatedAt: 1,
+          posts: { pages: { new: { comments: [post], nextCid: "next-page" } } },
+        },
+      };
+      const accounts = makeMockAccounts({ blockedAddresses: { [anchor.publicKey]: true } });
+      expect(getFilteredSortedFeeds(feedsOptions, communities, {}, accounts)).toEqual({
+        feed1: [],
+      });
+      expect(getFeedsHaveMore(feedsOptions, {}, communities, {}, accounts)).toEqual({
+        feed1: false,
+      });
+      expect(
+        getFeedsCommunityKeysWithMore(feedsOptions, {}, communities, {}, accounts, {}),
+      ).toEqual({
+        feed1: [],
+      });
+      expect(
+        feedsHaveChangedBlockedAddresses(feedsOptions, {}, [anchor.publicKey], [], communities),
+      ).toBe(true);
+    });
+
     test("uses modQueue when modQueue option present", () => {
       const feedsOptions = {
         feed1: {

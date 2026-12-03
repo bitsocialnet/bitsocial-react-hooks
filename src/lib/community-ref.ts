@@ -103,24 +103,26 @@ export function assertCommunityRef(
   assert(isCommunityRef(value), `${label} must be an object with address, name, or publicKey`);
 }
 
+const getCommunityRefIdentifiers = (
+  communityRef: CommunityLookupRef | Community,
+  community?: Community,
+) => [
+  getLegacyCommunityAddress(communityRef),
+  communityRef.publicKey,
+  communityRef.name,
+  community?.address,
+  community?.publicKey,
+  community?.anchor?.publicKey,
+  community?.name,
+];
+
 export const doesAddressMatchCommunityRef = (
   communityAddress: string | undefined,
   communityRef: CommunityLookupRef | Community,
   community?: Community,
-) => {
-  if (typeof communityAddress !== "string") {
-    return false;
-  }
-
-  return [
-    getLegacyCommunityAddress(communityRef),
-    communityRef.publicKey,
-    communityRef.name,
-    community?.address,
-    community?.publicKey,
-    community?.name,
-  ].includes(communityAddress);
-};
+) =>
+  typeof communityAddress === "string" &&
+  getCommunityRefIdentifiers(communityRef, community).includes(communityAddress);
 
 export const doesCommentMatchCommunityRef = (
   comment: Comment,
@@ -165,14 +167,7 @@ export const isCommunityRefBlocked = (
   community?: Community,
 ) => {
   if (!communityRef) return false;
-  const identifiers = [
-    getLegacyCommunityAddress(communityRef),
-    communityRef.publicKey,
-    communityRef.name,
-    community?.address,
-    community?.publicKey,
-    community?.name,
-  ];
+  const identifiers = getCommunityRefIdentifiers(communityRef, community);
   return Object.keys(blockedAddresses || {}).some((address) => identifiers.includes(address));
 };
 

@@ -19,7 +19,11 @@ import localForageLru from "../../lib/localforage-lru";
 import { communityPostsCacheExpired } from "../../lib/utils";
 import { subscribeToOnlineStatus } from "../../lib/online-status";
 import { getPkcGetCommunity } from "../../lib/pkc-compat";
-import { CommunityLookupRef, getCommunityRefKeys } from "../../lib/community-ref";
+import {
+  CommunityLookupRef,
+  getCommunityRefKeys,
+  isCommunityRefBlocked,
+} from "../../lib/community-ref";
 import accountsStore from "../accounts";
 import communitiesStore, { COMMUNITY_UPDATE_STOP_GRACE_MS } from "../communities";
 import communitiesPagesStore from "../communities-pages";
@@ -637,6 +641,7 @@ const updateFeedsOnAccountsBlockedAddressesChange = (accountsStoreState: any) =>
     bufferedFeeds,
     blockedAddresses,
     previousBlockedAddresses,
+    communitiesStore.getState().communities,
   );
   previousBlockedAddresses = blockedAddresses;
 
@@ -755,37 +760,36 @@ const addCommunitiesPagesOnLowBufferedFeedsCommunitiesPostCounts = () => {
     }
     const account = accounts[feedsOptions[feedName].accountId];
     const communitiesPostCounts = bufferedFeedsCommunitiesPostCounts[feedName];
-    const { sortType, modQueue } = feedsOptions[feedName];
-    for (const communityAddress in communitiesPostCounts) {
-      // don't fetch more pages if community address is blocked
-      if (account?.blockedAddresses[communityAddress]) {
-        continue;
-      }
-
-      // community hasn't loaded yet
-      if (!communities[communityAddress]) {
+    const {
+      sortType,
+      modQueue,
+      communityKeys,
+      communities: communityRefs,
+    } = feedsOptions[feedName];
+    for (const [index, communityAddress] of communityKeys.entries()) {
+      const community = communities[communityAddress];
+      if (
+        !community ||
+        isCommunityRefBlocked(account?.blockedAddresses, communityRefs[index], community)
+      ) {
         continue;
       }
 
       // if community posts cache is expired, don't use, wait for next community update
-      if (communityPostsCacheExpired(communities[communityAddress])) {
+      if (communityPostsCacheExpired(community)) {
         continue;
       }
 
       // community post count is low, fetch next community page
       if (communitiesPostCounts[communityAddress] <= communityPostsLeftBeforeNextPage) {
-        addNextCommunityPageToStore(
-          communities[communityAddress],
-          sortType,
-          account,
-          modQueue,
-        ).catch((error: unknown) =>
-          log.error("feedsStore communitiesActions.addNextCommunityPageToStore error", {
-            communityAddress,
-            community: communities[communityAddress],
-            sortType,
-            error,
-          }),
+        addNextCommunityPageToStore(community, sortType, account, modQueue).catch(
+          (error: unknown) =>
+            log.error("feedsStore communitiesActions.addNextCommunityPageToStore error", {
+              communityAddress,
+              community,
+              sortType,
+              error,
+            }),
         );
       }
     }

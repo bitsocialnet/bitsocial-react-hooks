@@ -201,6 +201,31 @@ describe("communities store", () => {
     }
   });
 
+  test.each(["cached-alias.eth", "cached-alias.bso"])(
+    "reloads a named board instead of restoring an old signed .eth cache with runtime name %s",
+    async (cachedName) => {
+      const name = "cached-alias.bso";
+      const cache = localForageLru.createInstance({ name: "bitsocialReactHooks-communities" });
+      await cache.setItem(name, {
+        address: name,
+        name: cachedName,
+        title: "Old cached title",
+        raw: { communityIpfs: { name: "cached-alias.eth" } },
+      });
+      const create = mockAccount.pkc.createCommunity;
+      mockAccount.pkc.createCommunity = vi.fn(create.bind(mockAccount.pkc));
+      try {
+        await act(async () => {
+          await communitiesStore.getState().addCommunityToStore({ name }, mockAccount);
+        });
+        expect(mockAccount.pkc.createCommunity.mock.calls[0][0]).toEqual({ name });
+        expect(communitiesStore.getState().communities[name]?.title).not.toBe("Old cached title");
+      } finally {
+        mockAccount.pkc.createCommunity = create;
+      }
+    },
+  );
+
   describe("cached communities", () => {
     const address = "cached-community-address";
     const cachedFetchedAt = 1781773422;
