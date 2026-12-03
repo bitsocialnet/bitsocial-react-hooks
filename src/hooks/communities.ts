@@ -21,7 +21,8 @@ import {
 } from "../types";
 import useInterval from "./utils/use-interval";
 import createStore from "zustand";
-import { resolveEnsTxtRecord } from "../lib/chain";
+import { resolveBsoPublicKey } from "../lib/chain";
+import { isBsoName } from "../lib/community-address";
 import useCommunitiesStore, {
   CommunitiesState,
   getCommunityFirstLoadFailure,
@@ -29,7 +30,12 @@ import useCommunitiesStore, {
 import useAccountsStore from "../stores/accounts";
 // the deprecated default export warns on every call outside production
 import { shallow } from "zustand/shallow";
-import { getChainProviders, getPkcCommunityAddresses } from "../lib/pkc-compat";
+import {
+  getChainProviders,
+  getMatchingNameResolvers,
+  getNameResolversChainProviders,
+  getPkcCommunityAddresses,
+} from "../lib/pkc-compat";
 import { getCommunityRefKey, getUniqueSortedCommunityRefs } from "../lib/community-ref";
 
 let communityAutoUpdateSubscriptionCount = 0;
@@ -114,7 +120,7 @@ const parseFetchedCommunityStats = (fetchedCid: unknown): CommunityStats => {
 };
 
 /**
- * @param community - The community identifier, e.g. {name: 'memes.eth'} or {publicKey: '12D3KooW...'}
+ * @param community - The community identifier, e.g. {name: 'memes.bso'} or {publicKey: '12D3KooW...'}
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
  */
@@ -256,7 +262,7 @@ export function useCommunity(options?: UseCommunityOptions): UseCommunityResult 
 }
 
 /**
- * @param community - The community identifier, e.g. {name: 'memes.eth'} or {publicKey: '12D3KooW...'}
+ * @param community - The community identifier, e.g. {name: 'memes.bso'} or {publicKey: '12D3KooW...'}
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
  */
@@ -365,7 +371,7 @@ const useCommunitiesStatsStore = createStore<CommunitiesStatsState>((setState: F
 }));
 
 /**
- * @param communities - The communities to fetch, e.g. [{name: 'memes.eth'}, {publicKey: '12D3KooW...'}]
+ * @param communities - The communities to fetch, e.g. [{name: 'memes.bso'}, {publicKey: '12D3KooW...'}]
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
  */
@@ -547,7 +553,7 @@ export function useListCommunities(accountName?: string) {
 }
 
 /**
- * @param communityAddress - The community address to resolve to a public key, e.g. 'news.eth' resolves to '12D3KooW...'.
+ * @param communityAddress - The community address to resolve to a public key, e.g. 'news.bso' resolves to '12D3KooW...'.
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
  */
@@ -575,6 +581,7 @@ export function useResolvedCommunityAddress(
 
   const account = useAccount({ accountName });
   const chainProviders = getChainProviders(account);
+  const nameResolversChainProviders = getNameResolversChainProviders(account);
   const [resolvedAddress, setResolvedAddress] = useState<string>();
   const [errors, setErrors] = useState<Error[]>([]);
   const [state, setState] = useState<string>();
@@ -622,8 +629,7 @@ export function useResolvedCommunityAddress(
         return;
       }
 
-      // only support resolving '.eth' for now
-      if (!communityAddress?.endsWith(".eth")) {
+      if (!isBsoName(address)) {
         if (currentState !== "failed") {
           setErrors([Error("crypto domain type unsupported")]);
           setState("failed");
@@ -638,7 +644,11 @@ export function useResolvedCommunityAddress(
           if (!currentState) {
             setState("resolving");
           }
-          const res = await resolveCommunityAddress(address, chainProviders);
+          const res = await resolveCommunityAddress(
+            address,
+            chainProviders,
+            nameResolversChainProviders,
+          );
           // the address changed while resolving
           if (resultAddress.current !== address) {
             return;
@@ -663,11 +673,12 @@ export function useResolvedCommunityAddress(
     },
     interval,
     true,
-    [communityAddress, chainProviders],
+    [communityAddress, chainProviders, nameResolversChainProviders],
   );
 
-  // only support ENS at the moment
-  const chainProvider = chainProviders?.["eth"];
+  const chainProvider = nameResolversChainProviders?.eth?.urls?.length
+    ? nameResolversChainProviders.eth
+    : chainProviders?.eth;
 
   // log('useResolvedCommunityAddress', {communityAddress, state, errors, resolvedAddress, chainProviders})
   // until the interval has run for a new address, the stored result is the previous address's
@@ -681,22 +692,17 @@ export function useResolvedCommunityAddress(
   };
 }
 
-// NOTE: resolveCommunityAddress tests are skipped, if changes are made they must be tested manually
 export const resolveCommunityAddress = async (
   communityAddress: string,
   chainProviders: ChainProviders,
+  nameResolversChainProviders?: ChainProviders,
 ) => {
-  let resolvedCommunityAddress;
-  if (communityAddress.endsWith(".eth")) {
-    resolvedCommunityAddress = await resolveEnsTxtRecord(
-      communityAddress,
-      "community-address",
-      "eth",
-      chainProviders?.["eth"]?.urls?.[0],
-      chainProviders?.["eth"]?.chainId,
-    );
-  } else {
+  if (!isBsoName(communityAddress)) {
     throw Error(`resolveCommunityAddress invalid communityAddress '${communityAddress}'`);
   }
-  return resolvedCommunityAddress;
+  const [resolver] = getMatchingNameResolvers(
+    { chainProviders, nameResolversChainProviders },
+    communityAddress,
+  );
+  return resolveBsoPublicKey(communityAddress, resolver?.provider);
 };

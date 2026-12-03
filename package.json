@@ -66,11 +66,12 @@
     "ai-workflow:test": "node --test scripts/__tests__/ai-workflow.node-test.mjs scripts/__tests__/agent-hooks.node-test.mjs"
   },
   "dependencies": {
-    "@bitsocial/bso-resolver": "0.0.10",
+    "@bitsocial/bso-resolver": "0.2.0",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",
-    "@pkcprotocol/pkc-js": "0.0.163",
+    "@pkcprotocol/pkc-js": "0.0.171",
     "@pkcprotocol/pkc-logger": "0.1.0",
+    "@pkcprotocol/pkc-logger-v3": "npm:@pkcprotocol/pkc-logger@0.3.1",
     "ethers": "5.8.0",
     "localforage": "1.10.0",
     "multiformats": "13.4.2",

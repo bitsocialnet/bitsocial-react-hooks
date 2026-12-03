@@ -1,7 +1,17 @@
 import { stringify as deterministicStringify } from "safe-stable-stringify";
-import type { Comment, ValidateCommentOptions, ValidateCommentResult } from "../types";
+import type {
+  Comment,
+  Community,
+  Feeds,
+  ValidateCommentOptions,
+  ValidateCommentResult,
+} from "../types";
 import { areEquivalentCommunityAddresses } from "./community-address";
 import { getPkcAddressFromPublicKey } from "./pkc-address";
+import {
+  getCommunityIdentityPublicKey,
+  isHistoricalCommentCommunityMember,
+} from "./comment-community-membership";
 import PkcJs from "./pkc-js";
 
 const isObject = (value: unknown): value is Record<string, any> =>
@@ -145,11 +155,19 @@ export const validateCommentWithPkc = async (
       communityName && community.name
         ? areEquivalentCommunityAddresses(communityName, community.name)
         : undefined;
+    const identityPublicKey = getCommunityIdentityPublicKey(community);
     const keysMatch =
-      communityPublicKey && community.publicKey
-        ? communityPublicKey === community.publicKey
+      communityPublicKey && identityPublicKey
+        ? communityPublicKey === identityPublicKey
         : undefined;
-    if (!(namesMatch ?? keysMatch ?? false)) {
+    // Delegated communities keep their anchor identity across minter rotations.
+    if (community.anchor?.publicKey && communityPublicKey && !keysMatch) {
+      return invalid("comment.raw.comment belongs to a different community than options.community");
+    }
+    if (
+      !(namesMatch ?? keysMatch ?? false) &&
+      !isHistoricalCommentCommunityMember(comment, community)
+    ) {
       return invalid("comment.raw.comment belongs to a different community than options.community");
     }
   } else {
@@ -166,4 +184,35 @@ export const validateCommentWithPkc = async (
   }
 
   return { valid: true };
+};
+
+// Buffered feeds are public too. Verify cross-suffix candidates before making any feed visible.
+export const removeUnverifiedHistoricalComments = async (
+  feeds: Feeds,
+  candidates: ReadonlyMap<Comment, Community>,
+  pkc?: any,
+): Promise<Feeds> => {
+  if (!candidates.size) return feeds;
+
+  const validator = pkc || (await getOfflinePkc().catch(() => undefined));
+  const invalidComments = new Set<Comment>();
+  await Promise.all(
+    Array.from(candidates, async ([comment, community]) => {
+      if (
+        !validator ||
+        !(await validateCommentWithPkc(comment, { community, validateReplies: false }, validator))
+          .valid
+      ) {
+        invalidComments.add(comment);
+      }
+    }),
+  );
+
+  if (!invalidComments.size) return feeds;
+  return Object.fromEntries(
+    Object.entries(feeds).map(([name, feed]) => [
+      name,
+      feed.filter((comment) => !invalidComments.has(comment)),
+    ]),
+  );
 };

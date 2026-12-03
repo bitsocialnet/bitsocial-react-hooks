@@ -194,7 +194,7 @@ restarts only when one of these hooks mounts, and `useFeed().reset()` fetches a 
 useAuthor({authorAddress: string, commentCid: string}): {author: Author | undefined}
 useAuthorAddress({comment: Comment}): {authorAddress: string | undefined, shortAuthorAddress: string | undefined, authorAddressChanged: boolean}
 useAuthorComments({authorAddress: string, commentCid: string, filter?: CommentsFilter}): {authorComments: Comment[], hasMore: boolean, loadMore: Promise<void>}
-useResolvedAuthorAddress({author?: Author, cache?: boolean}): {resolvedAddress: string | undefined, nameResolver: NameResolverInfo | undefined} // supports .eth/.bso aliases; use {cache: false} when checking the user's own author address
+useResolvedAuthorAddress({author?: Author, cache?: boolean}): {resolvedAddress: string | undefined, nameResolver: NameResolverInfo | undefined} // supports .bso names; use {cache: false} when checking the user's own author address
 useAuthorAvatar({author?: Author}): {imageUrl: string | undefined}
 setAuthorAvatarsWhitelistedTokenAddresses(tokenAddresses: string[])
 ```
@@ -880,7 +880,7 @@ const commentCid = "QmZVYzLChjKrYDVty6e5JokKffGDZivmEJz9318EYfp2ui";
 const publishVoteOptions = {
   commentCid,
   vote: 1,
-  communityAddress: "news.eth",
+  communityAddress: "news.bso",
   onChallenge,
   onChallengeVerification,
   onError,
@@ -918,7 +918,7 @@ canonical comment update.
 const publishCommentEditOptions = {
   commentCid: "QmZVYzLChjKrYDVty6e5JokKffGDZivmEJz9318EYfp2ui",
   content: "edited content",
-  communityAddress: "news.eth",
+  communityAddress: "news.bso",
   onChallenge,
   onChallengeVerification,
   onError,
@@ -955,7 +955,7 @@ if (editedCommentState === "failed") {
 ```jsx
 const publishCommentModerationOptions = {
   commentCid: "QmZVYzLChjKrYDVty6e5JokKffGDZivmEJz9318EYfp2ui",
-  communityAddress: "news.eth",
+  communityAddress: "news.bso",
   commentModeration: { locked: true },
   onChallenge,
   onChallengeVerification,
@@ -1041,16 +1041,16 @@ for (const failedComment of failedComments) {
 #### Subscribe to a community
 
 ```jsx
-let communityAddress = "news.eth";
+let communityAddress = "news.bso";
 communityAddress = "12D3KooWANwdyPERMQaCgiMnTT1t3Lr4XLFbK1z4ptFVhW2ozg1z";
-communityAddress = "tech.eth";
+communityAddress = "tech.bso";
 const { subscribed, subscribe, unsubscribe } = useSubscribe({ communityAddress });
 await subscribe();
 console.log(subscribed); // true
 
 // view subscriptions
 const account = useAccount();
-console.log(account.subscriptions); // ['news.eth', '12D3KooWANwdyPERMQaCgiMnTT1t3Lr4XLFbK1z4ptFVhW2ozg1z', 'tech.eth']
+console.log(account.subscriptions); // ['news.bso', '12D3KooWANwdyPERMQaCgiMnTT1t3Lr4XLFbK1z4ptFVhW2ozg1z', 'tech.bso']
 
 // unsubscribe
 await unsubscribe();
@@ -1069,7 +1069,7 @@ console.log(feed);
 ```jsx
 import {Virtuoso} from 'react-virtuoso'
 const topAllCommunities = [
-  {name: 'memes.eth', publicKey: '12D3KooWMemes...'},
+  {name: 'memes.bso', publicKey: '12D3KooWMemes...'},
   {publicKey: '12D3KooWNews...'},
   {publicKey: '12D3KooWTech...'},
 ]
@@ -1088,8 +1088,8 @@ const {feed, hasMore, loadMore} = useFeed({communities: topAllCommunities, sortT
 // when you need them
 useBufferedFeeds({
   feedsOptions: [
-    {communities: [{name: 'news.eth'}, {name: 'crypto.eth'}], sortType: 'new'},
-    {communities: [{name: 'memes.eth', publicKey: '12D3KooWMemes...'}], sortType: 'topWeek'},
+    {communities: [{name: 'news.bso'}, {name: 'crypto.bso'}], sortType: 'new'},
+    {communities: [{name: 'memes.bso', publicKey: '12D3KooWMemes...'}], sortType: 'topWeek'},
     {communities: [{publicKey: '12D3KooW...'}, {publicKey: '12D3KooW...'}, {publicKey: '12D3KooW...'}, {publicKey: '12D3KooW...'}], sortType: 'hot'}
   ]
 })
@@ -1115,7 +1115,7 @@ const {feed, hasMore, loadMore} = useFeed({
 
 // widen a freshness window without replacing the current feed instance
 const {feed, expandTimeWindow} = useFeed({
-  communities: [{name: 'news.eth'}],
+  communities: [{name: 'news.bso'}],
   sortType: 'active',
   newerThan: 60 * 60 * 24,
 })
@@ -1128,7 +1128,7 @@ await expandTimeWindow(60 * 60 * 24 * 7)
 ```jsx
 import {Virtuoso} from 'react-virtuoso'
 const {feed, hasMore, loadMore} = useFeed({
-  communities: [{name: 'memes.eth'}, {publicKey: '12D3KooW...'}, {publicKey: '12D3KooW...'}],
+  communities: [{name: 'memes.bso'}, {publicKey: '12D3KooW...'}, {publicKey: '12D3KooW...'}],
   modQueue: ['pendingApproval']
 })
 
@@ -1149,7 +1149,7 @@ Comments automatically drop out of this feed once they are no longer returned by
 ```jsx
 const publishCommentModerationOptions = {
   commentCid: "QmZVYzLChjKrYDVty6e5JokKffGDZivmEJz9318EYfp2ui",
-  communityAddress: "news.eth",
+  communityAddress: "news.bso",
   commentModeration: { approved: true },
   onChallenge,
   onChallengeVerification,
@@ -1180,7 +1180,7 @@ const account = useAccount() // or useAccount({ accountName: 'Account KoXpxTwfnj
 // load), the wallet stays as it is and publishing can fail until a later load repairs it.
 // Validate a wallet with validateEthWallet before saving it.
 // `account.chainProviders` is the canonical chain config for wallets, NFT lookups, and other chain reads.
-// Defaults use multiple explicit Ethereum RPCs for `.eth` / `.bso` author-name resolution.
+// Defaults use multiple explicit Ethereum RPCs for `.bso` author-name resolution.
 // Web defaults run a browser libp2p client and use multiple HTTP routers to discover peers.
 // IPFS gateways and HTTP pubsub providers remain available as explicit account or app overrides.
 // `account.nameResolversChainProviders` optionally overrides only the RPCs used for that resolution.
@@ -1227,8 +1227,8 @@ await setAccount(editedAccount)
 // when author.name or author.address is set to a name like 'Username.bso', and createCommunity and
 // publishCommunityEdit throw 'ERR_COMMUNITY_NAME_HAS_CAPITAL_LETTER' for a community name like 'MyBoard.bso'
 
-// check if the user has set their .eth or .bso author name properly, use {cache: false} or it won't update
-const author = {...account.author, address: 'username.bso'} // or 'username.eth'
+// check if the user has set their .bso author name properly, use {cache: false} or it won't update
+const author = {...account.author, address: 'username.bso'}
 // authorAddress should equal to account.signer.address
 const {resolvedAddress, state, error, chainProvider, nameResolver} = useResolvedAuthorAddress({author, cache: false})
 
@@ -1284,11 +1284,11 @@ for (const accountComment of accountComments) {
 const { accountVotes } = useAccountVotes();
 // account votes and account edits (useAccountVotes, useAccountVote, useAccountEdits and their filters) include `shortCommunityAddress` next to `communityAddress`, also for history stored by earlier versions. It is derived when read, not stored or exported. They are stored without their author, so they have no `author.shortAddress`.
 
-// my own comments in memes.eth
-const communityAddress = "memes.eth";
+// my own comments in memes.bso
+const communityAddress = "memes.bso";
 const myCommentsInMemesEth = useAccountComments({ communityAddress });
 
-// my own posts in memes.eth
+// my own posts in memes.bso
 const filter = useCallback(
   (comment) => comment.communityAddress === communityAddress && !comment.parentCid,
   [communityAddress],
@@ -1304,7 +1304,7 @@ const myCommentsInSomePost = useAccountComments({ filter });
 const parentCommentCid = "Qm...";
 const myRepliesToSomeComment = useAccountComments({ parentCid: parentCommentCid });
 
-// recent own comments in memes.eth, newest first, one page at a time
+// recent own comments in memes.bso, newest first, one page at a time
 const recentMyCommentsInMemesEth = useAccountComments({
   communityAddress,
   newerThan: 60 * 60 * 24 * 30,
@@ -1417,7 +1417,7 @@ const accountsUnreadNotificationsCounts = accounts?.map(
 #### Block an address (author, community or multisub)
 
 ```jsx
-const address: 'community-address.eth' // or 'author-address.eth' or '12D3KooW...'
+const address: 'community-address.bso' // or 'author-address.bso' or '12D3KooW...'
 const {blocked, unblock, block} = useBlock({address})
 
 if (blocked) {
@@ -1507,13 +1507,13 @@ const _community = useCommunity({ community: { name: createdCommunity.address } 
 ```jsx
 // Export one community.
 const { communityExports, exportCommunity, state, error } = useExportCommunity({
-  communityAddress: "your-community-address.eth",
+  communityAddress: "your-community-address.bso",
 });
 await exportCommunity();
 
 // Export several communities at the same time.
 const exportMany = useExportCommunity({
-  communityAddresses: ["community-1.eth", "community-2.eth"],
+  communityAddresses: ["community-1.bso", "community-2.bso"],
 });
 await exportMany.exportCommunity();
 
@@ -1564,10 +1564,10 @@ const onChallengeVerification = (challengeVerification, communityEdit) => {
 
 const onError = (error, communityEdit) => console.error(error)
 
-// add ENS to your community
+// add a .bso name to your community
 const editCommunityOptions = {
   communityAddress: '12D3KooWANwdyPERMQaCgiMnTT1t3Lr4XLFbK1z4ptFVhW2ozg1z', // the previous address before changing it
-  address: 'your-community-address.eth', // the new address to change to
+  address: 'your-community-address.bso', // the new address to change to
   onChallenge,
   onChallengeVerification,
   onError
@@ -1577,7 +1577,7 @@ await publishCommunityEdit()
 
 // edit other community settings
 const editCommunityOptions = {
-  communityAddress: 'your-community-address.eth', // the address of the community to change
+  communityAddress: 'your-community-address.bso', // the address of the community to change
   title: 'Your title',
   description: 'Your description',
   onChallenge,
@@ -1587,13 +1587,13 @@ const editCommunityOptions = {
 const {publishCommunityEdit} = usePublishCommunityEdit(editCommunityOptions)
 await publishCommunityEdit()
 
-// verify if ENS was set correctly, use {cache: false} or it won't update
-const {resolvedAddress} = useResolvedCommunityAddress({communityAddress: 'your-community-address.eth', cache: false})
+// verify that the .bso record has the correct key, use {cache: false} or it won't update
+const {resolvedAddress} = useResolvedCommunityAddress({communityAddress: 'your-community-address.bso', cache: false})
 
 // result
 if (state === 'succeeded') {
   console.log('Succeeded resolving address', resolvedAddress)
-  console.log('ENS set correctly', resolvedAddress === community.signer.address)
+  console.log('.bso record matches the community key', resolvedAddress === community.signer.address)
 }
 if (state === 'failed') {
   console.log('Failed resolving address', error.message)
@@ -1701,7 +1701,7 @@ const filter = useCallback((edit) => edit.commentCid === commentCid, [commentCid
 const { accountEdits } = useAccountEdits({ filter });
 
 // only get account edits in a specific community
-const communityAddress = "news.eth";
+const communityAddress = "news.bso";
 const filter = useCallback(
   (edit) => edit.communityAddress === communityAddress,
   [communityAddress],
@@ -1799,8 +1799,8 @@ import { useBufferedFeeds } from "@bitsocial/bitsocial-react-hooks";
 
 // Replace these names with the communities your app uses.
 const feedsOptions = [
-  { communities: [{ name: "news.eth" }, { name: "crypto.eth" }], sortType: "new" },
-  { communities: [{ name: "memes.eth" }], sortType: "topWeek" },
+  { communities: [{ name: "news.bso" }, { name: "crypto.bso" }], sortType: "new" },
+  { communities: [{ name: "memes.bso" }], sortType: "topWeek" },
 ];
 
 function FeedPreloader() {

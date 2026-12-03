@@ -3659,7 +3659,7 @@ describe("accounts", () => {
         ).toBe("owner");
       });
 
-      test("dedupes equivalent .eth and .bso account communities under the canonical .bso key", async () => {
+      test("keeps each account community under its stored spelling", async () => {
         const { account, setAccount } = rendered.result.current;
         const role = { role: "moderator" };
         await act(async () => {
@@ -3675,7 +3675,10 @@ describe("accounts", () => {
         await waitFor(() => rendered.result.current.accountCommunities["music-posting.bso"]);
         const accountCommunityKeys = Object.keys(rendered.result.current.accountCommunities);
         expect(accountCommunityKeys).toContain("music-posting.bso");
-        expect(accountCommunityKeys).not.toContain("music-posting.eth");
+        expect(accountCommunityKeys).toContain("music-posting.eth");
+        expect(rendered.result.current.accountCommunities["music-posting.eth"].address).toBe(
+          "music-posting.eth",
+        );
         expect(rendered.result.current.accountCommunities["music-posting.bso"].address).toBe(
           "music-posting.bso",
         );

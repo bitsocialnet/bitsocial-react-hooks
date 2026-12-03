@@ -21,11 +21,12 @@ import { isOnline } from "../../lib/online-status";
 import { getCommentCommunityAddress, normalizeCommentCommunityAddress } from "../../lib/pkc-compat";
 import {
   CommunityLookupRef,
-  doesAddressMatchCommunityRef,
+  doesCommentMatchCommunityRef,
   getCommunityRefKeys,
   getMatchingCommunityRefKeys,
   isCommunityRefBlocked,
 } from "../../lib/community-ref";
+import { isHistoricalCommentCommunityMember } from "../../lib/comment-community-membership";
 import Logger from "@pkcprotocol/pkc-logger";
 import {
   getPostPageSortType,
@@ -68,8 +69,7 @@ const getFeedPost = (
   const freshestComment = post.cid
     ? normalizeCommentCommunityAddress(freshestComments?.[post.cid])
     : undefined;
-  const postCommunityAddress = getCommentCommunityAddress(normalizedPost);
-  if (!doesAddressMatchCommunityRef(postCommunityAddress, communityRef, community)) {
+  if (!doesCommentMatchCommunityRef(normalizedPost, communityRef, community)) {
     return;
   }
   if (!commentMatchesModQueue(normalizedPost, modQueue)) {
@@ -84,22 +84,17 @@ const getFeedPost = (
   if (!commentMatchesModQueue(freshestComment, modQueue)) {
     return;
   }
-  if (
-    !doesAddressMatchCommunityRef(
-      getCommentCommunityAddress(freshestComment),
-      communityRef,
-      community,
-    )
-  ) {
+  if (!doesCommentMatchCommunityRef(freshestComment, communityRef, community)) {
     return;
   }
   return freshestComment;
 };
 
-const reconcileLoadedModQueueFeed = (
+const reconcileLoadedModQueueFeed = async (
   feedOptions: FeedOptions,
   loadedFeed: Feed,
   filteredSortedFeed: Feed,
+  pkc: any,
 ) => {
   if (!feedOptions?.modQueue?.[0] || !loadedFeed?.length) {
     return loadedFeed;
@@ -127,6 +122,10 @@ const reconcileLoadedModQueueFeed = (
     }
 
     if (getCommentFreshness(sourcePost) > getCommentFreshness(post)) {
+      if (!(await commentIsValid(sourcePost, { validateReplies: false }, pkc))) {
+        changed = true;
+        continue;
+      }
       nextLoadedFeed.push(sourcePost);
       changed = true;
       continue;
@@ -147,6 +146,7 @@ export const getFilteredSortedFeeds = (
   communitiesPages: CommunitiesPages,
   accounts: Accounts,
   freshestComments?: { [commentCid: string]: Comment },
+  historicalCandidates?: Map<Comment, Community>,
 ) => {
   // calculate each feed
   let feeds: Feeds = {};
@@ -188,9 +188,7 @@ export const getFilteredSortedFeeds = (
         const clientTimeframeTimestamp = getClientSortTimeframeTimestamp(community, sortType);
         for (const post of preloadedPosts) {
           // posts are manually validated, could have fake communityAddress
-          if (
-            !doesAddressMatchCommunityRef(getCommentCommunityAddress(post), communityRef, community)
-          ) {
+          if (!doesCommentMatchCommunityRef(post, communityRef, community)) {
             break;
           }
           const nextPost = getFeedPost(post, communityRef, community, modQueue, freshestComments);
@@ -223,19 +221,20 @@ export const getFilteredSortedFeeds = (
         if (communityPage?.comments) {
           for (const post of communityPage.comments) {
             // posts are manually validated, could have fake communityAddress
-            if (
-              !doesAddressMatchCommunityRef(
-                getCommentCommunityAddress(post),
-                communityRef,
-                community,
-              )
-            ) {
+            if (!doesCommentMatchCommunityRef(post, communityRef, community)) {
               break;
             }
             const nextPost = getFeedPost(post, communityRef, community, modQueue, freshestComments);
             if (nextPost) {
               communityPosts.push(nextPost);
             }
+          }
+        }
+      }
+      if (historicalCandidates) {
+        for (const post of communityPosts) {
+          if (isHistoricalCommentCommunityMember(post, community)) {
+            historicalCandidates.set(post, community);
           }
         }
       }
@@ -359,10 +358,11 @@ export const getLoadedFeeds = async (
       continue;
     }
     const loadedFeedPostCount = pageNumber * postsPerPage;
-    const currentLoadedFeed = reconcileLoadedModQueueFeed(
+    const currentLoadedFeed = await reconcileLoadedModQueueFeed(
       feedsOptions[feedName],
       loadedFeeds[feedName] || [],
       filteredSortedFeeds[feedName] || [],
+      pkc,
     );
     if (currentLoadedFeed !== loadedFeeds[feedName]) {
       nextLoadedFeeds[feedName] = currentLoadedFeed;
@@ -374,16 +374,22 @@ export const getLoadedFeeds = async (
     // get new posts from buffered feed
     const bufferedFeed = bufferedFeeds[feedName] || [];
 
-    let missingPosts: any[] = [];
+    const missingPosts: Comment[] = [];
+    let pendingPosts: Comment[] = [];
     for (const post of bufferedFeed) {
-      if (missingPosts.length >= missingPostsCount) {
-        missingPosts = await removeInvalidComments(missingPosts, { validateReplies: false }, pkc);
-        // only stop if there were no invalid comments
-        if (missingPosts.length >= missingPostsCount) {
-          break;
-        }
+      if (missingPosts.length >= missingPostsCount) break;
+      pendingPosts.push(post);
+      if (missingPosts.length + pendingPosts.length >= missingPostsCount) {
+        missingPosts.push(
+          ...(await removeInvalidComments(pendingPosts, { validateReplies: false }, pkc)),
+        );
+        pendingPosts = [];
       }
-      missingPosts.push(post);
+    }
+    if (pendingPosts.length) {
+      missingPosts.push(
+        ...(await removeInvalidComments(pendingPosts, { validateReplies: false }, pkc)),
+      );
     }
 
     // the current loaded feed already exist and doesn't need new posts

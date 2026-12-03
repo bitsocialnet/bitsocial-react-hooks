@@ -248,7 +248,7 @@ describe("replies utils", () => {
       expect(feeds.feed1[0].cid).toBe("r1");
     });
 
-    test("keeps replies when comment and reply community addresses use .eth/.bso aliases", () => {
+    test("rejects cross-suffix replies without signed historical evidence", () => {
       const comments = {
         comment1: {
           cid: "comment1",
@@ -279,7 +279,69 @@ describe("replies utils", () => {
         {},
         { [mockAccountId]: { pkc: {}, blockedAddresses: {}, blockedCids: {} } },
       );
-      expect(feeds.feed1.map((reply: any) => reply.cid)).toEqual(["r2", "r1"]);
+      expect(feeds.feed1.map((reply: any) => reply.cid)).toEqual([]);
+    });
+
+    test("checks historical replies against the loaded current community, not an old parent spelling", () => {
+      const raw = (timestamp: number) => ({
+        comment: {
+          communityName: "board.eth",
+          communityPublicKey: "identity-key",
+          timestamp,
+          signature: {
+            publicKey: "author",
+            signedPropertyNames: ["communityName", "communityPublicKey", "timestamp"],
+          },
+        },
+        commentUpdate: { signature: { publicKey: "community-signer" } },
+      });
+      const validReply = {
+        cid: "historical-reply",
+        communityAddress: "board.eth",
+        timestamp: 1,
+        raw: raw(1),
+      };
+      const laterReply = {
+        cid: "later-reply",
+        communityAddress: "board.eth",
+        timestamp: 1796640815,
+        raw: raw(1796640815),
+      };
+      const comments = {
+        parent: {
+          cid: "parent",
+          communityAddress: "board.eth",
+          updatedAt: 1,
+          raw: raw(1),
+          replies: { pages: { new: { comments: [validReply, laterReply] } } },
+        },
+      };
+      const community = {
+        name: "board.bso",
+        publicKey: "identity-key",
+        signature: { publicKey: "community-signer" },
+      };
+      const feedsOptions = {
+        feed1: { commentCid: "parent", sortType: "new", accountId: mockAccountId },
+      };
+      const accounts = { [mockAccountId]: { pkc: {}, blockedAddresses: {}, blockedCids: {} } };
+      const communities = { "identity-key": community };
+      const historicalCandidates = new Map();
+      const feeds = getFilteredSortedFeeds(
+        feedsOptions,
+        comments,
+        {},
+        accounts,
+        communities,
+        historicalCandidates,
+      );
+      expect(feeds.feed1.map((reply: any) => reply.cid)).toEqual(["historical-reply"]);
+      expect([...historicalCandidates]).toEqual([[validReply, community]]);
+
+      // The synchronous first-page fallback waits for the verified result for this reply.
+      expect(
+        getFilteredSortedFeeds(feedsOptions, comments, {}, accounts, communities).feed1,
+      ).toEqual([]);
     });
 
     test("sorts a complete preloaded page client-side for a standard sort", () => {
@@ -369,7 +431,7 @@ describe("replies utils", () => {
         "newer-reply",
         "older-reply",
       ]);
-      // the community's .eth alias matches its .bso address
+      // a separate .eth name does not lend its reply-sort options
       expect(
         getFeed({
           key: {
@@ -379,7 +441,7 @@ describe("replies utils", () => {
             },
           },
         }),
-      ).toEqual(["newer-reply", "pinned-reply", "older-reply"]);
+      ).toEqual(["pinned-reply", "newer-reply", "older-reply"]);
       expect(getFeed(makeCommunities("true"))).toEqual([
         "pinned-reply",
         "newer-reply",
@@ -1220,6 +1282,40 @@ describe("replies utils", () => {
       expect(result).toBe(loadedFeeds);
     });
 
+    test.each([1, 3])(
+      "validates final buffered batches once before displaying replies (requested %s)",
+      async (repliesPerPage) => {
+        const validateComment = vi.fn(async () => {
+          throw Error("invalid signature");
+        });
+        const feedOptions = {
+          feed1: {
+            commentCid: "parent",
+            accountId: mockAccountId,
+            streamPage: true,
+            pageNumber: 1,
+            repliesPerPage,
+          },
+        };
+        const replies = [
+          { cid: "invalid-final-reply", communityAddress: `invalid-final-reply-${repliesPerPage}` },
+        ];
+        const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+        try {
+          const result = await getLoadedFeeds(
+            feedOptions,
+            { feed1: [] },
+            { feed1: replies },
+            { [mockAccountId]: { pkc: { validateComment } } },
+          );
+          expect(result.feed1).toEqual([]);
+          expect(validateComment).toHaveBeenCalledTimes(1);
+        } finally {
+          logSpy.mockRestore();
+        }
+      },
+    );
+
     test("adds missing replies from buffered feed", async () => {
       const feedsOptions = {
         feed1: {
@@ -1238,7 +1334,7 @@ describe("replies utils", () => {
         { cid: "r3", communityAddress: "sub1", timestamp: 3 },
       ];
       const bufferedFeeds = { feed1: bufferedReplies };
-      const accounts = { [mockAccountId]: { pkc: {} } };
+      const accounts = { [mockAccountId]: { pkc: { validateComment: async () => {} } } };
       const result = await getLoadedFeeds(feedsOptions, loadedFeeds, bufferedFeeds, accounts);
       expect(result.feed1.length).toBeGreaterThanOrEqual(3);
     });

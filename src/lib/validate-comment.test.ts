@@ -1,7 +1,11 @@
 // @vitest-environment node
 // jsdom's TextEncoder returns a Uint8Array from another realm, which the IPFS hashing library rejects.
 import { vi } from "vitest";
-import { calculateCommentCid, validateCommentWithPkc } from "./validate-comment";
+import {
+  calculateCommentCid,
+  removeUnverifiedHistoricalComments,
+  validateCommentWithPkc,
+} from "./validate-comment";
 import fixture from "../../test/fixtures/validate-comment/page-comments.json";
 
 // pkc-js is aliased to an empty module in unit tests, so pkc.validateComment (author and
@@ -177,6 +181,71 @@ describe("validateCommentWithPkc", () => {
           clone(commentA),
           { community: { address: "keyless.bso", signature: community.signature } },
           pkc,
+        )
+      ).valid,
+    ).toBe(false);
+  });
+
+  test("historical membership uses the signed name, identity key and strict seed cutoff", async () => {
+    const namedCommunity = { ...community, name: "board.bso" };
+    for (const timestamp of [1796640814, 1796640815]) {
+      const comment = clone(commentA);
+      Object.assign(comment.raw.comment, { communityName: "board.eth", timestamp });
+      comment.raw.comment.signature.signedPropertyNames.push("communityName");
+      comment.cid = await calculateCommentCid(comment.raw.comment);
+      expect(
+        (await validateCommentWithPkc(comment, { community: namedCommunity }, createPkc())).valid,
+      ).toBe(timestamp < 1796640815);
+    }
+  });
+
+  test("validates historical posts before they are returned in buffered feeds", async () => {
+    const namedCommunity = { ...community, name: "board.bso" };
+    const valid = clone(commentA);
+    Object.assign(valid.raw.comment, { communityName: "board.eth", timestamp: 1796640814 });
+    valid.raw.comment.signature.signedPropertyNames.push("communityName");
+    valid.cid = await calculateCommentCid(valid.raw.comment);
+
+    const tampered = clone(valid);
+    tampered.raw.comment.content = "different bytes under the same CID";
+    const pkc = createPkc();
+    const feeds = { board: [tampered, valid, commentB] };
+    const candidates = new Map([
+      [tampered, namedCommunity],
+      [valid, namedCommunity],
+    ]);
+
+    await expect(removeUnverifiedHistoricalComments(feeds, candidates, pkc)).resolves.toEqual({
+      board: [valid, commentB],
+    });
+    expect(pkc.validateComment).toHaveBeenCalledOnce();
+  });
+
+  test("delegated membership uses the anchor and rejects a different anchor even with a matching name", async () => {
+    const delegated = {
+      ...community,
+      publicKey: "minter-key",
+      anchor: { publicKey: fixture.communityPublicKey },
+    };
+    expect(
+      (await validateCommentWithPkc(clone(commentA), { community: delegated }, createPkc())).valid,
+    ).toBe(true);
+    const comment = clone(commentA);
+    comment.raw.comment.communityName = "board.bso";
+    comment.raw.comment.signature.signedPropertyNames.push("communityName");
+    comment.cid = await calculateCommentCid(comment.raw.comment);
+    expect(
+      (
+        await validateCommentWithPkc(
+          comment,
+          {
+            community: {
+              ...delegated,
+              name: "board.bso",
+              anchor: { publicKey: "different-anchor" },
+            },
+          },
+          createPkc(),
         )
       ).valid,
     ).toBe(false);

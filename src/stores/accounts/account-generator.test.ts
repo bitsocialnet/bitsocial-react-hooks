@@ -114,12 +114,12 @@ describe("account-generator", () => {
       expect(account.chainProviders?.eth).toBeDefined();
       expect(account.pkcOptions.chainProviders).toBeUndefined();
       expect(account.pkc.nameResolvers.map((resolver: any) => resolver.key)).toEqual([
-        "eth-ethereum-rpc.publicnode.com",
-        "eth-eth.drpc.org",
-        "eth-ethereum.publicnode.com",
-        "eth-rpc.mevblocker.io",
-        "eth-1rpc.io",
-        "eth-eth-pokt.nodies.app",
+        "bso-ethereum-rpc.publicnode.com",
+        "bso-eth.drpc.org",
+        "bso-ethereum.publicnode.com",
+        "bso-rpc.mevblocker.io",
+        "bso-1rpc.io",
+        "bso-eth-pokt.nodies.app",
       ]);
       expect(account.chainProviders?.eth?.urls).toEqual([...DEFAULT_ETH_RPC_URLS, "ethers.js"]);
       expect(account.chainProviders?.eth?.urls[0]).toBe(DEFAULT_ETH_RPC_URL);

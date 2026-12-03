@@ -29,7 +29,6 @@ import { useAuthorCommentsName, usePkcAddress } from "./utils";
 import useAuthorsCommentsStore from "../../stores/authors-comments";
 import PkcJs from "../../lib/pkc-js";
 import {
-  getConfiguredNameResolverInfoByKey,
   getChainProviders,
   getMatchingNameResolvers,
   getProtocolClient,
@@ -422,7 +421,7 @@ export function resetAuthorAddressCacheForTesting() {
 }
 
 /**
- * @param author - The author with author.address to resolve to a public key, e.g. 'john.eth' resolves to '12D3KooW...'.
+ * @param author - The author with author.address to resolve to a public key, e.g. 'john.bso' resolves to '12D3KooW...'.
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
  */
@@ -454,10 +453,6 @@ export function useResolvedAuthorAddress(
   const configuredNameResolvers = useMemo(
     () => getMatchingNameResolvers(account, author?.address),
     [account, author?.address],
-  );
-  const configuredNameResolversByKey = useMemo(
-    () => getConfiguredNameResolverInfoByKey(account),
-    [account],
   );
   const [resolvedAddress, setResolvedAddress] = useState<string>();
   const [errors, setErrors] = useState<Error[]>([]);
@@ -657,7 +652,7 @@ export function useResolvedAuthorAddress(
   );
 
   const nameResolver =
-    (activeNameResolverKey && configuredNameResolversByKey[activeNameResolverKey]) ||
+    configuredNameResolvers.find(({ key }) => key === activeNameResolverKey) ||
     configuredNameResolvers[0];
   const chainProvider = nameResolver?.chainTicker
     ? chainProviders?.[nameResolver.chainTicker]

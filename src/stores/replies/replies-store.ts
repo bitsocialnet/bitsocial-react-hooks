@@ -6,6 +6,7 @@ import {
   Feeds,
   Comment,
   Comments,
+  Community,
   Account,
   RepliesFeedOptions,
   RepliesFeedsOptions,
@@ -20,6 +21,7 @@ import repliesCommentsStore from "./replies-comments-store";
 import repliesPagesStore from "../replies-pages";
 import { serializeFeedKey } from "../../lib/serialize-feed-key";
 import { getReplyPageSortType } from "../../lib/page-sorts";
+import { removeUnverifiedHistoricalComments } from "../../lib/validate-comment";
 import {
   getFeedsCommentsFirstPageCids,
   getLoadedFeeds,
@@ -324,12 +326,18 @@ const repliesStore = createStore<RepliesState>((setState: Function, getState: Fu
       const { accounts } = accountsStore.getState();
 
       // calculate new feeds
-      const filteredSortedFeeds = getFilteredSortedFeeds(
+      const historicalCandidates = new Map<Comment, Community>();
+      const candidateFeeds = getFilteredSortedFeeds(
         feedsOptions,
         comments,
         repliesPages,
         accounts,
         communitiesStore.getState().communities,
+        historicalCandidates,
+      );
+      const filteredSortedFeeds = await removeUnverifiedHistoricalComments(
+        candidateFeeds,
+        historicalCandidates,
       );
       const bufferedFeedsWithoutPreviousLoadedFeeds = getBufferedFeedsWithoutLoadedFeeds(
         filteredSortedFeeds,

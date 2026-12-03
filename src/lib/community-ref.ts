@@ -1,6 +1,7 @@
 import assert from "./assert";
-import { Community, CommunityIdentifier } from "../types";
+import { Comment, Communities, Community, CommunityIdentifier } from "../types";
 import { areEquivalentCommunityAddresses } from "./community-address";
+import { isHistoricalCommentCommunityMember } from "./comment-community-membership";
 
 type LegacyCommunityRef = {
   address: string;
@@ -149,16 +150,70 @@ export const doesAddressMatchCommunityRef = (
   return false;
 };
 
+// A signed historical comment may remain a member, without making its old spelling an alias
+// for subscriptions, account deletion, blocks, or other identity-list entries.
+export const doesCommentMatchCommunityRef = (
+  comment: Comment,
+  communityRef: CommunityLookupRef | Community,
+  community?: Community,
+) => {
+  const record = comment?.raw?.comment;
+  if (community?.name && typeof record?.communityName === "string") {
+    if (
+      community.anchor?.publicKey &&
+      record.communityPublicKey &&
+      record.communityPublicKey !== community.anchor.publicKey
+    ) {
+      return false;
+    }
+    return (
+      areEquivalentCommunityAddresses(record.communityName, community.name) ||
+      isHistoricalCommentCommunityMember(comment, community)
+    );
+  }
+  return (
+    doesAddressMatchCommunityRef(
+      comment?.communityAddress,
+      communityRef as CommunityLookupRef,
+      community,
+    ) || Boolean(community && isHistoricalCommentCommunityMember(comment, community))
+  );
+};
+
+export const findLoadedCommentCommunity = (comment: Comment, communities?: Communities) => {
+  if (!comment || !communities) return;
+  return (
+    communities[comment.communityAddress] ||
+    Object.values(communities).find(
+      (community) =>
+        community &&
+        (doesAddressMatchCommunityRef(
+          comment.communityAddress,
+          community as CommunityLookupRef,
+          community,
+        ) ||
+          isHistoricalCommentCommunityMember(comment, community)),
+    )
+  );
+};
+
 // whether an account's blocked addresses block a community, as feeds leave it out
 export const isCommunityRefBlocked = (
   blockedAddresses: { [address: string]: unknown } | undefined,
   communityRef: CommunityLookupRef | undefined,
   community?: Community,
-) =>
-  Object.keys(blockedAddresses || {}).some(
-    (blockedAddress) =>
-      communityRef && doesAddressMatchCommunityRef(blockedAddress, communityRef, community),
-  );
+) => {
+  if (!communityRef) return false;
+  const identifiers = [
+    getLegacyCommunityAddress(communityRef),
+    communityRef.publicKey,
+    communityRef.name,
+    community?.address,
+    community?.publicKey,
+    community?.name,
+  ];
+  return Object.keys(blockedAddresses || {}).some((address) => identifiers.includes(address));
+};
 
 export const getMatchingCommunityRefKeys = (
   communityRefs: CommunityLookupRef[],

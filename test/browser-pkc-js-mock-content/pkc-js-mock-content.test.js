@@ -97,13 +97,13 @@ describe("mock content", () => {
     );
     const waitFor = testUtils.createWaitFor(rendered, { timeout });
 
-    rendered.rerender("anything2.eth");
+    rendered.rerender("anything2.bso");
     await waitFor(() => rendered.result.current.state === "fetching-ipns");
     expect(rendered.result.current.state).to.equal("fetching-ipns");
     await waitFor(() => typeof rendered.result.current.updatedAt === "number");
     // console.log(rendered.result.current?.posts?.pages?.hot?.comments)
     console.log(rendered.result.current);
-    expect(rendered.result.current.address).to.equal("anything2.eth");
+    expect(rendered.result.current.address).to.equal("anything2.bso");
     expect(typeof rendered.result.current.updatedAt).to.equal("number");
     expect(typeof rendered.result.current.posts?.pages?.hot?.comments?.[0]?.cid).to.equal("string");
     expect(typeof rendered.result.current.posts?.pageCids?.new).to.equal("string");
@@ -113,11 +113,11 @@ describe("mock content", () => {
     // await waitFor(() => rendered.result.current.updatedAt === undefined)
     // expect(rendered.result.current.updatedAt).to.equal(undefined)
 
-    // rendered.rerender('jokes2.eth')
+    // rendered.rerender('jokes2.bso')
     // await waitFor(() => typeof rendered.result.current.updatedAt === 'number')
     // // console.log(rendered.result.current?.posts?.pages?.hot?.comments)
     // console.log(rendered.result.current)
-    // expect(rendered.result.current.address).to.equal('jokes2.eth')
+    // expect(rendered.result.current.address).to.equal('jokes2.bso')
     // expect(typeof rendered.result.current.updatedAt).to.equal('number')
     // expect(typeof rendered.result.current.posts?.pages?.hot?.comments?.[0]?.cid).to.equal('string')
     // expect(typeof rendered.result.current.posts?.pageCids?.new).to.equal('string')
@@ -166,7 +166,7 @@ describe("mock content", () => {
       }
     };
 
-    rendered.rerender(["jokes.eth", "news.eth"]);
+    rendered.rerender(["jokes.bso", "news.bso"]);
     await waitFor(() => rendered.result.current.feed?.length > 0);
     console.log(rendered.result.current);
     expect(rendered.result.current.feed?.length).to.be.greaterThan(0);
@@ -194,7 +194,7 @@ describe("mock content", () => {
       }
     };
 
-    rendered.rerender(["jokes.eth", "news.eth"]);
+    rendered.rerender(["jokes.bso", "news.bso"]);
     await waitFor(() => rendered.result.current.feed?.length > 0);
     console.log(rendered.result.current);
     expect(rendered.result.current.feed?.length).to.be.greaterThan(0);
@@ -222,7 +222,7 @@ describe("mock content", () => {
       onChallengeVerificationCalled = true;
     };
     await accountsActions.publishComment({
-      communityAddress: "news.eth",
+      communityAddress: "news.bso",
       content: "content",
       title: "title",
       onChallenge,
@@ -235,7 +235,7 @@ describe("mock content", () => {
     console.log("publishing vote");
     onChallengeVerificationCalled = false;
     await accountsActions.publishVote({
-      communityAddress: "news.eth",
+      communityAddress: "news.bso",
       vote: 1,
       commentCid: "some cid...",
       onChallenge,
@@ -280,9 +280,9 @@ describe("mock content", () => {
     // NOTE: this test won't change accountCommunities state, need to use publishCommunityEdit for that
     console.log("editing community");
     await community.edit({
-      address: "name.eth",
+      address: "name.bso",
     });
     console.log({ community });
-    expect(community.address).to.equal("name.eth");
+    expect(community.address).to.equal("name.bso");
   });
 });

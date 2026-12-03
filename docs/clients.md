@@ -238,7 +238,7 @@ export default useFeedStateString;
 #### Get feed with single sub with state string
 
 ```js
-const communityAddress = "memes.eth";
+const communityAddress = "memes.bso";
 const { feed, hasMore, loadMore } = useFeed({
   communityAddresses: [communityAddress],
   sortType: "topAll",
@@ -266,7 +266,7 @@ if (errorString) {
 #### Get feed with multiple subs with state string
 
 ```js
-const communityAddresses = ["memes.eth", "12D3KooW...", "12D3KooW..."];
+const communityAddresses = ["memes.bso", "12D3KooW...", "12D3KooW..."];
 const { feed, hasMore, loadMore } = useFeed({ communityAddresses, sortType: "topAll" });
 const { communities } = useCommunities({ communityAddresses });
 const stateString = useFeedStateString(communityAddresses);

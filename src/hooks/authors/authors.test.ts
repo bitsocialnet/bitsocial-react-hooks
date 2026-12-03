@@ -885,13 +885,12 @@ describe("authors", () => {
   describe("author address", () => {
     const timeout = 60000;
 
-    // skip because uses internet and not deterministic
     test("useResolvedAuthorAddress", { timeout }, async () => {
       const rendered = renderHook<any, any>((author) => useResolvedAuthorAddress({ author }));
       const waitFor = testUtils.createWaitFor(rendered, { timeout });
       expect(rendered.result.current.resolvedAddress).toBe(undefined);
 
-      rendered.rerender({ address: "community.eth" });
+      rendered.rerender({ address: "community.bso" });
       await waitFor(() => typeof rendered.result.current.resolvedAddress === "string");
       expect(rendered.result.current.resolvedAddress).toBe("resolved author address");
     });
@@ -916,14 +915,23 @@ describe("authors", () => {
       expect(rendered.result.current.error.message).toBe("not a crypto domain");
     });
 
-    test("useResolvedAuthorAddress .eth has no error", { timeout }, async () => {
-      const rendered = renderHook<any, any>((author) => useResolvedAuthorAddress({ author }));
-      const waitFor = testUtils.createWaitFor(rendered);
-      expect(rendered.result.current.resolvedAddress).toBe(undefined);
+    test(
+      "useResolvedAuthorAddress .eth is unsupported after resolving .bso",
+      { timeout },
+      async () => {
+        const rendered = renderHook<any, any>((author) => useResolvedAuthorAddress({ author }));
+        const waitFor = testUtils.createWaitFor(rendered);
+        rendered.rerender({ address: "community.bso" });
+        await waitFor(() => rendered.result.current.resolvedAddress === "resolved author address");
+        expect(rendered.result.current.nameResolver?.nameSystem).toBe("bso");
 
-      rendered.rerender({ address: "abc.eth" });
-      expect(rendered.result.current.error).toBe(undefined);
-    });
+        rendered.rerender({ address: "community.eth" });
+        expect(rendered.result.current.nameResolver).toBeUndefined();
+        await waitFor(() => rendered.result.current.error);
+        expect(rendered.result.current.error.message).toBe("crypto domain type unsupported");
+        expect(rendered.result.current.resolvedAddress).toBeUndefined();
+      },
+    );
 
     test("useResolvedAuthorAddress .sol is unsupported", { timeout }, async () => {
       const rendered = renderHook<any, any>((author) => useResolvedAuthorAddress({ author }));
@@ -964,8 +972,8 @@ describe("authors", () => {
           rendered.result.current.ethChainProvider,
         );
         expect(rendered.result.current.nameResolver).toEqual({
-          key: "eth-ethereum-rpc.publicnode.com",
-          nameSystem: "eth",
+          key: "bso-ethereum-rpc.publicnode.com",
+          nameSystem: "bso",
           chainTicker: "eth",
           provider: "https://ethereum-rpc.publicnode.com",
           providerLabel: "ethereum-rpc.publicnode.com",
@@ -1007,7 +1015,7 @@ describe("authors", () => {
         useResolvedAuthorAddress({ author: opts, cache: false }),
       );
       const waitFor = testUtils.createWaitFor(rendered, { timeout: 22000 });
-      rendered.rerender({ address: "community.eth" });
+      rendered.rerender({ address: "community.bso" });
       await waitFor(() => typeof rendered.result.current.resolvedAddress === "string");
       expect(rendered.result.current.resolvedAddress).toBe("resolved author address");
     });
@@ -1015,7 +1023,7 @@ describe("authors", () => {
     test("useResolvedAuthorAddress resets when author/account cleared", { timeout }, async () => {
       const rendered = renderHook<any, any>((opts) => useResolvedAuthorAddress({ author: opts }));
       const waitFor = testUtils.createWaitFor(rendered, { timeout: 20000 });
-      rendered.rerender({ address: "community.eth" } as any);
+      rendered.rerender({ address: "community.bso" } as any);
       await waitFor(() => typeof rendered.result.current.resolvedAddress === "string");
       rendered.rerender(undefined);
       await waitFor(() => rendered.result.current.resolvedAddress === undefined);
@@ -1046,7 +1054,7 @@ describe("authors", () => {
       try {
         const rendered = renderHook<any, any>((author) => useResolvedAuthorAddress({ author }));
         const waitFor = testUtils.createWaitFor(rendered, { timeout: 20000 });
-        rendered.rerender({ address: "fail.eth" });
+        rendered.rerender({ address: "fail.bso" });
         await waitFor(() => rendered.result.current.error !== undefined);
         expect(rendered.result.current.error?.message).toBe("resolution failed");
       } finally {
@@ -1056,14 +1064,14 @@ describe("authors", () => {
 
     test("useResolvedAuthorAddress cache default when undefined", () => {
       const rendered = renderHook<any, any>(() =>
-        useResolvedAuthorAddress({ author: { address: "x.eth" }, cache: undefined }),
+        useResolvedAuthorAddress({ author: { address: "x.bso" }, cache: undefined }),
       );
       expect(rendered.result.current.error).toBe(undefined);
     });
 
     test("useResolvedAuthorAddress uses resolvedAuthorAddressCache on second resolution", async () => {
       resetAuthorAddressCacheForTesting();
-      const addr = "cache-hit.eth";
+      const addr = "cache-hit.bso";
       const resolved = "12D3KooWresolved";
       let resolveCalls = 0;
       const origResolve = PKC.prototype.resolveAuthorName;
@@ -1092,7 +1100,7 @@ describe("authors", () => {
 
     test("useResolvedAuthorAddress uses cached path when resolveAuthorAddressPromises has entry", async () => {
       resetAuthorAddressCacheForTesting();
-      const addr = "cached-promise.eth";
+      const addr = "cached-promise.bso";
       const resolved = "12D3KooWresolved";
       let resolveCalls = 0;
       const origResolve = PKC.prototype.resolveAuthorName;
@@ -1121,7 +1129,7 @@ describe("authors", () => {
 
     test("useResolvedAuthorAddress retries after a cached rejection is cleared", async () => {
       resetAuthorAddressCacheForTesting();
-      const addr = "retry-after-reject.eth";
+      const addr = "retry-after-reject.bso";
       const resolved = "12D3KooWresolved";
       let resolveCalls = 0;
       let shouldReject = true;
@@ -1201,26 +1209,26 @@ describe("authors", () => {
           useResolvedAuthorAddress({ author, cache: false }),
         );
         const waitFor = testUtils.createWaitFor(rendered);
-        rendered.rerender({ address: "first-name.eth" });
+        rendered.rerender({ address: "first-name.bso" });
         await waitFor(() => rendered.result.current.state === "resolving");
-        rendered.rerender({ address: "second-name.eth" });
-        await waitFor(() => Boolean(releases["second-name.eth"]));
+        rendered.rerender({ address: "second-name.bso" });
+        await waitFor(() => Boolean(releases["second-name.bso"]));
 
         // the first name resolves after the name changed
         await act(async () => {
-          releases["first-name.eth"]("12D3KooWfirst");
+          releases["first-name.bso"]("12D3KooWfirst");
         });
         expect(rendered.result.current.resolvedAddress).toBe(undefined);
         expect(rendered.result.current.state).toBe("resolving");
 
         await act(async () => {
-          releases["second-name.eth"]("12D3KooWsecond");
+          releases["second-name.bso"]("12D3KooWsecond");
         });
         expect(rendered.result.current.resolvedAddress).toBe("12D3KooWsecond");
         expect(rendered.result.current.state).toBe("succeeded");
 
         // a new name doesn't report the previous name's address while it resolves
-        rendered.rerender({ address: "third-name.eth" });
+        rendered.rerender({ address: "third-name.bso" });
         await act(async () => {});
         expect(rendered.result.current.resolvedAddress).toBe(undefined);
         expect(rendered.result.current.state).toBe("resolving");
@@ -1233,10 +1241,10 @@ describe("authors", () => {
       resetAuthorAddressCacheForTesting();
       const origResolve = PKC.prototype.resolveAuthorName;
       PKC.prototype.resolveAuthorName = ({ name }: { name: string }) => {
-        if (name === "first-name.eth") {
+        if (name === "first-name.bso") {
           return Promise.resolve(resolvedAuthorNameResult("12D3KooWfirst"));
         }
-        if (name === "second-name.eth") {
+        if (name === "second-name.bso") {
           return Promise.reject(new Error("resolution failed"));
         }
         return new Promise<PkcResolveAuthorNameResult>(() => {});
@@ -1251,22 +1259,22 @@ describe("authors", () => {
           return result;
         });
         const waitFor = testUtils.createWaitFor(rendered);
-        rendered.rerender({ address: "first-name.eth" });
+        rendered.rerender({ address: "first-name.bso" });
         await waitFor(() => rendered.result.current.state === "succeeded");
 
-        rendered.rerender({ address: "second-name.eth" });
+        rendered.rerender({ address: "second-name.bso" });
         await waitFor(() => rendered.result.current.state === "failed");
-        const secondNameRenders = renders.filter(({ name }) => name === "second-name.eth");
+        const secondNameRenders = renders.filter(({ name }) => name === "second-name.bso");
         expect(secondNameRenders.length).toBeGreaterThan(1);
         for (const render of secondNameRenders) {
           expect(render.resolvedAddress).toBe(undefined);
           expect(render.state).not.toBe("succeeded");
         }
 
-        rendered.rerender({ address: "third-name.eth" });
+        rendered.rerender({ address: "third-name.bso" });
         await act(async () => {});
         expect(rendered.result.current.state).toBe("resolving");
-        const thirdNameRenders = renders.filter(({ name }) => name === "third-name.eth");
+        const thirdNameRenders = renders.filter(({ name }) => name === "third-name.bso");
         for (const render of thirdNameRenders) {
           expect(render.error).toBe(undefined);
           expect(render.state).not.toBe("failed");
@@ -1295,7 +1303,7 @@ describe("authors", () => {
       vi.useFakeTimers();
       try {
         const rendered = renderHook<any, any>(() =>
-          useResolvedAuthorAddress({ author: { address: "polled-name.eth" }, cache: false }),
+          useResolvedAuthorAddress({ author: { address: "polled-name.bso" }, cache: false }),
         );
         await act(async () => {});
         expect(rendered.result.current.state).toBe("failed");
@@ -1326,7 +1334,7 @@ describe("authors", () => {
 
     test("resetAuthorAddressCacheForTesting clears pending resolver promises", async () => {
       resetAuthorAddressCacheForTesting();
-      const addr = "reset-pending.eth";
+      const addr = "reset-pending.bso";
       const resolved = "12D3KooWresolved";
       let resolveCalls = 0;
       let releaseFirstPromise: ((value: string) => void) | undefined;
@@ -1406,7 +1414,7 @@ const createAuthorAvatarSignature = async (nft: Nft, authorAddress: string) => {
   // property names must always be in this order for signature to match so don't use JSON.stringify
   const messageToSign = `{"domainSeparator":"pkc-author-avatar","authorAddress":"${authorAddress}","timestamp":${nft.timestamp},"tokenAddress":"${nft.address}","tokenId":"${nft.id}"}`;
 
-  // the ethers.js signer is usually gotten from metamask https://docs.ethers.io/v5/api/signer/
+  // the ethers.js signer is usually gotten from metamask https://docs.bsoers.io/v5/api/signer/
   const signature = await ethersJsSigner.signMessage(messageToSign);
   return signature;
 };

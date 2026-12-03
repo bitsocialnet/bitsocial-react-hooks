@@ -28,7 +28,7 @@ import { useFeed } from "@bitsocial/bitsocial-react-hooks";
 
 function App() {
   const { feed, hasMore, loadMore } = useFeed({
-    communities: [{ name: "news.eth" }],
+    communities: [{ name: "news.bso" }],
     sortType: "new",
   });
   console.log({ feed });
