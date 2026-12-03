@@ -248,7 +248,7 @@ describe("replies utils", () => {
       expect(feeds.feed1[0].cid).toBe("r1");
     });
 
-    test("rejects cross-suffix replies without signed historical evidence", () => {
+    test("rejects cross-suffix reply addresses", () => {
       const comments = {
         comment1: {
           cid: "comment1",
@@ -282,12 +282,12 @@ describe("replies utils", () => {
       expect(feeds.feed1.map((reply: any) => reply.cid)).toEqual([]);
     });
 
-    test("checks historical replies against the loaded current community, not an old parent spelling", () => {
-      const raw = (timestamp: number) => ({
+    test("uses the current community name for replies under a parent with an older name", () => {
+      const raw = (communityName: string) => ({
         comment: {
-          communityName: "board.eth",
+          communityName,
           communityPublicKey: "identity-key",
-          timestamp,
+          timestamp: 1,
           signature: {
             publicKey: "author",
             signedPropertyNames: ["communityName", "communityPublicKey", "timestamp"],
@@ -296,24 +296,24 @@ describe("replies utils", () => {
         commentUpdate: { signature: { publicKey: "community-signer" } },
       });
       const validReply = {
-        cid: "historical-reply",
-        communityAddress: "board.eth",
+        cid: "current-reply",
+        communityAddress: "board.bso",
         timestamp: 1,
-        raw: raw(1),
+        raw: raw("board.bso"),
       };
-      const laterReply = {
-        cid: "later-reply",
-        communityAddress: "board.eth",
-        timestamp: 1796640815,
-        raw: raw(1796640815),
+      const historicalReply = {
+        cid: "historical-reply",
+        communityAddress: "board.bso",
+        timestamp: 1,
+        raw: raw("board.eth"),
       };
       const comments = {
         parent: {
           cid: "parent",
           communityAddress: "board.eth",
           updatedAt: 1,
-          raw: raw(1),
-          replies: { pages: { new: { comments: [validReply, laterReply] } } },
+          raw: raw("board.eth"),
+          replies: { pages: { new: { comments: [validReply, historicalReply] } } },
         },
       };
       const community = {
@@ -326,22 +326,8 @@ describe("replies utils", () => {
       };
       const accounts = { [mockAccountId]: { pkc: {}, blockedAddresses: {}, blockedCids: {} } };
       const communities = { "identity-key": community };
-      const historicalCandidates = new Map();
-      const feeds = getFilteredSortedFeeds(
-        feedsOptions,
-        comments,
-        {},
-        accounts,
-        communities,
-        historicalCandidates,
-      );
-      expect(feeds.feed1.map((reply: any) => reply.cid)).toEqual(["historical-reply"]);
-      expect([...historicalCandidates]).toEqual([[validReply, community]]);
-
-      // The synchronous first-page fallback waits for the verified result for this reply.
-      expect(
-        getFilteredSortedFeeds(feedsOptions, comments, {}, accounts, communities).feed1,
-      ).toEqual([]);
+      const feeds = getFilteredSortedFeeds(feedsOptions, comments, {}, accounts, communities);
+      expect(feeds.feed1.map((reply: any) => reply.cid)).toEqual(["current-reply"]);
     });
 
     test("sorts a complete preloaded page client-side for a standard sort", () => {

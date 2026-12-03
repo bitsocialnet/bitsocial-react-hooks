@@ -1,8 +1,9 @@
 import { areEquivalentCommunityAddresses } from "./community-address";
 
 describe("community-address", () => {
-  test("matches .bso case-insensitively", () => {
-    expect(areEquivalentCommunityAddresses("Music-Posting.BSO", "music-posting.bso")).toBe(true);
+  test("requires exact spelling for .bso names", () => {
+    expect(areEquivalentCommunityAddresses("music-posting.bso", "music-posting.bso")).toBe(true);
+    expect(areEquivalentCommunityAddresses("Music-Posting.BSO", "music-posting.bso")).toBe(false);
     expect(areEquivalentCommunityAddresses("music-posting.bso", "other-posting.bso")).toBe(false);
   });
 

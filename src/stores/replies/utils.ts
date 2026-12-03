@@ -7,7 +7,6 @@ import {
   Comment,
   Comments,
   Communities,
-  Community,
   Account,
   Accounts,
   RepliesPage,
@@ -20,7 +19,6 @@ import accountsStore from "../accounts";
 import { flattenCommentsPages, commentIsValid, removeInvalidComments } from "../../lib/utils";
 import { areEquivalentCommunityAddresses } from "../../lib/community-address";
 import { doesCommentMatchCommunityRef, findLoadedCommentCommunity } from "../../lib/community-ref";
-import { isHistoricalCommentCommunityMember } from "../../lib/comment-community-membership";
 import Logger from "@pkcprotocol/pkc-logger";
 import {
   getReplyPageSortType,
@@ -39,7 +37,6 @@ export const getFilteredSortedFeeds = (
   repliesPages: RepliesPages,
   accounts: Accounts,
   communities?: Communities,
-  historicalCandidates?: Map<Comment, Community>,
 ) => {
   // calculate each feed
   let feeds: Feeds = {};
@@ -112,11 +109,6 @@ export const getFilteredSortedFeeds = (
     for (const reply of sortedBufferedFeedReplies) {
       if (community && !replyMatchesCommunity(reply)) {
         continue;
-      }
-      if (community && isHistoricalCommentCommunityMember(reply, community)) {
-        // The synchronous first-page fallback cannot verify cross-suffix membership.
-        if (!historicalCandidates) continue;
-        historicalCandidates.set(reply, community);
       }
       // TODO: maybe skip if comment community address, comment cid or comment author is blocked?
 

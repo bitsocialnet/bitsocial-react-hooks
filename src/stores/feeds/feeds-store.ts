@@ -19,7 +19,6 @@ import localForageLru from "../../lib/localforage-lru";
 import { communityPostsCacheExpired } from "../../lib/utils";
 import { subscribeToOnlineStatus } from "../../lib/online-status";
 import { getPkcGetCommunity } from "../../lib/pkc-compat";
-import { removeUnverifiedHistoricalComments } from "../../lib/validate-comment";
 import { CommunityLookupRef, getCommunityRefKeys } from "../../lib/community-ref";
 import accountsStore from "../accounts";
 import communitiesStore, { COMMUNITY_UPDATE_STOP_GRACE_MS } from "../communities";
@@ -478,18 +477,12 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
       const { accounts } = accountsStore.getState();
 
       // calculate new feeds
-      const historicalCandidates = new Map<Comment, Community>();
-      const candidateFeeds = getFilteredSortedFeeds(
+      const filteredSortedFeeds = getFilteredSortedFeeds(
         feedsOptions,
         communities,
         communitiesPages,
         accounts,
         communitiesPagesStore.getState().comments,
-        historicalCandidates,
-      );
-      const filteredSortedFeeds = await removeUnverifiedHistoricalComments(
-        candidateFeeds,
-        historicalCandidates,
       );
       const bufferedFeedsWithoutPreviousLoadedFeeds = getBufferedFeedsWithoutLoadedFeeds(
         filteredSortedFeeds,

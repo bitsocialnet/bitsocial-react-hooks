@@ -26,7 +26,6 @@ import {
   getMatchingCommunityRefKeys,
   isCommunityRefBlocked,
 } from "../../lib/community-ref";
-import { isHistoricalCommentCommunityMember } from "../../lib/comment-community-membership";
 import Logger from "@pkcprotocol/pkc-logger";
 import {
   getPostPageSortType,
@@ -146,7 +145,6 @@ export const getFilteredSortedFeeds = (
   communitiesPages: CommunitiesPages,
   accounts: Accounts,
   freshestComments?: { [commentCid: string]: Comment },
-  historicalCandidates?: Map<Comment, Community>,
 ) => {
   // calculate each feed
   let feeds: Feeds = {};
@@ -228,13 +226,6 @@ export const getFilteredSortedFeeds = (
             if (nextPost) {
               communityPosts.push(nextPost);
             }
-          }
-        }
-      }
-      if (historicalCandidates) {
-        for (const post of communityPosts) {
-          if (isHistoricalCommentCommunityMember(post, community)) {
-            historicalCandidates.set(post, community);
           }
         }
       }

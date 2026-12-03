@@ -1,17 +1,7 @@
 import { stringify as deterministicStringify } from "safe-stable-stringify";
-import type {
-  Comment,
-  Community,
-  Feeds,
-  ValidateCommentOptions,
-  ValidateCommentResult,
-} from "../types";
-import { areEquivalentCommunityAddresses } from "./community-address";
+import type { Comment, Community, ValidateCommentOptions, ValidateCommentResult } from "../types";
+import { getCommunityNameFromWire, getCommunityPublicKeyFromWire } from "./community-address";
 import { getPkcAddressFromPublicKey } from "./pkc-address";
-import {
-  getCommunityIdentityPublicKey,
-  isHistoricalCommentCommunityMember,
-} from "./comment-community-membership";
 import PkcJs from "./pkc-js";
 
 const isObject = (value: unknown): value is Record<string, any> =>
@@ -21,20 +11,6 @@ const getErrorMessage = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
 
 const invalid = (reason: string): ValidateCommentResult => ({ valid: false, reason });
-
-// Same wire fallbacks as pkc-js getCommunityPublicKeyFromWire/getCommunityNameFromWire: old
-// records carry a single subplebbitAddress that is either a domain or a key.
-const isDomain = (value: unknown): value is string =>
-  typeof value === "string" && value.includes(".");
-const getCommunityPublicKeyFromWire = (record: Record<string, any>): string | undefined => {
-  if (typeof record.communityPublicKey === "string") return record.communityPublicKey;
-  if (typeof record.subplebbitAddress === "string" && !isDomain(record.subplebbitAddress))
-    return record.subplebbitAddress;
-};
-const getCommunityNameFromWire = (record: Record<string, any>): string | undefined => {
-  if (typeof record.communityName === "string") return record.communityName;
-  if (isDomain(record.subplebbitAddress)) return record.subplebbitAddress;
-};
 
 /** The CIDv0 of a CommentIpfs record, hashed the way pkc-js hashes page comments. */
 export const calculateCommentCid = async (commentIpfs: Record<string, any>): Promise<string> => {
@@ -152,10 +128,8 @@ export const validateCommentWithPkc = async (
     // both sides the keys must match, and a comment with no comparable identifier is rejected:
     // another community can share this one's signing key (delegated or reused keys).
     const namesMatch =
-      communityName && community.name
-        ? areEquivalentCommunityAddresses(communityName, community.name)
-        : undefined;
-    const identityPublicKey = getCommunityIdentityPublicKey(community);
+      communityName && community.name ? communityName === community.name : undefined;
+    const identityPublicKey = community.anchor?.publicKey || community.publicKey;
     const keysMatch =
       communityPublicKey && identityPublicKey
         ? communityPublicKey === identityPublicKey
@@ -164,10 +138,7 @@ export const validateCommentWithPkc = async (
     if (community.anchor?.publicKey && communityPublicKey && !keysMatch) {
       return invalid("comment.raw.comment belongs to a different community than options.community");
     }
-    if (
-      !(namesMatch ?? keysMatch ?? false) &&
-      !isHistoricalCommentCommunityMember(comment, community)
-    ) {
+    if (!(namesMatch ?? keysMatch ?? false)) {
       return invalid("comment.raw.comment belongs to a different community than options.community");
     }
   } else {
@@ -184,35 +155,4 @@ export const validateCommentWithPkc = async (
   }
 
   return { valid: true };
-};
-
-// Buffered feeds are public too. Verify cross-suffix candidates before making any feed visible.
-export const removeUnverifiedHistoricalComments = async (
-  feeds: Feeds,
-  candidates: ReadonlyMap<Comment, Community>,
-  pkc?: any,
-): Promise<Feeds> => {
-  if (!candidates.size) return feeds;
-
-  const validator = pkc || (await getOfflinePkc().catch(() => undefined));
-  const invalidComments = new Set<Comment>();
-  await Promise.all(
-    Array.from(candidates, async ([comment, community]) => {
-      if (
-        !validator ||
-        !(await validateCommentWithPkc(comment, { community, validateReplies: false }, validator))
-          .valid
-      ) {
-        invalidComments.add(comment);
-      }
-    }),
-  );
-
-  if (!invalidComments.size) return feeds;
-  return Object.fromEntries(
-    Object.entries(feeds).map(([name, feed]) => [
-      name,
-      feed.filter((comment) => !invalidComments.has(comment)),
-    ]),
-  );
 };

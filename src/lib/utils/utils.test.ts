@@ -7,7 +7,7 @@ describe("utils", () => {
   });
 
   describe("repliesAreValid", () => {
-    test("rejects cross-suffix replies without verified current community context", async () => {
+    test("rejects cross-suffix replies when only the parent is loaded", async () => {
       const comment = {
         cid: "comment-1",
         depth: 0,
@@ -36,10 +36,10 @@ describe("utils", () => {
       ).resolves.toBe(false);
     });
 
-    test("retains a signed historical reply only with its loaded current community", async () => {
+    test("rejects a historical reply whose signed name differs from the loaded community name", async () => {
       const reply = {
         cid: "historical-utility-reply",
-        communityAddress: "history-utility.eth",
+        communityAddress: "history-utility.bso",
         depth: 1,
         parentCid: "history-utility-parent",
         raw: {
@@ -73,16 +73,8 @@ describe("utils", () => {
           { community, blockCommunity: false },
           { validateComment },
         ),
-      ).resolves.toBe(true);
-      expect(validateComment).toHaveBeenCalledTimes(1);
-      const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
-      try {
-        await expect(
-          utils.repliesAreValid(parent as any, { blockCommunity: false }, { validateComment }),
-        ).resolves.toBe(false);
-      } finally {
-        logSpy.mockRestore();
-      }
+      ).resolves.toBe(false);
+      expect(validateComment).not.toHaveBeenCalled();
     });
 
     test("accepts legacy reply pages that still use communityAddress", async () => {

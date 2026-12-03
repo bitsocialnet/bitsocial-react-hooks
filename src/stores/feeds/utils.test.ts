@@ -332,7 +332,7 @@ describe("feeds utils", () => {
       expect(feeds.feed1.map((post: any) => post.cid)).toEqual(["pending-cid"]);
     });
 
-    test("rejects cross-suffix posts without signed historical evidence", () => {
+    test("rejects cross-suffix post addresses", () => {
       const communities = {
         "music-posting.bso": {
           address: "music-posting.bso",
@@ -361,11 +361,11 @@ describe("feeds utils", () => {
     });
 
     test.each([false, true])(
-      "retains signed historical posts in preloaded/fetched pages (%s)",
+      "rejects historical posts in preloaded/fetched pages (%s)",
       (fetched) => {
         const historical = {
           cid: "historical-post",
-          communityAddress: "board.eth",
+          communityAddress: "board.bso",
           timestamp: 1,
           raw: {
             comment: {
@@ -389,7 +389,6 @@ describe("feeds utils", () => {
             ? { pageCids: { new: "page" } }
             : { pages: { new: { comments: [historical] } } },
         };
-        const candidates = new Map();
         const feeds = getFilteredSortedFeeds(
           {
             feed1: {
@@ -401,11 +400,8 @@ describe("feeds utils", () => {
           { "board.bso": community },
           fetched ? { page: { comments: [historical] } } : {},
           makeMockAccounts(),
-          undefined,
-          candidates,
         );
-        expect(feeds.feed1.map((post: any) => post.cid)).toEqual(["historical-post"]);
-        expect([...candidates]).toEqual([[historical, community]]);
+        expect(feeds.feed1).toEqual([]);
       },
     );
 

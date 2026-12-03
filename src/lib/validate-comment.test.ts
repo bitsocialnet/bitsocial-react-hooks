@@ -1,11 +1,7 @@
 // @vitest-environment node
 // jsdom's TextEncoder returns a Uint8Array from another realm, which the IPFS hashing library rejects.
 import { vi } from "vitest";
-import {
-  calculateCommentCid,
-  removeUnverifiedHistoricalComments,
-  validateCommentWithPkc,
-} from "./validate-comment";
+import { calculateCommentCid, validateCommentWithPkc } from "./validate-comment";
 import fixture from "../../test/fixtures/validate-comment/page-comments.json";
 
 // pkc-js is aliased to an empty module in unit tests, so pkc.validateComment (author and
@@ -186,40 +182,24 @@ describe("validateCommentWithPkc", () => {
     ).toBe(false);
   });
 
-  test("historical membership uses the signed name, identity key and strict seed cutoff", async () => {
-    const namedCommunity = { ...community, name: "board.bso" };
-    for (const timestamp of [1796640814, 1796640815]) {
+  test.each([
+    ["board.eth", 1796640814, false],
+    ["board.eth", 1796640815, false],
+    ["Board.BSO", 1796640814, false],
+    ["board.bso", 1796640814, true],
+  ])(
+    "checks the signed name %s at %d exactly, including before the seed cutoff",
+    async (communityName, timestamp, valid) => {
+      const namedCommunity = { ...community, name: "board.bso" };
       const comment = clone(commentA);
-      Object.assign(comment.raw.comment, { communityName: "board.eth", timestamp });
+      Object.assign(comment.raw.comment, { communityName, timestamp });
       comment.raw.comment.signature.signedPropertyNames.push("communityName");
       comment.cid = await calculateCommentCid(comment.raw.comment);
       expect(
         (await validateCommentWithPkc(comment, { community: namedCommunity }, createPkc())).valid,
-      ).toBe(timestamp < 1796640815);
-    }
-  });
-
-  test("validates historical posts before they are returned in buffered feeds", async () => {
-    const namedCommunity = { ...community, name: "board.bso" };
-    const valid = clone(commentA);
-    Object.assign(valid.raw.comment, { communityName: "board.eth", timestamp: 1796640814 });
-    valid.raw.comment.signature.signedPropertyNames.push("communityName");
-    valid.cid = await calculateCommentCid(valid.raw.comment);
-
-    const tampered = clone(valid);
-    tampered.raw.comment.content = "different bytes under the same CID";
-    const pkc = createPkc();
-    const feeds = { board: [tampered, valid, commentB] };
-    const candidates = new Map([
-      [tampered, namedCommunity],
-      [valid, namedCommunity],
-    ]);
-
-    await expect(removeUnverifiedHistoricalComments(feeds, candidates, pkc)).resolves.toEqual({
-      board: [valid, commentB],
-    });
-    expect(pkc.validateComment).toHaveBeenCalledOnce();
-  });
+      ).toBe(valid);
+    },
+  );
 
   test("delegated membership uses the anchor and rejects a different anchor even with a matching name", async () => {
     const delegated = {

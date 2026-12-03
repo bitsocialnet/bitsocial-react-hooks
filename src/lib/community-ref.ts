@@ -1,7 +1,6 @@
 import assert from "./assert";
 import { Comment, Communities, Community, CommunityIdentifier } from "../types";
-import { areEquivalentCommunityAddresses } from "./community-address";
-import { isHistoricalCommentCommunityMember } from "./comment-community-membership";
+import { getCommunityNameFromWire, getCommunityPublicKeyFromWire } from "./community-address";
 
 type LegacyCommunityRef = {
   address: string;
@@ -11,7 +10,7 @@ type LegacyCommunityRef = {
 
 export type CommunityLookupRef = CommunityIdentifier | LegacyCommunityRef;
 
-const getLegacyCommunityAddress = (communityRef: CommunityLookupRef) =>
+const getLegacyCommunityAddress = (communityRef: CommunityLookupRef | Community) =>
   (communityRef as LegacyCommunityRef).address;
 
 export const getCommunityRefKey = (communityRef: CommunityLookupRef): string => {
@@ -106,94 +105,56 @@ export function assertCommunityRef(
 
 export const doesAddressMatchCommunityRef = (
   communityAddress: string | undefined,
-  communityRef: CommunityLookupRef,
+  communityRef: CommunityLookupRef | Community,
   community?: Community,
 ) => {
   if (typeof communityAddress !== "string") {
     return false;
   }
 
-  const legacyCommunityAddress = getLegacyCommunityAddress(communityRef);
-  if (legacyCommunityAddress) {
-    if (communityAddress === legacyCommunityAddress) {
-      return true;
-    }
-    if (areEquivalentCommunityAddresses(communityAddress, legacyCommunityAddress)) {
-      return true;
-    }
-  }
-  if (communityRef.publicKey && communityAddress === communityRef.publicKey) {
-    return true;
-  }
-  if (communityRef.name) {
-    if (communityAddress === communityRef.name) {
-      return true;
-    }
-    if (areEquivalentCommunityAddresses(communityAddress, communityRef.name)) {
-      return true;
-    }
-  }
-
-  const communityIdentifiers = [community?.address, community?.publicKey, community?.name];
-  for (const identifier of communityIdentifiers) {
-    if (typeof identifier !== "string") {
-      continue;
-    }
-    if (communityAddress === identifier) {
-      return true;
-    }
-    if (areEquivalentCommunityAddresses(communityAddress, identifier)) {
-      return true;
-    }
-  }
-
-  return false;
+  return [
+    getLegacyCommunityAddress(communityRef),
+    communityRef.publicKey,
+    communityRef.name,
+    community?.address,
+    community?.publicKey,
+    community?.name,
+  ].includes(communityAddress);
 };
 
-// A signed historical comment may remain a member, without making its old spelling an alias
-// for subscriptions, account deletion, blocks, or other identity-list entries.
 export const doesCommentMatchCommunityRef = (
   comment: Comment,
   communityRef: CommunityLookupRef | Community,
   community?: Community,
 ) => {
   const record = comment?.raw?.comment;
-  if (community?.name && typeof record?.communityName === "string") {
-    if (
-      community.anchor?.publicKey &&
-      record.communityPublicKey &&
-      record.communityPublicKey !== community.anchor.publicKey
-    ) {
-      return false;
-    }
-    return (
-      areEquivalentCommunityAddresses(record.communityName, community.name) ||
-      isHistoricalCommentCommunityMember(comment, community)
-    );
+  const recordKey = getCommunityPublicKeyFromWire(record);
+  const requiredKey = community?.anchor?.publicKey || (!community?.name && community?.publicKey);
+  if (requiredKey && recordKey && recordKey !== requiredKey) {
+    return false;
   }
-  return (
-    doesAddressMatchCommunityRef(
-      comment?.communityAddress,
-      communityRef as CommunityLookupRef,
-      community,
-    ) || Boolean(community && isHistoricalCommentCommunityMember(comment, community))
-  );
+  const recordName = getCommunityNameFromWire(record);
+  if (community?.name && recordName) {
+    return recordName === community.name;
+  }
+  return doesAddressMatchCommunityRef(comment?.communityAddress, communityRef, community);
 };
 
 export const findLoadedCommentCommunity = (comment: Comment, communities?: Communities) => {
   if (!comment || !communities) return;
-  return (
+  const matchByAddress =
     communities[comment.communityAddress] ||
     Object.values(communities).find(
       (community) =>
-        community &&
-        (doesAddressMatchCommunityRef(
-          comment.communityAddress,
-          community as CommunityLookupRef,
-          community,
-        ) ||
-          isHistoricalCommentCommunityMember(comment, community)),
-    )
+        community && doesAddressMatchCommunityRef(comment.communityAddress, community, community),
+    );
+  if (matchByAddress) return matchByAddress;
+
+  // The recorded key can find the currently loaded board even for a parent with an old name.
+  const key = getCommunityPublicKeyFromWire(comment.raw?.comment);
+  if (!key) return;
+  return Object.values(communities).find(
+    (community) => (community?.anchor?.publicKey || community?.publicKey) === key,
   );
 };
 

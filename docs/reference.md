@@ -598,6 +598,8 @@ const { authorComments, lastCommentCid, hasMore, loadMore } = useAuthorComments(
 
 #### Get a community
 
+From 0.5.0, `.bso` lookups use the BSIP-13 registry and its resolver normalization. Use the current recorded name or the community public key in app state and routes. Community names are compared exactly, including case and suffix. A comment signed for `board.eth` does not belong to the `board.bso` feed, even if the names have used the same community key. The same rule applies to preloaded posts and replies.
+
 ```jsx
 const community = useCommunity({ community: { name: communityAddress, publicKey: communityPublicKey } });
 const {
