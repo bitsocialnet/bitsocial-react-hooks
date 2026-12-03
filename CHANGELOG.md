@@ -1,3 +1,20 @@
+# [0.5.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.4.3...v0.5.0) (2026-12-03)
+
+
+* feat!: use the BSIP-13 registry and exact community names ([fb7be76](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/fb7be7698359a2f1c9d0bc2f0618066014c2e1b5)), closes [#207](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/207) [#208](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/208)
+
+
+### Features
+
+* **notifications:** add individual read, unread, and delete actions ([#210](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/210)) ([e32eef8](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/e32eef8801ff208295f5fe932d7fea637e50877b))
+
+
+### BREAKING CHANGES
+
+* Use the board's current recorded name or public key in app routes, subscriptions, and feeds. Old .eth aliases and the hooks helpers for combining them with .bso are removed. A comment signed under a different name does not belong to the current feed, even if the names shared a key. Upgrade and verify boards before rolling out updated clients, and provide archive links for older threads and replies.
+
+
+
 ## [0.4.3](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.4.2...v0.4.3) (2026-11-26)
 
 

@@ -8,6 +8,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
     });
 };
 import assert from "./assert.js";
+import { isBsoName } from "./community-address.js";
 export const getProtocolClient = (account) => account === null || account === void 0 ? void 0 : account.pkc;
 export const getProtocolOptions = (account) => account === null || account === void 0 ? void 0 : account.pkcOptions;
 export const getChainProviders = (account) => { var _a; return (account === null || account === void 0 ? void 0 : account.chainProviders) || ((_a = getProtocolOptions(account)) === null || _a === void 0 ? void 0 : _a.chainProviders); };
@@ -20,8 +21,6 @@ export const getProtocolNameResolverClients = (protocolClient) => {
         ((_c = (_b = protocolClient === null || protocolClient === void 0 ? void 0 : protocolClient._clientsManager) === null || _b === void 0 ? void 0 : _b.clients) === null || _c === void 0 ? void 0 : _c.nameResolvers) ||
         {};
 };
-const isEthAliasDomain = (address) => typeof address === "string" &&
-    (address.toLowerCase().endsWith(".eth") || address.toLowerCase().endsWith(".bso"));
 const isSupportedBsoResolverProvider = (provider) => provider === "viem" || /^(https?:\/\/|wss?:\/\/)/i.test(provider);
 const getNameResolverProviderLabel = (provider) => {
     try {
@@ -50,11 +49,12 @@ export const getConfiguredNameResolverInfoByKey = (account) => {
             continue;
         }
         const providerLabel = getNameResolverProviderLabel(provider);
-        const key = `eth-${providerLabel}`;
+        // Keep BSIP-13 results separate from cached answers from the ENS-era resolver.
+        const key = `bso-${providerLabel}`;
         if (!infoByKey[key]) {
             infoByKey[key] = {
                 key,
-                nameSystem: "eth",
+                nameSystem: "bso",
                 chainTicker: "eth",
                 provider,
                 providerLabel,
@@ -64,12 +64,12 @@ export const getConfiguredNameResolverInfoByKey = (account) => {
     return infoByKey;
 };
 export const getMatchingNameResolvers = (account, address) => {
-    if (!isEthAliasDomain(address)) {
+    if (!isBsoName(address)) {
         return [];
     }
     return Object.values(getConfiguredNameResolverInfoByKey(account));
 };
-const buildConfiguredNameResolvers = (account, dataPath) => __awaiter(void 0, void 0, void 0, function* () {
+const buildConfiguredNameResolvers = (account) => __awaiter(void 0, void 0, void 0, function* () {
     const resolverInfos = Object.values(getConfiguredNameResolverInfoByKey(account));
     if (!resolverInfos.length) {
         return [];
@@ -80,7 +80,6 @@ const buildConfiguredNameResolvers = (account, dataPath) => __awaiter(void 0, vo
     return resolverInfos.map((resolverInfo) => new BsoResolver({
         key: resolverInfo.key,
         provider: resolverInfo.provider,
-        dataPath,
     }));
 });
 const normalizeResolvedAuthorName = (result) => {
@@ -117,7 +116,7 @@ export const getPkcClientOptions = (account, options) => __awaiter(void 0, void 
     if (!normalized) {
         return normalized;
     }
-    const nameResolvers = yield buildConfiguredNameResolvers(account, normalized.dataPath);
+    const nameResolvers = yield buildConfiguredNameResolvers(account);
     if (nameResolvers.length) {
         normalized.nameResolvers = nameResolvers;
     }

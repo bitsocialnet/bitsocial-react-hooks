@@ -26,7 +26,7 @@ import localForageLru from "../../lib/localforage-lru/index.js";
 import { communityPostsCacheExpired } from "../../lib/utils/index.js";
 import { subscribeToOnlineStatus } from "../../lib/online-status.js";
 import { getPkcGetCommunity } from "../../lib/pkc-compat.js";
-import { getCommunityRefKeys } from "../../lib/community-ref.js";
+import { getCommunityRefKeys, isCommunityRefBlocked, } from "../../lib/community-ref.js";
 import accountsStore from "../accounts/index.js";
 import communitiesStore, { COMMUNITY_UPDATE_STOP_GRACE_MS } from "../communities/index.js";
 import communitiesPagesStore from "../communities-pages/index.js";
@@ -376,7 +376,7 @@ const updateFeedsOnAccountsBlockedAddressesChange = (accountsStoreState) => {
         return;
     }
     const { feedsOptions, updateFeeds, bufferedFeeds } = feedsStore.getState();
-    const _feedsHaveChangedBlockedAddresses = feedsHaveChangedBlockedAddresses(feedsOptions, bufferedFeeds, blockedAddresses, previousBlockedAddresses);
+    const _feedsHaveChangedBlockedAddresses = feedsHaveChangedBlockedAddresses(feedsOptions, bufferedFeeds, blockedAddresses, previousBlockedAddresses, communitiesStore.getState().communities);
     previousBlockedAddresses = blockedAddresses;
     // if changed blocked addresses arent used in the feeds, do nothing
     // NOTE: because of this, if an author address is unblocked, feeds won't update until some other event causes a feed update
@@ -463,25 +463,22 @@ const addCommunitiesPagesOnLowBufferedFeedsCommunitiesPostCounts = () => {
         }
         const account = accounts[feedsOptions[feedName].accountId];
         const communitiesPostCounts = bufferedFeedsCommunitiesPostCounts[feedName];
-        const { sortType, modQueue } = feedsOptions[feedName];
-        for (const communityAddress in communitiesPostCounts) {
-            // don't fetch more pages if community address is blocked
-            if (account === null || account === void 0 ? void 0 : account.blockedAddresses[communityAddress]) {
-                continue;
-            }
-            // community hasn't loaded yet
-            if (!communities[communityAddress]) {
+        const { sortType, modQueue, communityKeys, communities: communityRefs, } = feedsOptions[feedName];
+        for (const [index, communityAddress] of communityKeys.entries()) {
+            const community = communities[communityAddress];
+            if (!community ||
+                isCommunityRefBlocked(account === null || account === void 0 ? void 0 : account.blockedAddresses, communityRefs[index], community)) {
                 continue;
             }
             // if community posts cache is expired, don't use, wait for next community update
-            if (communityPostsCacheExpired(communities[communityAddress])) {
+            if (communityPostsCacheExpired(community)) {
                 continue;
             }
             // community post count is low, fetch next community page
             if (communitiesPostCounts[communityAddress] <= communityPostsLeftBeforeNextPage) {
-                addNextCommunityPageToStore(communities[communityAddress], sortType, account, modQueue).catch((error) => log.error("feedsStore communitiesActions.addNextCommunityPageToStore error", {
+                addNextCommunityPageToStore(community, sortType, account, modQueue).catch((error) => log.error("feedsStore communitiesActions.addNextCommunityPageToStore error", {
                     communityAddress,
-                    community: communities[communityAddress],
+                    community,
                     sortType,
                     error,
                 }));

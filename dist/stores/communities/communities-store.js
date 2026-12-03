@@ -346,7 +346,7 @@ const communitiesStore = createStore((setState, getState) => ({
     syncStatuses: {},
     addCommunityToStore(communityAddressOrRef, account) {
         return __awaiter(this, void 0, void 0, function* () {
-            var _a, _b, _c;
+            var _a, _b, _c, _d, _e, _f, _g, _h;
             const communityLookupOptions = getCommunityLookupOptions(communityAddressOrRef);
             const communityKey = typeof communityAddressOrRef === "string"
                 ? communityAddressOrRef
@@ -382,8 +382,15 @@ const communitiesStore = createStore((setState, getState) => ({
                     const lookupName = "name" in communityLookupOptions ? communityLookupOptions.name : undefined;
                     const lookupPublicKey = "publicKey" in communityLookupOptions ? communityLookupOptions.publicKey : undefined;
                     const lookupAddress = "address" in communityLookupOptions ? communityLookupOptions.address : undefined;
-                    const hasCachedPosts = Object.keys(((_a = communityData === null || communityData === void 0 ? void 0 : communityData.posts) === null || _a === void 0 ? void 0 : _a.pageCids) || {}).length > 0 ||
-                        Object.keys(((_b = communityData === null || communityData === void 0 ? void 0 : communityData.posts) === null || _b === void 0 ? void 0 : _b.pages) || {}).length > 0;
+                    const requestedName = lookupName !== null && lookupName !== void 0 ? lookupName : ((lookupAddress === null || lookupAddress === void 0 ? void 0 : lookupAddress.includes(".")) ? lookupAddress : undefined);
+                    const cachedName = (_a = communityData === null || communityData === void 0 ? void 0 : communityData.name) !== null && _a !== void 0 ? _a : communityData === null || communityData === void 0 ? void 0 : communityData.address;
+                    const cachedRecord = (_c = (_b = communityData === null || communityData === void 0 ? void 0 : communityData.raw) === null || _b === void 0 ? void 0 : _b.communityIpfs) !== null && _c !== void 0 ? _c : (_d = communityData === null || communityData === void 0 ? void 0 : communityData.raw) === null || _d === void 0 ? void 0 : _d.subplebbitIpfs;
+                    const cachedRecordName = (_e = cachedRecord === null || cachedRecord === void 0 ? void 0 : cachedRecord.name) !== null && _e !== void 0 ? _e : cachedRecord === null || cachedRecord === void 0 ? void 0 : cachedRecord.address;
+                    // Pre-upgrade caches could use a .bso lookup key for an .eth record.
+                    const hasMismatchedName = requestedName &&
+                        (cachedName !== requestedName || (cachedRecord && cachedRecordName !== requestedName));
+                    const hasCachedPosts = Object.keys(((_f = communityData === null || communityData === void 0 ? void 0 : communityData.posts) === null || _f === void 0 ? void 0 : _f.pageCids) || {}).length > 0 ||
+                        Object.keys(((_g = communityData === null || communityData === void 0 ? void 0 : communityData.posts) === null || _g === void 0 ? void 0 : _g.pages) || {}).length > 0;
                     const isUnresolvedNameCache = communityData &&
                         lookupName &&
                         !lookupPublicKey &&
@@ -394,7 +401,7 @@ const communitiesStore = createStore((setState, getState) => ({
                         !communityData.title &&
                         !communityData.description &&
                         !hasCachedPosts;
-                    if (communityData && !isUnresolvedNameCache) {
+                    if (communityData && !hasMismatchedName && !isUnresolvedNameCache) {
                         fetchedAt = communityData.fetchedAt;
                         delete communityData.fetchedAt; // not part of pkc-js schema
                         try {
@@ -576,7 +583,7 @@ const communitiesStore = createStore((setState, getState) => ({
                 startCommunityUpdatePolling(communityKey, liveCommunity);
                 // joining a shared pkc-js instance that another consumer, e.g. a comment's update loop,
                 // keeps updating emits no state change until its next fetch, so take its current state
-                void ((_c = liveCommunity.updateCall) === null || _c === void 0 ? void 0 : _c.then(() => {
+                void ((_h = liveCommunity.updateCall) === null || _h === void 0 ? void 0 : _h.then(() => {
                     var _a;
                     const { updatingState } = liveCommunity.community;
                     if (liveCommunities[communityKey] === liveCommunity &&

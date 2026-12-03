@@ -10,6 +10,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
 import markdownExample from "./fixtures/markdown-example.js";
 import EventEmitter from "events";
 import assert from "../assert.js";
+import { isBsoName } from "../community-address.js";
 import { fromString as uint8ArrayFromString } from "uint8arrays/from-string";
 import { toString as uint8ArrayToString } from "uint8arrays/to-string";
 // changeable with env variable so the frontend can test with different latencies
@@ -271,10 +272,10 @@ const getImageUrl = (_seed) => __awaiter(void 0, void 0, void 0, function* () {
 const getAuthorAddress = (_seed) => __awaiter(void 0, void 0, void 0, function* () {
     assert(typeof _seed === "number" && !Number.isNaN(_seed) && _seed >= 0, `getAuthorAddress seed argument must be positive number not '${_seed}'`);
     const seed = SeedIncrementer(_seed);
-    const hasEns = yield getArrayItem([true, false, false, false], seed.increment());
-    if (hasEns) {
+    const hasBsoName = yield getArrayItem([true, false, false, false], seed.increment());
+    if (hasBsoName) {
         const text = yield getArrayItem([...firstNames, ...displayNames], seed.increment());
-        return (text.toLowerCase().replace(/[^a-z0-9]/g, "") || "john") + ".eth";
+        return (text.toLowerCase().replace(/[^a-z0-9]/g, "") || "john") + ".bso";
     }
     else {
         const address = yield seedToCid(seed.increment());
@@ -286,7 +287,7 @@ const getAuthor = (seed) => __awaiter(void 0, void 0, void 0, function* () {
     const author = {
         address: yield getAuthorAddress(authorNumberSeed.increment()),
     };
-    author.shortAddress = author.address.endsWith(".eth")
+    author.shortAddress = isBsoName(author.address)
         ? author.address
         : author.address.substring(8, 20);
     const hasDisplayName = yield getArrayItem([true, true, true, false], authorNumberSeed.increment());
@@ -575,7 +576,7 @@ const getCommentUpdateContent = (comment) => __awaiter(void 0, void 0, void 0, f
         // console.log({replyLoopCount: replyLoopCount++, replyCount: commentUpdateContent.replyCount, depth: comment.depth, cid: comment.cid, index: replyCount})
         const cid = yield seedToCid(yield getNumberHash(comment.cid + replyCount));
         const replyContent = yield getReplyContent(getReplyContentOptions, cid + "replycontent" + replyCount);
-        const reply = Object.assign(Object.assign({ cid, shortCid: cid.substring(2, 14), timestamp: yield getNumberBetween(comment.timestamp, NOW, commentUpdateSeedNumber.increment()) }, replyContent), { communityAddress: comment.communityAddress || "memes.eth" });
+        const reply = Object.assign(Object.assign({ cid, shortCid: cid.substring(2, 14), timestamp: yield getNumberBetween(comment.timestamp, NOW, commentUpdateSeedNumber.increment()) }, replyContent), { communityAddress: comment.communityAddress || "memes.bso" });
         if (replyCids.has(reply.cid)) {
             console.error(`mock content error: duplicate reply cid '${reply.cid}'`);
         }
@@ -823,7 +824,7 @@ class PKC extends EventEmitter {
                 const getReplyContentOptions = { depth, parentCid, postCid };
                 commentContent = yield getReplyContent(getReplyContentOptions, cid + "replycontent");
             }
-            const createCommentOptions = Object.assign({ cid, timestamp: yield getNumberBetween(NOW - DAY * 30, NOW, commentSeedNumber.increment()), communityAddress: "memes.eth" }, commentContent);
+            const createCommentOptions = Object.assign({ cid, timestamp: yield getNumberBetween(NOW - DAY * 30, NOW, commentSeedNumber.increment()), communityAddress: "memes.bso" }, commentContent);
             const comment = new Comment(createCommentOptions);
             // add missing props from createCommentOptions
             for (const prop in createCommentOptions) {
@@ -924,7 +925,7 @@ class Pages {
 }
 class Community extends EventEmitter {
     constructor(createCommunityOptions) {
-        var _a, _b, _c, _d, _e, _f, _g;
+        var _a, _b, _c, _d, _e, _f;
         super();
         this._getCommunityOnFirstUpdate = false;
         this.address =
@@ -960,9 +961,7 @@ class Community extends EventEmitter {
         if (!this.address && ((_e = this.signer) === null || _e === void 0 ? void 0 : _e.address)) {
             this.address = this.signer.address;
         }
-        this.shortAddress = ((_f = this.address) === null || _f === void 0 ? void 0 : _f.endsWith(".eth"))
-            ? this.address
-            : (_g = this.address) === null || _g === void 0 ? void 0 : _g.substring(8, 20);
+        this.shortAddress = isBsoName(this.address) ? this.address : (_f = this.address) === null || _f === void 0 ? void 0 : _f.substring(8, 20);
         Object.defineProperty(this, "updating", { enumerable: false, writable: true });
         // @ts-ignore
         this.updating = false;

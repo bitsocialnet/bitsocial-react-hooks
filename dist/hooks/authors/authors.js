@@ -18,7 +18,7 @@ import { useComment } from "../comments.js";
 import { useAuthorCommentsName, usePkcAddress } from "./utils.js";
 import useAuthorsCommentsStore from "../../stores/authors-comments/index.js";
 import PkcJs from "../../lib/pkc-js/index.js";
-import { getConfiguredNameResolverInfoByKey, getChainProviders, getMatchingNameResolvers, getProtocolClient, getProtocolNameResolverClients, resolveAuthorNameWithProtocol, } from "../../lib/pkc-compat.js";
+import { getChainProviders, getMatchingNameResolvers, getProtocolClient, getProtocolNameResolverClients, resolveAuthorNameWithProtocol, } from "../../lib/pkc-compat.js";
 import QuickLRU from "quick-lru";
 export { setAuthorAvatarsWhitelistedTokenAddresses } from "./author-avatars.js";
 const cacheResolveAuthorAddressPromise = (address, promise) => {
@@ -339,7 +339,7 @@ export function resetAuthorAddressCacheForTesting() {
     }
 }
 /**
- * @param author - The author with author.address to resolve to a public key, e.g. 'john.eth' resolves to '12D3KooW...'.
+ * @param author - The author with author.address to resolve to a public key, e.g. 'john.bso' resolves to '12D3KooW...'.
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
  */
@@ -362,7 +362,6 @@ export function useResolvedAuthorAddress(options) {
     const protocolClient = getProtocolClient(account);
     const chainProviders = getChainProviders(account);
     const configuredNameResolvers = useMemo(() => getMatchingNameResolvers(account, author === null || author === void 0 ? void 0 : author.address), [account, author === null || author === void 0 ? void 0 : author.address]);
-    const configuredNameResolversByKey = useMemo(() => getConfiguredNameResolverInfoByKey(account), [account]);
     const [resolvedAddress, setResolvedAddress] = useState();
     const [errors, setErrors] = useState([]);
     const [state, setState] = useState();
@@ -528,7 +527,7 @@ export function useResolvedAuthorAddress(options) {
             }
         }))();
     }, interval, true, [author === null || author === void 0 ? void 0 : author.address, configuredNameResolvers, protocolClient]);
-    const nameResolver = (activeNameResolverKey && configuredNameResolversByKey[activeNameResolverKey]) ||
+    const nameResolver = configuredNameResolvers.find(({ key }) => key === activeNameResolverKey) ||
         configuredNameResolvers[0];
     const chainProvider = (nameResolver === null || nameResolver === void 0 ? void 0 : nameResolver.chainTicker)
         ? chainProviders === null || chainProviders === void 0 ? void 0 : chainProviders[nameResolver.chainTicker]

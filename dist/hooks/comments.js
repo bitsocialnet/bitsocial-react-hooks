@@ -114,7 +114,7 @@ const getCommentCreateCommentData = (commentCid, community, initialComment, ...c
 };
 /**
  * @param commentCid - The IPFS CID of the comment to get
- * @param community - The community identifier, e.g. {name: 'memes.eth', publicKey: '12D3KooW...'}.
+ * @param community - The community identifier, e.g. {name: 'memes.bso', publicKey: '12D3KooW...'}.
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
  */

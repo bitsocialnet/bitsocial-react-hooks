@@ -10,7 +10,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
 import assert from "../assert.js";
 import QuickLru from "quick-lru";
 import Logger from "@pkcprotocol/pkc-logger";
-import { areEquivalentCommunityAddresses } from "../community-address.js";
+import { doesReplyMatchParentCommunity } from "../community-ref.js";
 import { getCommentCommunityAddress, normalizePublicationOptionsForStore } from "../pkc-compat.js";
 import { getPageRpcClients } from "../pkc-compat.js";
 const log = Logger("bitsocial-react-hooks:utils");
@@ -290,7 +290,7 @@ export const commentIsValid = (comment_1, ...args_1) => __awaiter(void 0, [comme
     }
     return true;
 });
-const repliesAreValid = (comment_1, ...args_1) => __awaiter(void 0, [comment_1, ...args_1], void 0, function* (comment, { validateReplies, blockCommunity } = {}, pkc) {
+const repliesAreValid = (comment_1, ...args_1) => __awaiter(void 0, [comment_1, ...args_1], void 0, function* (comment, { validateReplies, blockCommunity, community } = {}, pkc) {
     var _a;
     validateReplies = Boolean(validateReplies);
     if (blockCommunity === undefined || blockCommunity === null) {
@@ -314,7 +314,7 @@ const repliesAreValid = (comment_1, ...args_1) => __awaiter(void 0, [comment_1, 
     });
     // manual validation
     for (const reply of normalizedReplies) {
-        if (!areEquivalentCommunityAddresses(getCommentCommunityAddress(reply), commentCommunityAddress) ||
+        if (!doesReplyMatchParentCommunity(reply, comment, community) ||
             reply.depth !== comment.depth + 1 ||
             reply.parentCid !== comment.cid) {
             if (blockCommunity && commentCommunityAddress) {
@@ -322,7 +322,7 @@ const repliesAreValid = (comment_1, ...args_1) => __awaiter(void 0, [comment_1, 
             }
             console.log("invalid comment", {
                 comment: reply,
-                error: "!areEquivalentCommunityAddresses(reply.communityAddress, comment.communityAddress) || reply.depth !== comment.depth + 1 || reply.parentCid !== comment.cid",
+                error: "reply does not match the current community, depth, or parentCid",
             });
             return false;
         }

@@ -15,6 +15,8 @@ import assert from "../../lib/assert.js";
 import isEqual from "../../lib/is-equal.js";
 const log = Logger("bitsocial-react-hooks:accounts:stores");
 import utils from "../../lib/utils/index.js";
+import communitiesStore from "../communities/index.js";
+import { findLoadedCommentCommunity } from "../../lib/community-ref.js";
 import { backfillPublicationCommunityAddress, getCommentCommunityAddress, normalizePublicationOptionsForPkc, normalizePublicationOptionsForStore, } from "../../lib/pkc-compat.js";
 import { addShortAddressesToAccountComment, getAccountsCommentsIndexes, sanitizeStoredAccountComment, } from "./utils.js";
 const accountEditsLoadPromises = new Map();
@@ -224,7 +226,11 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = (comment, accoun
             ? replyPageArray.map(getReplyCount).reduce((prev, curr) => prev + curr)
             : 0;
         const hasReplies = replyCount > 0;
-        const repliesAreValid = yield utils.repliesAreValid(normalizedUpdatedComment, { validateReplies: false, blockCommunity: true }, account.pkc);
+        const repliesAreValid = yield utils.repliesAreValid(normalizedUpdatedComment, {
+            validateReplies: false,
+            blockCommunity: true,
+            community: findLoadedCommentCommunity(normalizedUpdatedComment, communitiesStore.getState().communities),
+        }, account.pkc);
         if (hasReplies && repliesAreValid) {
             yield queueAccountNotificationsMutation(account.id, () => __awaiter(void 0, void 0, void 0, function* () {
                 var _a;

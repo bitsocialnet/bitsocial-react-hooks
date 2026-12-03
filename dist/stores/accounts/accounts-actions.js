@@ -35,7 +35,6 @@ import { v4 as uuid } from "uuid";
 import utils from "../../lib/utils/index.js";
 import { addOptimisticVoteMetadata } from "../../lib/utils/optimistic-vote-counts.js";
 import { applyCommunityWordfilters } from "../../lib/wordfilters.js";
-import { doesAddressMatchCommunityRef } from "../../lib/community-ref.js";
 const getAccountCommentByCid = (commentCid) => {
     var _a;
     const { commentCidsToAccountsComments, accountsComments } = accountsStore.getState();
@@ -1512,7 +1511,7 @@ export const publishComment = (publishCommentOptions, accountName) => __awaiter(
             listeners.push(activeComment);
             try {
                 // publish will resolve after the challenge request
-                // if it fails before, like failing to resolve ENS, we can emit the error
+                // if it fails before, like failing to resolve a name, we can emit the error
                 yield activeComment.publish();
             }
             catch (error) {
@@ -1736,7 +1735,7 @@ export const publishVote = (publishVoteOptions, accountName) => __awaiter(void 0
         listeners.push(vote);
         try {
             // publish will resolve after the challenge request
-            // if it fails before, like failing to resolve ENS, we can emit the error
+            // if it fails before, like failing to resolve a name, we can emit the error
             yield vote.publish();
         }
         catch (error) {
@@ -1873,7 +1872,7 @@ export const publishCommentEdit = (publishCommentEditOptions, accountName) => __
         listeners.push(commentEdit);
         try {
             // publish will resolve after the challenge request
-            // if it fails before, like failing to resolve ENS, we can emit the error
+            // if it fails before, like failing to resolve a name, we can emit the error
             yield commentEdit.publish();
         }
         catch (error) {
@@ -1962,7 +1961,7 @@ export const publishCommentModeration = (publishCommentModerationOptions, accoun
         listeners.push(commentModeration);
         try {
             // publish will resolve after the challenge request
-            // if it fails before, like failing to resolve ENS, we can emit the error
+            // if it fails before, like failing to resolve a name, we can emit the error
             yield commentModeration.publish();
         }
         catch (error) {
@@ -2084,7 +2083,7 @@ export const publishCommunityEdit = (communityAddress, publishCommunityEditOptio
         listeners.push(communityEdit);
         try {
             // publish will resolve after the challenge request
-            // if it fails before, like failing to resolve ENS, we can emit the error
+            // if it fails before, like failing to resolve a name, we can emit the error
             yield communityEdit.publish();
         }
         catch (error) {
@@ -2125,7 +2124,12 @@ export const deleteCommunity = (communityAddress, accountName) => __awaiter(void
     // remove the deleted community from the deleting account's stored communities, under every
     // address it is known by, or useAccountCommunities keeps listing it. Other local accounts keep
     // their entry: they did not delete the community
-    const isDeletedCommunity = (accountCommunityAddress) => doesAddressMatchCommunityRef(accountCommunityAddress, { address: communityAddress }, deletedCommunity);
+    const deletedIdentifiers = new Set([
+        communityAddress,
+        deletedCommunity === null || deletedCommunity === void 0 ? void 0 : deletedCommunity.address,
+        deletedCommunity === null || deletedCommunity === void 0 ? void 0 : deletedCommunity.name,
+        deletedCommunity === null || deletedCommunity === void 0 ? void 0 : deletedCommunity.publicKey,
+    ]);
     // a saveComment still writing has the database ahead of the store: let it merge first, or the
     // store snapshot written below drops its saved comment
     while (savedCommentMutationQueues.has(account.id)) {
@@ -2138,7 +2142,7 @@ export const deleteCommunity = (communityAddress, accountName) => __awaiter(void
     let updatedAccount;
     accountsStore.setState(({ accounts }) => {
         const currentAccount = accounts[account.id];
-        const addressesToRemove = Object.keys((currentAccount === null || currentAccount === void 0 ? void 0 : currentAccount.communities) || {}).filter(isDeletedCommunity);
+        const addressesToRemove = Object.keys((currentAccount === null || currentAccount === void 0 ? void 0 : currentAccount.communities) || {}).filter((address) => deletedIdentifiers.has(address));
         if (!addressesToRemove.length) {
             return {};
         }

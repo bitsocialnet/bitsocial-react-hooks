@@ -17,7 +17,7 @@ declare const utils: {
     communityPostsCacheExpired: (community: any) => boolean;
     commentIsValid: (comment: Comment, { validateReplies, blockCommunity }: any | undefined, pkc: any) => Promise<boolean>;
     removeInvalidComments: (comments: Comment[], { validateReplies, blockCommunity }: any, pkc: any) => Promise<Comment[]>;
-    repliesAreValid: (comment: Comment, { validateReplies, blockCommunity }: any | undefined, pkc: any) => Promise<boolean>;
+    repliesAreValid: (comment: Comment, { validateReplies, blockCommunity, community }: any | undefined, pkc: any) => Promise<boolean>;
 };
 export default utils;
 //# sourceMappingURL=utils.d.ts.map

@@ -8,27 +8,12 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
     });
 };
 import { stringify as deterministicStringify } from "safe-stable-stringify";
-import { areEquivalentCommunityAddresses } from "./community-address.js";
+import { getCommunityNameFromWire, getCommunityPublicKeyFromWire } from "./community-address.js";
 import { getPkcAddressFromPublicKey } from "./pkc-address.js";
 import PkcJs from "./pkc-js/index.js";
 const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const getErrorMessage = (error) => error instanceof Error ? error.message : String(error);
 const invalid = (reason) => ({ valid: false, reason });
-// Same wire fallbacks as pkc-js getCommunityPublicKeyFromWire/getCommunityNameFromWire: old
-// records carry a single subplebbitAddress that is either a domain or a key.
-const isDomain = (value) => typeof value === "string" && value.includes(".");
-const getCommunityPublicKeyFromWire = (record) => {
-    if (typeof record.communityPublicKey === "string")
-        return record.communityPublicKey;
-    if (typeof record.subplebbitAddress === "string" && !isDomain(record.subplebbitAddress))
-        return record.subplebbitAddress;
-};
-const getCommunityNameFromWire = (record) => {
-    if (typeof record.communityName === "string")
-        return record.communityName;
-    if (isDomain(record.subplebbitAddress))
-        return record.subplebbitAddress;
-};
 /** The CIDv0 of a CommentIpfs record, hashed the way pkc-js hashes page comments. */
 export const calculateCommentCid = (commentIpfs) => __awaiter(void 0, void 0, void 0, function* () {
     var _a, _b;
@@ -69,7 +54,7 @@ export const getOfflinePkc = () => {
  * instance is updating the community, so both are checked here as well.
  */
 export const validateCommentWithPkc = (comment_1, ...args_1) => __awaiter(void 0, [comment_1, ...args_1], void 0, function* (comment, { validateReplies = true, community } = {}, pkc) {
-    var _a, _b, _c, _d, _e, _f;
+    var _a, _b, _c, _d, _e, _f, _g, _h;
     const cid = comment === null || comment === void 0 ? void 0 : comment.cid;
     const commentIpfs = (_a = comment === null || comment === void 0 ? void 0 : comment.raw) === null || _a === void 0 ? void 0 : _a.comment;
     const commentUpdate = (_b = comment === null || comment === void 0 ? void 0 : comment.raw) === null || _b === void 0 ? void 0 : _b.commentUpdate;
@@ -133,13 +118,16 @@ export const validateCommentWithPkc = (comment_1, ...args_1) => __awaiter(void 0
         // As pkc-js does for page comments, names win over keys, which can rotate. Without a name on
         // both sides the keys must match, and a comment with no comparable identifier is rejected:
         // another community can share this one's signing key (delegated or reused keys).
-        const namesMatch = communityName && community.name
-            ? areEquivalentCommunityAddresses(communityName, community.name)
+        const namesMatch = communityName && community.name ? communityName === community.name : undefined;
+        const identityPublicKey = ((_f = community.anchor) === null || _f === void 0 ? void 0 : _f.publicKey) || community.publicKey;
+        const keysMatch = communityPublicKey && identityPublicKey
+            ? communityPublicKey === identityPublicKey
             : undefined;
-        const keysMatch = communityPublicKey && community.publicKey
-            ? communityPublicKey === community.publicKey
-            : undefined;
-        if (!((_f = namesMatch !== null && namesMatch !== void 0 ? namesMatch : keysMatch) !== null && _f !== void 0 ? _f : false)) {
+        // Delegated communities keep their anchor identity across minter rotations.
+        if (((_g = community.anchor) === null || _g === void 0 ? void 0 : _g.publicKey) && communityPublicKey && !keysMatch) {
+            return invalid("comment.raw.comment belongs to a different community than options.community");
+        }
+        if (!((_h = namesMatch !== null && namesMatch !== void 0 ? namesMatch : keysMatch) !== null && _h !== void 0 ? _h : false)) {
             return invalid("comment.raw.comment belongs to a different community than options.community");
         }
     }
@@ -149,7 +137,7 @@ export const validateCommentWithPkc = (comment_1, ...args_1) => __awaiter(void 0
         try {
             updateSignerAddress = getPkcAddressFromPublicKey(updateSignerPublicKey);
         }
-        catch (_g) { }
+        catch (_j) { }
         if (!communityPublicKey || updateSignerAddress !== communityPublicKey) {
             return invalid("comment.raw.commentUpdate is not signed by the comment's communityPublicKey, pass options.community to check it against the loaded community");
         }

@@ -17,7 +17,6 @@ import assert from "../../lib/assert.js";
 import { useListCommunities, useCommunities } from "../communities.js";
 import { useAccountsWithCalculatedProperties, useAccountWithCalculatedProperties, useCalculatedNotifications, } from "./utils.js";
 import { COMMENT_MODERATION_AUTHOR_SUMMARY_KEY, getAccountEditPropertySummary, addShortCommunityAddressToAccountPublication, } from "../../stores/accounts/utils.js";
-import { getCanonicalCommunityAddress, getEquivalentCommunityAddressGroupKey, pickPreferredEquivalentCommunityAddress, } from "../../lib/community-address.js";
 import { addCommentModeration } from "../../lib/utils/comment-moderation.js";
 import { isCommentBySigner, useAuthorTagCheckStore } from "../../lib/author-tag-check.js";
 import useInterval from "../utils/use-interval.js";
@@ -138,36 +137,13 @@ export function useAccountCommunities(options) {
     const accountId = useAccountId(accountName);
     const accountIdKey = accountId || "";
     const accountsStoreAccountCommunities = useAccountsStore((state) => { var _a; return (_a = state.accounts[accountIdKey]) === null || _a === void 0 ? void 0 : _a.communities; });
-    // get all unique account community addresses
     const ownerCommunityAddresses = useListCommunities(accountName);
-    const groupedCommunityAddresses = useMemo(() => {
-        const accountCommunityAddresses = [];
-        if (accountsStoreAccountCommunities) {
-            for (const communityAddress in accountsStoreAccountCommunities) {
-                accountCommunityAddresses.push(communityAddress);
-            }
-        }
-        const allCommunityAddresses = [
-            ...new Set([...ownerCommunityAddresses, ...accountCommunityAddresses]),
-        ].sort();
-        const groupedAddresses = new Map();
-        for (const communityAddress of allCommunityAddresses) {
-            const groupKey = getEquivalentCommunityAddressGroupKey(communityAddress);
-            const addresses = groupedAddresses.get(groupKey);
-            if (addresses) {
-                addresses.push(communityAddress);
-            }
-            else {
-                groupedAddresses.set(groupKey, [communityAddress]);
-            }
-        }
-        return [...groupedAddresses.entries()].map(([groupKey, addresses]) => ({
-            groupKey,
-            addresses,
-            preferredAddress: pickPreferredEquivalentCommunityAddress(addresses),
-        }));
-    }, [accountsStoreAccountCommunities, ownerCommunityAddresses]);
-    const uniqueCommunityAddresses = useMemo(() => groupedCommunityAddresses.map(({ preferredAddress }) => preferredAddress), [groupedCommunityAddresses]);
+    const uniqueCommunityAddresses = useMemo(() => [
+        ...new Set([
+            ...ownerCommunityAddresses,
+            ...Object.keys(accountsStoreAccountCommunities || {}),
+        ]),
+    ].sort(), [accountsStoreAccountCommunities, ownerCommunityAddresses]);
     // fetch all community data
     const { communities: communitiesArray, state: communitiesState, error: communitiesError, errors: communitiesErrors, } = useCommunities({
         communities: uniqueCommunityAddresses.map((communityAddress) => ({ name: communityAddress })),
@@ -175,48 +151,17 @@ export function useAccountCommunities(options) {
         onlyIfCached,
     });
     const communityFetchErrors = useCommunitiesStore((state) => uniqueCommunityAddresses.flatMap((communityAddress) => state.errors[communityAddress] || []));
-    const canonicalAddressByGroupKey = useMemo(() => {
-        var _a;
-        const canonicalAddresses = {};
-        for (const [i, { groupKey, preferredAddress }] of groupedCommunityAddresses.entries()) {
-            const fetchedAddress = (_a = communitiesArray[i]) === null || _a === void 0 ? void 0 : _a.address;
-            canonicalAddresses[groupKey] = getCanonicalCommunityAddress(fetchedAddress || preferredAddress);
-        }
-        return canonicalAddresses;
-    }, [groupedCommunityAddresses, communitiesArray]);
-    const communities = useMemo(() => {
-        const communities = {};
-        for (const [i, community] of communitiesArray.entries()) {
-            const { groupKey, preferredAddress } = groupedCommunityAddresses[i];
-            const canonicalAddress = canonicalAddressByGroupKey[groupKey];
-            communities[canonicalAddress] = Object.assign(Object.assign(Object.assign({}, communities[canonicalAddress]), community), { 
-                // make sure the canonical address is defined even if the community hasn't fetched yet
-                address: canonicalAddress });
-        }
-        return communities;
-    }, [communitiesArray, groupedCommunityAddresses, canonicalAddressByGroupKey]);
-    // merged community data with account.communities data
     const accountCommunities = useMemo(() => {
-        const accountCommunities = Object.assign({}, communities);
-        if (accountsStoreAccountCommunities) {
-            for (const communityAddress in accountsStoreAccountCommunities) {
-                const groupKey = getEquivalentCommunityAddressGroupKey(communityAddress);
-                const canonicalAddress = canonicalAddressByGroupKey[groupKey];
-                accountCommunities[canonicalAddress] = Object.assign(Object.assign(Object.assign({}, accountCommunities[canonicalAddress]), accountsStoreAccountCommunities[communityAddress]), { address: canonicalAddress });
-            }
-        }
-        // add pkc.communities data
-        for (const communityAddress of ownerCommunityAddresses) {
-            const groupKey = getEquivalentCommunityAddressGroupKey(communityAddress);
-            const canonicalAddress = canonicalAddressByGroupKey[groupKey];
-            accountCommunities[canonicalAddress] = Object.assign(Object.assign({}, accountCommunities[canonicalAddress]), { address: canonicalAddress, role: { role: "owner" } });
-        }
-        return accountCommunities;
+        const ownerAddresses = new Set(ownerCommunityAddresses);
+        return Object.fromEntries(uniqueCommunityAddresses.map((address, i) => [
+            address,
+            Object.assign(Object.assign(Object.assign(Object.assign({}, communitiesArray[i]), accountsStoreAccountCommunities === null || accountsStoreAccountCommunities === void 0 ? void 0 : accountsStoreAccountCommunities[address]), (ownerAddresses.has(address) ? { role: { role: "owner" } } : {})), { address }),
+        ]));
     }, [
         accountsStoreAccountCommunities,
         ownerCommunityAddresses,
-        communities,
-        canonicalAddressByGroupKey,
+        communitiesArray,
+        uniqueCommunityAddresses,
     ]);
     if (accountId) {
         log("useAccountCommunities", { accountCommunities });
@@ -665,7 +610,7 @@ export function useIsAccountComment(options) {
 }
 /**
  * Returns the own user's votes stored locally, even those not yet published by the community owner.
- * Check UseAccountCommentsOptions type in types.tsx to filter them, e.g. filter = {communityAddresses: ['memes.eth']}.
+ * Check UseAccountCommentsOptions type in types.tsx to filter them, e.g. filter = {communityAddresses: ['memes.bso']}.
  */
 export function useAccountVotes(options) {
     assert(!options || typeof options === "object", `useAccountVotes options argument '${options}' not an object`);
@@ -966,7 +911,7 @@ export function useEditedComment(options) {
  * by subscribing to the pubsub right away.
  *
  * @param accountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'.
- * @param communityAddress - The community address to subscribe to, e.g. 'news.eth'.
+ * @param communityAddress - The community address to subscribe to, e.g. 'news.bso'.
  */
 export function usePubsubSubscribe(options) {
     assert(!options || typeof options === "object", `usePubsubSubscribe options argument '${options}' not an object`);

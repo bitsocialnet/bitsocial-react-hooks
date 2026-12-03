@@ -1,6 +1,5 @@
-export declare const normalizeEthAliasDomain: (address: string) => string;
-export declare const getCanonicalCommunityAddress: (address: string) => string;
-export declare const getEquivalentCommunityAddressGroupKey: (address: string) => string;
-export declare const pickPreferredEquivalentCommunityAddress: (addresses: string[]) => string;
+export declare const isBsoName: (address?: string) => boolean;
 export declare const areEquivalentCommunityAddresses: (addressA?: string, addressB?: string) => boolean;
+export declare const getCommunityPublicKeyFromWire: (record?: Record<string, any>) => string | undefined;
+export declare const getCommunityNameFromWire: (record?: Record<string, any>) => string | undefined;
 //# sourceMappingURL=community-address.d.ts.map

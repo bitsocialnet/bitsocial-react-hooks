@@ -58,7 +58,7 @@ export declare function isAccountComment(comment: Comment | undefined, options?:
 export declare function useIsAccountComment(options?: UseIsAccountCommentOptions): boolean;
 /**
  * Returns the own user's votes stored locally, even those not yet published by the community owner.
- * Check UseAccountCommentsOptions type in types.tsx to filter them, e.g. filter = {communityAddresses: ['memes.eth']}.
+ * Check UseAccountCommentsOptions type in types.tsx to filter them, e.g. filter = {communityAddresses: ['memes.bso']}.
  */
 export declare function useAccountVotes(options?: UseAccountVotesOptions): UseAccountVotesResult;
 /**
@@ -79,7 +79,7 @@ export declare function useEditedComment(options?: UseEditedCommentOptions): Use
  * by subscribing to the pubsub right away.
  *
  * @param accountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'.
- * @param communityAddress - The community address to subscribe to, e.g. 'news.eth'.
+ * @param communityAddress - The community address to subscribe to, e.g. 'news.bso'.
  */
 export declare function usePubsubSubscribe(options?: UsePubsubSubscribeOptions): UsePubsubSubscribeResult;
 //# sourceMappingURL=accounts.d.ts.map

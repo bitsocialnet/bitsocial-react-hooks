@@ -9,7 +9,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
 };
 import assert from "../assert.js";
 import utils from "../utils/index.js";
-// ethers and viem are large and only needed once an author wallet, NFT avatar, or ENS record is
+// ethers and viem are large and only needed once an author wallet, NFT avatar, or .bso record is
 // used, so they load on demand instead of with the hooks that apps import at startup. Every
 // function below that uses `ethers` awaits loadEthers() first.
 let ethers;
@@ -84,17 +84,25 @@ export const getNftOwner = utils.memo(getNftOwnerNoCache, {
     maxSize: 5000,
     maxAge: 1000 * 60 * 60 * 24,
 });
-const resolveEnsTxtRecordNoCache = (ensName, txtRecordName, chainTicker, chainProviderUrl, chainId) => __awaiter(void 0, void 0, void 0, function* () {
-    yield loadEthers();
-    const chainProvider = getChainProvider(chainTicker, chainProviderUrl, chainId);
-    const resolver = yield chainProvider.getResolver(ensName);
-    if (!resolver) {
-        throw Error(`name not registered or network error`);
+const resolveBsoPublicKeyNoCache = (name_1, ...args_1) => __awaiter(void 0, [name_1, ...args_1], void 0, function* (name, provider = "viem") {
+    const [{ BsoResolver }, { default: Logger }] = yield Promise.all([
+        import("@bitsocial/bso-resolver"),
+        import("@pkcprotocol/pkc-logger-v3"),
+    ]);
+    const log = Logger({ namespace: "bitsocial-react-hooks:community-name" });
+    const resolver = new BsoResolver({ key: "bso-community", provider, batch: false });
+    try {
+        const record = yield resolver.resolve({ name, log });
+        if (!record) {
+            throw Error("name has no Bitsocial record");
+        }
+        return record.publicKey;
     }
-    const txtRecordResult = yield resolver.getText(txtRecordName);
-    return txtRecordResult;
+    finally {
+        yield resolver.destroy({ log });
+    }
 });
-export const resolveEnsTxtRecord = utils.memo(resolveEnsTxtRecordNoCache, {
+export const resolveBsoPublicKey = utils.memo(resolveBsoPublicKeyNoCache, {
     maxSize: 10000,
     maxAge: 1000 * 60 * 60 * 24,
 });
@@ -190,7 +198,7 @@ export default {
     getNftOwner,
     getNftMetadataUrl,
     getNftImageUrl,
-    resolveEnsTxtRecord,
+    resolveBsoPublicKey,
     getEthWalletFromPkcPrivateKey,
     getEthPrivateKeyFromPkcPrivateKey,
     validateEthWallet,

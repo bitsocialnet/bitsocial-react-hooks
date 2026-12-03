@@ -57,7 +57,7 @@ export declare const accountsBlockedAddressesChanged: (previousAccountsBlockedAd
 }[], accountsBlockedAddresses: {
     [address: string]: boolean;
 }[]) => boolean;
-export declare const feedsHaveChangedBlockedAddresses: (feedsOptions: FeedsOptions, bufferedFeeds: Feeds, blockedAddresses: string[], previousBlockedAddresses: string[]) => boolean;
+export declare const feedsHaveChangedBlockedAddresses: (feedsOptions: FeedsOptions, bufferedFeeds: Feeds, blockedAddresses: string[], previousBlockedAddresses: string[], communities?: Communities) => boolean;
 export declare const getAccountsBlockedCids: (accounts: Accounts) => string[];
 export declare const accountsBlockedCidsChanged: (previousAccountsBlockedCids: {
     [address: string]: boolean;

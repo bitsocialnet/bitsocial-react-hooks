@@ -1,4 +1,4 @@
-import { Community, CommunityIdentifier } from "../types.js";
+import { Comment, Communities, Community, CommunityIdentifier } from "../types.js";
 type LegacyCommunityRef = {
     address: string;
     name?: string;
@@ -17,7 +17,10 @@ export declare const mergeCommunityRefs: (base: CommunityLookupRef, extra: Commu
 export declare const getUniqueSortedCommunityRefs: (communityRefs?: CommunityLookupRef[]) => CommunityLookupRef[];
 export declare const isCommunityRef: (value: unknown) => value is CommunityLookupRef;
 export declare function assertCommunityRef(value: unknown, label: string): asserts value is CommunityLookupRef;
-export declare const doesAddressMatchCommunityRef: (communityAddress: string | undefined, communityRef: CommunityLookupRef, community?: Community) => boolean;
+export declare const doesAddressMatchCommunityRef: (communityAddress: string | undefined, communityRef: CommunityLookupRef | Community, community?: Community) => boolean;
+export declare const doesCommentMatchCommunityRef: (comment: Comment, communityRef: CommunityLookupRef | Community, community?: Community) => boolean;
+export declare const doesReplyMatchParentCommunity: (reply: Comment, parent: Comment, community?: Community) => boolean;
+export declare const findLoadedCommentCommunity: (comment: Comment, communities?: Communities) => Community | undefined;
 export declare const isCommunityRefBlocked: (blockedAddresses: {
     [address: string]: unknown;
 } | undefined, communityRef: CommunityLookupRef | undefined, community?: Community) => boolean;

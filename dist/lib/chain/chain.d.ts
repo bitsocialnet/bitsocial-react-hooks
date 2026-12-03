@@ -3,7 +3,7 @@ export declare const preloadAccountChainLibraries: () => void;
 export declare const getNftImageUrl: (...args: any) => Promise<any>;
 export declare const getNftMetadataUrl: (...args: any) => Promise<any>;
 export declare const getNftOwner: (...args: any) => Promise<any>;
-export declare const resolveEnsTxtRecord: (...args: any) => Promise<any>;
+export declare const resolveBsoPublicKey: (...args: any) => Promise<any>;
 /**
  * The author wallet derived from the author's PKC private key, with a BSIP-22 proof. The proof
  * binds the key address of that private key, so it stays valid when author.address changes to a
@@ -28,7 +28,7 @@ declare const _default: {
     getNftOwner: (...args: any) => Promise<any>;
     getNftMetadataUrl: (...args: any) => Promise<any>;
     getNftImageUrl: (...args: any) => Promise<any>;
-    resolveEnsTxtRecord: (...args: any) => Promise<any>;
+    resolveBsoPublicKey: (...args: any) => Promise<any>;
     getEthWalletFromPkcPrivateKey: (privateKeyBase64: string, _authorAddress?: string) => Promise<{
         address: string;
         timestamp: number;

@@ -13,7 +13,7 @@ import feedSorter from "./feed-sorter.js";
 import { communityPostsCacheExpired, commentIsValid, removeInvalidComments } from "../../lib/utils/index.js";
 import { isOnline } from "../../lib/online-status.js";
 import { getCommentCommunityAddress, normalizeCommentCommunityAddress } from "../../lib/pkc-compat.js";
-import { doesAddressMatchCommunityRef, getCommunityRefKeys, getMatchingCommunityRefKeys, isCommunityRefBlocked, } from "../../lib/community-ref.js";
+import { doesAddressMatchCommunityRef, doesCommentMatchCommunityRef, getCommunityRefKeys, getMatchingCommunityRefKeys, isCommunityRefBlocked, } from "../../lib/community-ref.js";
 import Logger from "@pkcprotocol/pkc-logger";
 import { getPostPageSortType, getSortTimeframeSeconds, isBuiltInPostSortType, isPinnedFirstPostSortType, isPostSortTypeUnavailable, resolvePostSortType, } from "../../lib/page-sorts.js";
 const log = Logger("bitsocial-react-hooks:feeds:stores");
@@ -35,8 +35,7 @@ const getFeedPost = (post, communityRef, community, modQueue, freshestComments) 
     const freshestComment = post.cid
         ? normalizeCommentCommunityAddress(freshestComments === null || freshestComments === void 0 ? void 0 : freshestComments[post.cid])
         : undefined;
-    const postCommunityAddress = getCommentCommunityAddress(normalizedPost);
-    if (!doesAddressMatchCommunityRef(postCommunityAddress, communityRef, community)) {
+    if (!doesCommentMatchCommunityRef(normalizedPost, communityRef, community)) {
         return;
     }
     if (!commentMatchesModQueue(normalizedPost, modQueue)) {
@@ -49,12 +48,12 @@ const getFeedPost = (post, communityRef, community, modQueue, freshestComments) 
     if (!commentMatchesModQueue(freshestComment, modQueue)) {
         return;
     }
-    if (!doesAddressMatchCommunityRef(getCommentCommunityAddress(freshestComment), communityRef, community)) {
+    if (!doesCommentMatchCommunityRef(freshestComment, communityRef, community)) {
         return;
     }
     return freshestComment;
 };
-const reconcileLoadedModQueueFeed = (feedOptions, loadedFeed, filteredSortedFeed) => {
+const reconcileLoadedModQueueFeed = (feedOptions, loadedFeed, filteredSortedFeed, pkc) => __awaiter(void 0, void 0, void 0, function* () {
     var _a;
     if (!((_a = feedOptions === null || feedOptions === void 0 ? void 0 : feedOptions.modQueue) === null || _a === void 0 ? void 0 : _a[0]) || !(loadedFeed === null || loadedFeed === void 0 ? void 0 : loadedFeed.length)) {
         return loadedFeed;
@@ -78,6 +77,10 @@ const reconcileLoadedModQueueFeed = (feedOptions, loadedFeed, filteredSortedFeed
             continue;
         }
         if (getCommentFreshness(sourcePost) > getCommentFreshness(post)) {
+            if (!(yield commentIsValid(sourcePost, { validateReplies: false }, pkc))) {
+                changed = true;
+                continue;
+            }
             nextLoadedFeed.push(sourcePost);
             changed = true;
             continue;
@@ -85,12 +88,12 @@ const reconcileLoadedModQueueFeed = (feedOptions, loadedFeed, filteredSortedFeed
         nextLoadedFeed.push(post);
     }
     return changed ? nextLoadedFeed : loadedFeed;
-};
+});
 /**
  * Calculate the feeds from all the loaded community pages, filter and sort them
  */
 export const getFilteredSortedFeeds = (feedsOptions, communities, communitiesPages, accounts, freshestComments) => {
-    var _a, _b, _c, _d;
+    var _a, _b, _c, _d, _e;
     // calculate each feed
     let feeds = {};
     for (const feedName in feedsOptions) {
@@ -111,7 +114,9 @@ export const getFilteredSortedFeeds = (feedsOptions, communities, communitiesPag
             const communityRef = communityRefs[communityIndex];
             // community hasn't loaded yet
             const community = communities[communityKey];
-            if (!community || !communityRef) {
+            if (!community ||
+                !communityRef ||
+                isCommunityRefBlocked((_a = accounts[accountId]) === null || _a === void 0 ? void 0 : _a.blockedAddresses, communityRef, community)) {
                 continue;
             }
             // if cache is expired and has internet access, don't use, wait for next community update
@@ -125,7 +130,7 @@ export const getFilteredSortedFeeds = (feedsOptions, communities, communitiesPag
                 const clientTimeframeTimestamp = getClientSortTimeframeTimestamp(community, sortType);
                 for (const post of preloadedPosts) {
                     // posts are manually validated, could have fake communityAddress
-                    if (!doesAddressMatchCommunityRef(getCommentCommunityAddress(post), communityRef, community)) {
+                    if (!doesCommentMatchCommunityRef(post, communityRef, community)) {
                         break;
                     }
                     const nextPost = getFeedPost(post, communityRef, community, modQueue, freshestComments);
@@ -149,7 +154,7 @@ export const getFilteredSortedFeeds = (feedsOptions, communities, communitiesPag
                 if (communityPage === null || communityPage === void 0 ? void 0 : communityPage.comments) {
                     for (const post of communityPage.comments) {
                         // posts are manually validated, could have fake communityAddress
-                        if (!doesAddressMatchCommunityRef(getCommentCommunityAddress(post), communityRef, community)) {
+                        if (!doesCommentMatchCommunityRef(post, communityRef, community)) {
                             break;
                         }
                         const nextPost = getFeedPost(post, communityRef, community, modQueue, freshestComments);
@@ -196,12 +201,12 @@ export const getFilteredSortedFeeds = (feedsOptions, communities, communitiesPag
         const filteredSortedBufferedFeedPosts = [];
         for (const post of sortedBufferedFeedPosts) {
             // address is blocked
-            if (((_a = accounts[accountId]) === null || _a === void 0 ? void 0 : _a.blockedAddresses[getCommentCommunityAddress(post) || ""]) ||
-                (((_b = post.author) === null || _b === void 0 ? void 0 : _b.address) && ((_c = accounts[accountId]) === null || _c === void 0 ? void 0 : _c.blockedAddresses[post.author.address]))) {
+            if (((_b = accounts[accountId]) === null || _b === void 0 ? void 0 : _b.blockedAddresses[getCommentCommunityAddress(post) || ""]) ||
+                (((_c = post.author) === null || _c === void 0 ? void 0 : _c.address) && ((_d = accounts[accountId]) === null || _d === void 0 ? void 0 : _d.blockedAddresses[post.author.address]))) {
                 continue;
             }
             // comment cid is blocked, unless the feed opted out of hiding blocked cids
-            if (!includeBlockedCids && ((_d = accounts[accountId]) === null || _d === void 0 ? void 0 : _d.blockedCids[post.cid])) {
+            if (!includeBlockedCids && ((_e = accounts[accountId]) === null || _e === void 0 ? void 0 : _e.blockedCids[post.cid])) {
                 continue;
             }
             // feedOptions filter function
@@ -256,7 +261,7 @@ export const getLoadedFeeds = (feedsOptions, filteredSortedFeeds, loadedFeeds, b
             continue;
         }
         const loadedFeedPostCount = pageNumber * postsPerPage;
-        const currentLoadedFeed = reconcileLoadedModQueueFeed(feedsOptions[feedName], loadedFeeds[feedName] || [], filteredSortedFeeds[feedName] || []);
+        const currentLoadedFeed = yield reconcileLoadedModQueueFeed(feedsOptions[feedName], loadedFeeds[feedName] || [], filteredSortedFeeds[feedName] || [], pkc);
         if (currentLoadedFeed !== loadedFeeds[feedName]) {
             nextLoadedFeeds[feedName] = currentLoadedFeed;
             loadedFeedsChanged = true;
@@ -264,16 +269,19 @@ export const getLoadedFeeds = (feedsOptions, filteredSortedFeeds, loadedFeeds, b
         const missingPostsCount = loadedFeedPostCount - currentLoadedFeed.filter((post) => post.index === undefined).length;
         // get new posts from buffered feed
         const bufferedFeed = bufferedFeeds[feedName] || [];
-        let missingPosts = [];
+        const missingPosts = [];
+        let pendingPosts = [];
         for (const post of bufferedFeed) {
-            if (missingPosts.length >= missingPostsCount) {
-                missingPosts = yield removeInvalidComments(missingPosts, { validateReplies: false }, pkc);
-                // only stop if there were no invalid comments
-                if (missingPosts.length >= missingPostsCount) {
-                    break;
-                }
+            if (missingPosts.length >= missingPostsCount)
+                break;
+            pendingPosts.push(post);
+            if (missingPosts.length + pendingPosts.length >= missingPostsCount) {
+                missingPosts.push(...(yield removeInvalidComments(pendingPosts, { validateReplies: false }, pkc)));
+                pendingPosts = [];
             }
-            missingPosts.push(post);
+        }
+        if (pendingPosts.length) {
+            missingPosts.push(...(yield removeInvalidComments(pendingPosts, { validateReplies: false }, pkc)));
         }
         // the current loaded feed already exist and doesn't need new posts
         if (missingPosts.length === 0 &&
@@ -778,7 +786,7 @@ export const accountsBlockedAddressesChanged = (previousAccountsBlockedAddresses
     }
     return false;
 };
-export const feedsHaveChangedBlockedAddresses = (feedsOptions, bufferedFeeds, blockedAddresses, previousBlockedAddresses) => {
+export const feedsHaveChangedBlockedAddresses = (feedsOptions, bufferedFeeds, blockedAddresses, previousBlockedAddresses, communities) => {
     var _a;
     // find the difference between current and previous blocked addresses
     const changedBlockedAddresses = blockedAddresses
@@ -788,7 +796,8 @@ export const feedsHaveChangedBlockedAddresses = (feedsOptions, bufferedFeeds, bl
     for (const address of changedBlockedAddresses) {
         for (const feedName in feedsOptions) {
             const feedOptions = feedsOptions[feedName];
-            if (getMatchingCommunityRefKeys(getFeedCommunityRefs(feedOptions), address).some((communityKey) => getFeedCommunityKeys(feedOptions).includes(communityKey))) {
+            const communityKeys = getFeedCommunityKeys(feedOptions);
+            if (getFeedCommunityRefs(feedOptions).some((communityRef, index) => doesAddressMatchCommunityRef(address, communityRef, communities === null || communities === void 0 ? void 0 : communities[communityKeys[index]]))) {
                 return true;
             }
         }

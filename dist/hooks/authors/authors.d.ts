@@ -29,7 +29,7 @@ export declare function useAuthorAddress(options?: UseAuthorAddressOptions): Use
 /** For tests: reset caches to make resolution paths deterministic. */
 export declare function resetAuthorAddressCacheForTesting(): void;
 /**
- * @param author - The author with author.address to resolve to a public key, e.g. 'john.eth' resolves to '12D3KooW...'.
+ * @param author - The author with author.address to resolve to a public key, e.g. 'john.bso' resolves to '12D3KooW...'.
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
  */

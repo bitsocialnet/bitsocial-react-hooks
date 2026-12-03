@@ -15,12 +15,13 @@ const log = Logger("bitsocial-react-hooks:communities:hooks");
 import assert from "../lib/assert.js";
 import useInterval from "./utils/use-interval.js";
 import createStore from "zustand";
-import { resolveEnsTxtRecord } from "../lib/chain/index.js";
+import { resolveBsoPublicKey } from "../lib/chain/index.js";
+import { isBsoName } from "../lib/community-address.js";
 import useCommunitiesStore, { getCommunityFirstLoadFailure, } from "../stores/communities/index.js";
 import useAccountsStore from "../stores/accounts/index.js";
 // the deprecated default export warns on every call outside production
 import { shallow } from "zustand/shallow";
-import { getChainProviders, getPkcCommunityAddresses } from "../lib/pkc-compat.js";
+import { getChainProviders, getMatchingNameResolvers, getNameResolversChainProviders, getPkcCommunityAddresses, } from "../lib/pkc-compat.js";
 import { getCommunityRefKey, getUniqueSortedCommunityRefs } from "../lib/community-ref.js";
 let communityAutoUpdateSubscriptionCount = 0;
 const emptyErrors = [];
@@ -85,7 +86,7 @@ const parseFetchedCommunityStats = (fetchedCid) => {
     return parsedCid;
 };
 /**
- * @param community - The community identifier, e.g. {name: 'memes.eth'} or {publicKey: '12D3KooW...'}
+ * @param community - The community identifier, e.g. {name: 'memes.bso'} or {publicKey: '12D3KooW...'}
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
  */
@@ -180,7 +181,7 @@ export function useCommunity(options) {
     return useMemo(() => (Object.assign(Object.assign({}, mergedCommunity), getCommunityLoadStatus(mergedCommunity, syncStatus, errors, onlyIfCached, restartsStoppedCommunity))), [mergedCommunity, communityKey, errors, syncStatus, onlyIfCached, restartsStoppedCommunity]);
 }
 /**
- * @param community - The community identifier, e.g. {name: 'memes.eth'} or {publicKey: '12D3KooW...'}
+ * @param community - The community identifier, e.g. {name: 'memes.bso'} or {publicKey: '12D3KooW...'}
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
  */
@@ -261,7 +262,7 @@ const useCommunitiesStatsStore = createStore((setState) => ({
     })),
 }));
 /**
- * @param communities - The communities to fetch, e.g. [{name: 'memes.eth'}, {publicKey: '12D3KooW...'}]
+ * @param communities - The communities to fetch, e.g. [{name: 'memes.bso'}, {publicKey: '12D3KooW...'}]
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
  */
@@ -387,12 +388,13 @@ export function useListCommunities(accountName) {
     return communityAddresses;
 }
 /**
- * @param communityAddress - The community address to resolve to a public key, e.g. 'news.eth' resolves to '12D3KooW...'.
+ * @param communityAddress - The community address to resolve to a public key, e.g. 'news.bso' resolves to '12D3KooW...'.
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
  */
 // NOTE: useResolvedCommunityAddress tests are skipped, if changes are made they must be tested manually
 export function useResolvedCommunityAddress(options) {
+    var _a, _b;
     assert(!options || typeof options === "object", `useResolvedCommunityAddress options argument '${options}' not an object`);
     let { communityAddress, accountName, cache } = options !== null && options !== void 0 ? options : {};
     // cache by default
@@ -407,13 +409,15 @@ export function useResolvedCommunityAddress(options) {
     }
     const account = useAccount({ accountName });
     const chainProviders = getChainProviders(account);
+    const nameResolversChainProviders = getNameResolversChainProviders(account);
+    const accountId = account === null || account === void 0 ? void 0 : account.id;
+    const lookup = useMemo(() => ({ communityAddress, accountId, chainProviders, nameResolversChainProviders }), [communityAddress, accountId, chainProviders, nameResolversChainProviders]);
     const [resolvedAddress, setResolvedAddress] = useState();
     const [errors, setErrors] = useState([]);
     const [state, setState] = useState();
-    // the address that resolvedAddress, state and errors belong to: the ref for completions that land
-    // later, the state for rendering because it updates in the same render as the result
-    const resultAddress = useRef(undefined);
-    const [renderedResultAddress, setRenderedResultAddress] = useState();
+    const resultLookup = useRef(undefined);
+    const pendingLookup = useRef(undefined);
+    const [renderedLookup, setRenderedLookup] = useState();
     let initialState = "initializing";
     // before those defined, nothing can happen
     if (options && account && communityAddress) {
@@ -421,19 +425,21 @@ export function useResolvedCommunityAddress(options) {
     }
     useInterval(() => {
         if (!account || !communityAddress) {
-            resultAddress.current = undefined;
-            setRenderedResultAddress(undefined);
+            pendingLookup.current = undefined;
+            resultLookup.current = undefined;
+            setRenderedLookup(undefined);
             setResolvedAddress(undefined);
             setState(undefined);
             setErrors((prevErrors) => (prevErrors.length ? [] : prevErrors));
             return;
         }
-        // a new address starts without the result of the previous address
+        // A different address or provider configuration starts with a fresh result.
         const address = communityAddress;
         let currentState = state;
-        if (resultAddress.current !== address) {
-            resultAddress.current = address;
-            setRenderedResultAddress(address);
+        if (resultLookup.current !== lookup) {
+            pendingLookup.current = undefined;
+            resultLookup.current = lookup;
+            setRenderedLookup(lookup);
             currentState = undefined;
             setResolvedAddress(undefined);
             setErrors((prevErrors) => (prevErrors.length ? [] : prevErrors));
@@ -448,8 +454,7 @@ export function useResolvedCommunityAddress(options) {
             }
             return;
         }
-        // only support resolving '.eth' for now
-        if (!(communityAddress === null || communityAddress === void 0 ? void 0 : communityAddress.endsWith(".eth"))) {
+        if (!isBsoName(address)) {
             if (currentState !== "failed") {
                 setErrors([Error("crypto domain type unsupported")]);
                 setState("failed");
@@ -457,15 +462,18 @@ export function useResolvedCommunityAddress(options) {
             }
             return;
         }
+        // A poll with the same configuration can reuse the pending lookup, even on slow providers.
+        if (pendingLookup.current === lookup)
+            return;
+        pendingLookup.current = lookup;
         (() => __awaiter(this, void 0, void 0, function* () {
             try {
                 // later polls keep reporting the current result instead of going back to resolving
                 if (!currentState) {
                     setState("resolving");
                 }
-                const res = yield resolveCommunityAddress(address, chainProviders);
-                // the address changed while resolving
-                if (resultAddress.current !== address) {
+                const res = yield resolveCommunityAddress(address, chainProviders, nameResolversChainProviders);
+                if (pendingLookup.current !== lookup) {
                     return;
                 }
                 setState("succeeded");
@@ -473,7 +481,7 @@ export function useResolvedCommunityAddress(options) {
                 setResolvedAddress(res);
             }
             catch (error) {
-                if (resultAddress.current !== address) {
+                if (pendingLookup.current !== lookup) {
                     return;
                 }
                 setErrors((prevErrors) => [...prevErrors, error]);
@@ -485,13 +493,18 @@ export function useResolvedCommunityAddress(options) {
                     error,
                 });
             }
+            finally {
+                if (pendingLookup.current === lookup) {
+                    pendingLookup.current = undefined;
+                }
+            }
         }))();
-    }, interval, true, [communityAddress, chainProviders]);
-    // only support ENS at the moment
-    const chainProvider = chainProviders === null || chainProviders === void 0 ? void 0 : chainProviders["eth"];
+    }, interval, true, [lookup]);
+    const chainProvider = ((_b = (_a = nameResolversChainProviders === null || nameResolversChainProviders === void 0 ? void 0 : nameResolversChainProviders.eth) === null || _a === void 0 ? void 0 : _a.urls) === null || _b === void 0 ? void 0 : _b.length)
+        ? nameResolversChainProviders.eth
+        : chainProviders === null || chainProviders === void 0 ? void 0 : chainProviders.eth;
     // log('useResolvedCommunityAddress', {communityAddress, state, errors, resolvedAddress, chainProviders})
-    // until the interval has run for a new address, the stored result is the previous address's
-    const isCurrentResult = renderedResultAddress === communityAddress;
+    const isCurrentResult = renderedLookup === lookup;
     return {
         resolvedAddress: isCurrentResult ? resolvedAddress : undefined,
         chainProvider,
@@ -500,16 +513,11 @@ export function useResolvedCommunityAddress(options) {
         errors: isCurrentResult ? errors : emptyErrors,
     };
 }
-// NOTE: resolveCommunityAddress tests are skipped, if changes are made they must be tested manually
-export const resolveCommunityAddress = (communityAddress, chainProviders) => __awaiter(void 0, void 0, void 0, function* () {
-    var _a, _b, _c;
-    let resolvedCommunityAddress;
-    if (communityAddress.endsWith(".eth")) {
-        resolvedCommunityAddress = yield resolveEnsTxtRecord(communityAddress, "community-address", "eth", (_b = (_a = chainProviders === null || chainProviders === void 0 ? void 0 : chainProviders["eth"]) === null || _a === void 0 ? void 0 : _a.urls) === null || _b === void 0 ? void 0 : _b[0], (_c = chainProviders === null || chainProviders === void 0 ? void 0 : chainProviders["eth"]) === null || _c === void 0 ? void 0 : _c.chainId);
-    }
-    else {
+export const resolveCommunityAddress = (communityAddress, chainProviders, nameResolversChainProviders) => __awaiter(void 0, void 0, void 0, function* () {
+    if (!isBsoName(communityAddress)) {
         throw Error(`resolveCommunityAddress invalid communityAddress '${communityAddress}'`);
     }
-    return resolvedCommunityAddress;
+    const [resolver] = getMatchingNameResolvers({ chainProviders, nameResolversChainProviders }, communityAddress);
+    return resolveBsoPublicKey(communityAddress, resolver === null || resolver === void 0 ? void 0 : resolver.provider);
 });
 //# sourceMappingURL=communities.js.map
