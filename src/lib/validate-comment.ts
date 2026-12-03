@@ -1,5 +1,5 @@
 import { stringify as deterministicStringify } from "safe-stable-stringify";
-import type { Comment, Community, ValidateCommentOptions, ValidateCommentResult } from "../types";
+import type { Comment, ValidateCommentOptions, ValidateCommentResult } from "../types";
 import { getCommunityNameFromWire, getCommunityPublicKeyFromWire } from "./community-address";
 import { getPkcAddressFromPublicKey } from "./pkc-address";
 import PkcJs from "./pkc-js";
