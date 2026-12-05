@@ -2724,6 +2724,31 @@ describe("accounts-actions", () => {
         return { accountId, backup };
       };
 
+      // the merge is written to the database, but its result reaches the store only on release()
+      const holdMergeBeforeStore = () => {
+        const mergeAccountHistory = accountsDatabase.mergeAccountHistory;
+        let release!: () => void;
+        const released = new Promise<void>((resolve) => (release = resolve));
+        let setWritten!: () => void;
+        const written = new Promise<void>((resolve) => (setWritten = resolve));
+        const mergeSpy = vi
+          .spyOn(accountsDatabase, "mergeAccountHistory")
+          .mockImplementation(async (...args) => {
+            const merged = await mergeAccountHistory(...args);
+            setWritten();
+            await released;
+            return merged;
+          });
+        return {
+          written,
+          release,
+          restore: () => {
+            release();
+            mergeSpy.mockRestore();
+          },
+        };
+      };
+
       test("merges its history into the account instead of adding a copy", async () => {
         const { accountId, backup } = await getBackupOfAccount();
         const { accountIds: accountIdsBefore, accounts: accountsBefore } = accountsStore.getState();
@@ -2797,17 +2822,8 @@ describe("accounts-actions", () => {
         const startUpdatingSpy = vi
           .spyOn(accountsActionsInternal, "startUpdatingAccountCommentOnCommentUpdateEvents")
           .mockResolvedValue(undefined);
-        // the merge is written, but the store gets it only after the comment was published
-        const mergeAccountHistory = accountsDatabase.mergeAccountHistory;
-        let releaseMerge!: () => void;
-        const mergeReleased = new Promise<void>((resolve) => (releaseMerge = resolve));
-        const mergeSpy = vi
-          .spyOn(accountsDatabase, "mergeAccountHistory")
-          .mockImplementation(async (...args) => {
-            const merged = await mergeAccountHistory(...args);
-            await mergeReleased;
-            return merged;
-          });
+        const addAccountCommentSpy = vi.spyOn(accountsDatabase, "addAccountComment");
+        const merge = holdMergeBeforeStore();
         try {
           let publishedComment: any;
           await act(async () => {
@@ -2821,8 +2837,11 @@ describe("accounts-actions", () => {
               },
               accountName,
             );
+            await merge.written;
             await new Promise((resolve) => setTimeout(resolve, 100));
-            releaseMerge();
+            // the comment is not saved while the merged comments are not in the store yet
+            expect(addAccountCommentSpy).not.toHaveBeenCalled();
+            merge.release();
             [, publishedComment] = await Promise.all([importing, publishing]);
           });
 
@@ -2836,7 +2855,59 @@ describe("accounts-actions", () => {
             storedContents,
           );
         } finally {
-          mergeSpy.mockRestore();
+          merge.restore();
+          addAccountCommentSpy.mockRestore();
+          startUpdatingSpy.mockRestore();
+        }
+      });
+
+      test("keeps the store in step with the database when a comment is deleted during the merge", async () => {
+        const { accountId, backup } = await getBackupOfAccount();
+        const accountName = accountsStore.getState().accounts[accountId].name;
+        const startUpdatingSpy = vi
+          .spyOn(accountsActionsInternal, "startUpdatingAccountCommentOnCommentUpdateEvents")
+          .mockResolvedValue(undefined);
+        const pendingHere = { communityAddress: "board.bso", content: "pending", timestamp: 900 };
+        await act(async () => {
+          await accountsActions.importAccount(
+            JSON.stringify({
+              ...backup,
+              accountComments: [backup.accountComments[0], pendingHere],
+            }),
+          );
+        });
+        const merge = holdMergeBeforeStore();
+        try {
+          await act(async () => {
+            // published on the other device, with one more comment
+            const importing = accountsActions.importAccount(
+              JSON.stringify({
+                ...backup,
+                accountComments: [
+                  { ...pendingHere, cid: "published-there" },
+                  backup.accountComments[1],
+                ],
+              }),
+            );
+            await merge.written;
+            await accountsActions.deleteComment(0, accountName);
+            merge.release();
+            await importing;
+          });
+
+          const rows = accountsStore
+            .getState()
+            .accountsComments[accountId].map(({ cid, index }) => [cid, index]);
+          expect(rows).toEqual([
+            ["published-there", 0],
+            ["made-there-2", 1],
+          ]);
+          const exported = JSON.parse(await accountsActions.exportAccount(accountName));
+          expect(exported.accountComments.map(({ cid }: any) => cid)).toEqual(
+            rows.map(([cid]) => cid),
+          );
+        } finally {
+          merge.restore();
           startUpdatingSpy.mockRestore();
         }
       });
@@ -2890,47 +2961,108 @@ describe("accounts-actions", () => {
         }
       });
 
-      test("keeps a vote published during the merge", async () => {
+      test("keeps votes published during the merge", async () => {
         const { accountId, backup } = await getBackupOfAccount();
         const accountName = accountsStore.getState().accounts[accountId].name;
-        // the merge is written, but the store gets it only after the vote was published
-        const mergeAccountHistory = accountsDatabase.mergeAccountHistory;
-        let releaseMerge!: () => void;
-        const mergeReleased = new Promise<void>((resolve) => (releaseMerge = resolve));
-        const mergeSpy = vi
-          .spyOn(accountsDatabase, "mergeAccountHistory")
-          .mockImplementation(async (...args) => {
-            const merged = await mergeAccountHistory(...args);
-            await mergeReleased;
-            return merged;
-          });
+        const merge = holdMergeBeforeStore();
+        const publishVote = (commentCid: string) =>
+          accountsActions.publishVote(
+            {
+              communityAddress: "board.bso",
+              commentCid,
+              vote: -1,
+              onChallenge: () => {},
+              onChallengeVerification: () => {},
+            },
+            accountName,
+          );
         try {
           await act(async () => {
             const importing = accountsActions.importAccount(JSON.stringify(backup));
-            await accountsActions.publishVote(
-              {
-                communityAddress: "board.bso",
-                commentCid: "voted-here",
-                vote: -1,
-                onChallenge: () => {},
-                onChallengeVerification: () => {},
-              },
-              accountName,
-            );
-            releaseMerge();
+            await merge.written;
+            // one on a comment the backup has a vote on
+            await publishVote("made-there-1");
+            await publishVote("voted-here");
+            merge.release();
             await importing;
           });
 
           const accountVotes = accountsStore.getState().accountsVotes[accountId];
           expect(accountVotes["voted-here"].vote).toBe(-1);
-          expect(accountVotes["made-there-1"].vote).toBe(1);
+          expect(accountVotes["made-there-1"].vote).toBe(-1);
           const exported = JSON.parse(await accountsActions.exportAccount(accountName));
-          expect(exported.accountVotes.map(({ commentCid }: any) => commentCid).sort()).toEqual([
-            "made-there-1",
-            "voted-here",
+          expect(
+            exported.accountVotes.map(({ commentCid, vote }: any) => [commentCid, vote]),
+          ).toEqual([
+            ["made-there-1", 1],
+            ["made-there-1", -1],
+            ["voted-here", -1],
           ]);
         } finally {
+          merge.restore();
+        }
+      });
+
+      test("applies the merged parts of the history before reporting a failed part", async () => {
+        const { accountId, backup } = await getBackupOfAccount();
+        const startUpdatingSpy = vi
+          .spyOn(accountsActionsInternal, "startUpdatingAccountCommentOnCommentUpdateEvents")
+          .mockResolvedValue(undefined);
+        const mergeAccountHistory = accountsDatabase.mergeAccountHistory;
+        const mergeSpy = vi
+          .spyOn(accountsDatabase, "mergeAccountHistory")
+          .mockImplementation(async (...args) => ({
+            ...(await mergeAccountHistory(...args)),
+            changedAccountVotes: {},
+            error: Error("votes merge failed"),
+          }));
+        try {
+          await act(async () => {
+            await expect(accountsActions.importAccount(JSON.stringify(backup))).rejects.toThrow(
+              "votes merge failed",
+            );
+          });
+
+          expect(
+            accountsStore.getState().accountsComments[accountId].map(({ cid }) => cid),
+          ).toEqual(["made-there-1", "made-there-2"]);
+        } finally {
           mergeSpy.mockRestore();
+          startUpdatingSpy.mockRestore();
+        }
+      });
+
+      test("an edits load started before the merge reads the merged edits", async () => {
+        const { accountId, backup } = await getBackupOfAccount();
+        const getAccountEdits = accountsDatabase.getAccountEdits;
+        let releaseFirstLoad!: () => void;
+        const firstLoadReleased = new Promise<void>((resolve) => (releaseFirstLoad = resolve));
+        let loads = 0;
+        const getAccountEditsSpy = vi
+          .spyOn(accountsDatabase, "getAccountEdits")
+          .mockImplementation(async (...args) => {
+            const edits = await getAccountEdits(...args);
+            if (++loads === 1) await firstLoadReleased;
+            return edits;
+          });
+        try {
+          await act(async () => {
+            const loading = accountsActionsInternal.ensureAccountEditsLoaded(accountId);
+            const importing = accountsActions.importAccount(JSON.stringify(backup));
+            await new Promise((resolve) => setTimeout(resolve, 50));
+            releaseFirstLoad();
+            await Promise.all([loading, importing]);
+          });
+
+          const state = accountsStore.getState();
+          expect(loads).toBe(2);
+          expect(state.accountsEditsLoaded[accountId]).toBe(true);
+          expect(state.accountsEdits[accountId]["made-there-1"]).toEqual([
+            expect.objectContaining({ clientId: "edit-there" }),
+          ]);
+        } finally {
+          releaseFirstLoad();
+          getAccountEditsSpy.mockRestore();
         }
       });
 

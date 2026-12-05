@@ -1442,8 +1442,10 @@ describe("accounts-database", () => {
 
       const merged = await accountsDatabase.mergeAccountHistory(acc.id, backup);
 
-      expect(merged.mergedAccountComments.map(({ cid, index }: any) => [cid, index])).toEqual([
+      expect(merged.replacedAccountComments.map(({ cid, index }: any) => [cid, index])).toEqual([
         ["published-there", 1],
+      ]);
+      expect(merged.appendedAccountComments.map(({ cid, index }: any) => [cid, index])).toEqual([
         ["new", 2],
       ]);
       expect(
@@ -1457,7 +1459,9 @@ describe("accounts-database", () => {
         ["new", 2],
       ]);
       // the older vote from the backup does not replace the newer stored one
-      expect(merged.changedAccountVotes).toEqual({ "voted-there": backup.accountVotes[2] });
+      expect(merged.changedAccountVotes).toEqual({
+        "voted-there": { vote: backup.accountVotes[2], previousVote: undefined },
+      });
       const votes = await accountsDatabase.getAccountVotes(acc.id);
       expect(votes.voted.vote).toBe(1);
       expect(votes["voted-there"].vote).toBe(1);
@@ -1488,9 +1492,11 @@ describe("accounts-database", () => {
       const second = await accountsDatabase.mergeAccountHistory(acc.id, backup);
 
       expect(second).toEqual({
-        mergedAccountComments: [],
+        replacedAccountComments: [],
+        appendedAccountComments: [],
         changedAccountVotes: {},
         changedAccountEditsSummary: {},
+        error: undefined,
       });
       const exported = JSON.parse(await accountsDatabase.getExportedAccountJson(acc.id));
       expect(exported.accountComments).toEqual(exportedBefore.accountComments);
@@ -1568,12 +1574,63 @@ describe("accounts-database", () => {
         ] as any,
       });
 
-      expect(merged.mergedAccountComments.map(({ cid, index }: any) => [cid, index])).toEqual([
+      expect(merged.replacedAccountComments.map(({ cid, index }: any) => [cid, index])).toEqual([
         ["edited-there", 0],
       ]);
+      expect(merged.appendedAccountComments).toEqual([]);
       expect(
         (await accountsDatabase.getAccountComments(acc.id)).map(({ cid }: any) => cid),
       ).toEqual(["edited-there", "edited-here"]);
+    });
+
+    test("keeps distinct comments published in the same second", async () => {
+      const acc = makeAccount({ id: "merge-same-second", name: "MergeSameSecond" });
+      await accountsDatabase.addAccount(acc);
+      await accountsDatabase.importAccountHistory(acc.id, {
+        accountComments: [
+          { communityAddress: "board.bso", content: "pending here", timestamp: 5 },
+        ] as any,
+      });
+
+      const merged = await accountsDatabase.mergeAccountHistory(acc.id, {
+        accountComments: [
+          { cid: "other-there", communityAddress: "board.bso", content: "other", timestamp: 5 },
+          { communityAddress: "board.bso", content: "pending there", timestamp: 5 },
+        ] as any,
+      });
+
+      expect(merged.replacedAccountComments).toEqual([]);
+      expect(
+        (await accountsDatabase.getAccountComments(acc.id)).map(({ cid, content }: any) => [
+          cid,
+          content,
+        ]),
+      ).toEqual([
+        [undefined, "pending here"],
+        ["other-there", "other"],
+        [undefined, "pending there"],
+      ]);
+    });
+
+    test("repairs a latest-vote index an interrupted write left out of date", async () => {
+      const acc = makeAccount({ id: "merge-repair-votes", name: "MergeRepairVotes" });
+      await accountsDatabase.addAccount(acc);
+      await seedHistory(acc.id);
+      await accountsDatabase.addAccountVote(acc.id, {
+        commentCid: "voted-later",
+        communityAddress: "board.bso",
+        vote: 1,
+        timestamp: 11,
+      } as any);
+      // the vote's row and the length were written, its index was not
+      await createPerAccountDatabase("accountVotes", acc.id).setItem("__commentCidToLatestIndex", {
+        voted: 0,
+      });
+      expect((await accountsDatabase.getAccountVotes(acc.id))["voted-later"]).toBeUndefined();
+
+      await accountsDatabase.mergeAccountHistory(acc.id, {});
+
+      expect((await accountsDatabase.getAccountVotes(acc.id))["voted-later"].vote).toBe(1);
     });
 
     test("keeps the vote restored after a vote's publication failed", async () => {
@@ -1605,7 +1662,10 @@ describe("accounts-database", () => {
 
       expect(fromBefore.changedAccountVotes).toEqual({});
       expect(fromThere.changedAccountVotes).toEqual({
-        "restored-there": { ...upvote, commentCid: "restored-there" },
+        "restored-there": {
+          vote: { ...upvote, commentCid: "restored-there" },
+          previousVote: undefined,
+        },
       });
       const votes = await accountsDatabase.getAccountVotes(acc.id);
       expect(votes.restored.vote).toBe(1);
@@ -1627,7 +1687,12 @@ describe("accounts-database", () => {
         accountVotes: [newerVote] as any,
       });
 
-      expect(merged.changedAccountVotes).toEqual({ voted: newerVote });
+      expect(merged.changedAccountVotes).toEqual({
+        voted: {
+          vote: newerVote,
+          previousVote: expect.objectContaining({ vote: 1, timestamp: 10 }),
+        },
+      });
       expect((await accountsDatabase.getAccountVotes(acc.id)).voted.vote).toBe(-1);
     });
   });

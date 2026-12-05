@@ -52,6 +52,7 @@ import {
   sanitizeStoredAccountComment,
   getFreshestLoadedComment,
   getInitAccountCommentsToUpdate,
+  isSameAccountComment,
 } from "./utils";
 import isEqual from "../../lib/is-equal";
 import { v4 as uuid } from "uuid";
@@ -922,29 +923,49 @@ const mergeImportedAccountHistory = (account: Account, imported: any) =>
     if (isAccountDeleted(account.id)) {
       throw Error(`accountsActions.importAccount account '${account.id}' was deleted`);
     }
-    const { mergedAccountComments, changedAccountVotes, changedAccountEditsSummary } =
-      await accountsDatabase.mergeAccountHistory(account.id, {
-        accountComments: imported.accountComments || [],
-        accountVotes: imported.accountVotes || [],
-        accountEdits: imported.accountEdits || [],
-      });
-    const accountEditsChanged = Object.keys(changedAccountEditsSummary).length > 0;
-    const accountEditsWereLoaded = accountsStore.getState().accountsEditsLoaded[account.id];
+    const {
+      replacedAccountComments,
+      appendedAccountComments,
+      changedAccountVotes,
+      changedAccountEditsSummary,
+      error,
+    } = await accountsDatabase.mergeAccountHistory(account.id, {
+      accountComments: imported.accountComments || [],
+      accountVotes: imported.accountVotes || [],
+      accountEdits: imported.accountEdits || [],
+    });
 
     // patch only what the merge changed, so comments still publishing keep their live state and
     // votes and edits published meanwhile stay
+    const mergedAccountComments: AccountComment[] = [];
     accountsStore.setState((state) => {
       const accountComments = [...(state.accountsComments[account.id] || [])];
-      for (const mergedAccountComment of mergedAccountComments) {
-        const storedAccountComment = accountComments[mergedAccountComment.index];
-        if (mergedAccountComment.index >= accountComments.length) {
-          accountComments.push({ ...mergedAccountComment, index: accountComments.length });
-        } else if (
-          // a deletion during the merge can move rows; the database is right after a reload
-          !storedAccountComment?.cid &&
-          storedAccountComment?.timestamp === mergedAccountComment.timestamp
+      // a deletion during the merge moves rows, in the store at once and in the database after the
+      // merge, so a replaced row is found by what it is and appended rows go after the live rows
+      for (const replacedAccountComment of replacedAccountComments) {
+        const index = accountComments.findIndex(
+          (accountComment) =>
+            !accountComment?.cid && isSameAccountComment(accountComment, replacedAccountComment),
+        );
+        if (index !== -1) {
+          accountComments[index] = { ...replacedAccountComment, index };
+          mergedAccountComments.push(accountComments[index]);
+        }
+      }
+      for (const appendedAccountComment of appendedAccountComments) {
+        const index = accountComments.length;
+        accountComments.push({ ...appendedAccountComment, index });
+        mergedAccountComments.push(accountComments[index]);
+      }
+      const accountVotes = { ...state.accountsVotes[account.id] };
+      for (const [commentCid, { vote, previousVote }] of Object.entries(changedAccountVotes)) {
+        // a vote published during the import is newer than the backup's
+        const currentVote = accountVotes[commentCid];
+        if (
+          currentVote?.timestamp === previousVote?.timestamp &&
+          currentVote?.vote === previousVote?.vote
         ) {
-          accountComments[mergedAccountComment.index] = mergedAccountComment;
+          accountVotes[commentCid] = vote;
         }
       }
       return {
@@ -957,10 +978,7 @@ const mergeImportedAccountHistory = (account: Account, imported: any) =>
           ...state.accountsComments,
           [account.id]: accountComments,
         }),
-        accountsVotes: {
-          ...state.accountsVotes,
-          [account.id]: { ...state.accountsVotes[account.id], ...changedAccountVotes },
-        },
+        accountsVotes: { ...state.accountsVotes, [account.id]: accountVotes },
         accountsEditsSummaries: {
           ...state.accountsEditsSummaries,
           [account.id]: {
@@ -968,20 +986,15 @@ const mergeImportedAccountHistory = (account: Account, imported: any) =>
             ...changedAccountEditsSummary,
           },
         },
-        // loaded edits are reloaded below, keeping edits still being published
-        accountsEditsLoaded: {
-          ...state.accountsEditsLoaded,
-          [account.id]: accountEditsChanged ? false : state.accountsEditsLoaded[account.id],
-        },
       };
     });
-    if (accountEditsChanged && accountEditsWereLoaded) {
+    if (Object.keys(changedAccountEditsSummary).length > 0) {
       // the merge is saved, so a failed reload does not fail the import; the next use retries it
       await accountsStore
         .getState()
-        .accountsActionsInternal.ensureAccountEditsLoaded(account.id)
+        .accountsActionsInternal.reloadAccountEditsAfterMerge(account.id)
         .catch((error: unknown) =>
-          log.error("accountsActions.importAccount ensureAccountEditsLoaded error", {
+          log.error("accountsActions.importAccount reloadAccountEditsAfterMerge error", {
             accountId: account.id,
             error,
           }),
@@ -993,8 +1006,13 @@ const mergeImportedAccountHistory = (account: Account, imported: any) =>
       mergedAccountComments,
       changedAccountVotes,
       changedAccountEditsSummary,
+      error,
     });
     startUpdatingImportedAccountComments(account, mergedAccountComments);
+    // the parts of the history that were merged are applied above, so the store matches the database
+    if (error) {
+      throw error;
+    }
     return accountsStore.getState().accounts[account.id];
   });
 

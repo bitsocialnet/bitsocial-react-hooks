@@ -1748,16 +1748,9 @@ if (state === 'resolving') {
 #### Export and import account
 
 ```jsx
-import {
-  exportAccount,
-  importAccount,
-  setActiveAccount,
-  setAccountsOrder,
-} from "@bitsocial/bitsocial-react-hooks";
+import { exportAccount, importAccount, setActiveAccount } from "@bitsocial/bitsocial-react-hooks";
 
 // New accounts default to `Account {author short address}`, while custom and legacy names are preserved.
-const activeAccount = useAccount();
-const activeAccountName = activeAccount.name;
 
 // export active account, tell user to copy or download this json
 const activeAccountJson = await exportAccount();
@@ -1772,9 +1765,6 @@ const importedAccount = await importAccount(activeAccountJson);
 
 // make imported account active account
 await setActiveAccount(importedAccount.name);
-
-// reorder the accounts list
-await setAccountsOrder([importedAccount.name, activeAccountName]);
 ```
 
 #### View the status of a comment edit
