@@ -1380,6 +1380,351 @@ describe("accounts-database", () => {
       });
     });
   });
+  describe("mergeAccountHistory", () => {
+    const seedHistory = async (accountId: string) =>
+      accountsDatabase.importAccountHistory(accountId, {
+        accountComments: [
+          { cid: "published", communityAddress: "board.bso", content: "one", timestamp: 1 },
+          { communityAddress: "board.bso", content: "pending here", timestamp: 2 },
+        ] as any,
+        accountVotes: [
+          { commentCid: "voted", communityAddress: "board.bso", vote: 1, timestamp: 10 },
+        ] as any,
+        accountEdits: [
+          {
+            clientId: "edit-1",
+            commentCid: "published",
+            communityAddress: "board.bso",
+            content: "first edit",
+            timestamp: 5,
+          },
+        ] as any,
+      });
+
+    const backup = {
+      accountComments: [
+        { cid: "published", communityAddress: "board.bso", content: "one", timestamp: 1 },
+        {
+          cid: "published-there",
+          communityAddress: "board.bso",
+          content: "pending here",
+          timestamp: 2,
+        },
+        { cid: "new", communityAddress: "board.bso", content: "made there", timestamp: 3 },
+      ] as any,
+      accountVotes: [
+        { commentCid: "voted", communityAddress: "board.bso", vote: 1, timestamp: 10 },
+        { commentCid: "voted", communityAddress: "board.bso", vote: -1, timestamp: 4 },
+        { commentCid: "voted-there", communityAddress: "board.bso", vote: 1, timestamp: 7 },
+      ] as any,
+      accountEdits: [
+        {
+          clientId: "edit-1",
+          commentCid: "published",
+          communityAddress: "board.bso",
+          content: "first edit",
+          timestamp: 5,
+        },
+        {
+          clientId: "edit-2",
+          commentCid: "published",
+          communityAddress: "board.bso",
+          content: "second edit",
+          timestamp: 6,
+        },
+      ] as any,
+    };
+
+    test("adds a backup's new records and keeps stored indexes", async () => {
+      const acc = makeAccount({ id: "merge-history", name: "MergeHistory" });
+      await accountsDatabase.addAccount(acc);
+      await seedHistory(acc.id);
+
+      const merged = await accountsDatabase.mergeAccountHistory(acc.id, backup);
+
+      expect(merged.replacedAccountComments.map(({ cid, index }: any) => [cid, index])).toEqual([
+        ["published-there", 1],
+      ]);
+      expect(merged.appendedAccountComments.map(({ cid, index }: any) => [cid, index])).toEqual([
+        ["new", 2],
+      ]);
+      expect(
+        (await accountsDatabase.getAccountComments(acc.id)).map(({ cid, index }: any) => [
+          cid,
+          index,
+        ]),
+      ).toEqual([
+        ["published", 0],
+        ["published-there", 1],
+        ["new", 2],
+      ]);
+      // the older vote from the backup does not replace the newer stored one
+      expect(merged.changedAccountVotes).toEqual({
+        "voted-there": { vote: backup.accountVotes[2], previousVote: undefined },
+      });
+      const votes = await accountsDatabase.getAccountVotes(acc.id);
+      expect(votes.voted.vote).toBe(1);
+      expect(votes["voted-there"].vote).toBe(1);
+      expect(merged.changedAccountEditsSummary.published.content).toEqual({
+        timestamp: 6,
+        value: "second edit",
+      });
+      expect((await accountsDatabase.getAccountEdits(acc.id)).published).toHaveLength(2);
+      const exported = JSON.parse(await accountsDatabase.getExportedAccountJson(acc.id));
+      expect(exported.accountComments).toHaveLength(3);
+      // the stored latest vote is appended again after the older one, so it stays the last one
+      expect(exported.accountVotes.map(({ commentCid, vote }: any) => [commentCid, vote])).toEqual([
+        ["voted", 1],
+        ["voted", -1],
+        ["voted-there", 1],
+        ["voted", 1],
+      ]);
+      expect(exported.accountEdits).toHaveLength(2);
+    });
+
+    test("merging the same backup again changes nothing", async () => {
+      const acc = makeAccount({ id: "merge-twice", name: "MergeTwice" });
+      await accountsDatabase.addAccount(acc);
+      await seedHistory(acc.id);
+      await accountsDatabase.mergeAccountHistory(acc.id, backup);
+      const exportedBefore = JSON.parse(await accountsDatabase.getExportedAccountJson(acc.id));
+
+      const second = await accountsDatabase.mergeAccountHistory(acc.id, backup);
+
+      expect(second).toEqual({
+        replacedAccountComments: [],
+        appendedAccountComments: [],
+        changedAccountVotes: {},
+        changedAccountEditsSummary: {},
+        error: undefined,
+      });
+      const exported = JSON.parse(await accountsDatabase.getExportedAccountJson(acc.id));
+      expect(exported.accountComments).toEqual(exportedBefore.accountComments);
+      expect(exported.accountVotes).toEqual(exportedBefore.accountVotes);
+      expect(exported.accountEdits).toEqual(exportedBefore.accountEdits);
+    });
+
+    test("waits for queued comment writes before reading the stored history", async () => {
+      const acc = makeAccount({ id: "merge-queued", name: "MergeQueued" });
+      await accountsDatabase.addAccount(acc);
+      await seedHistory(acc.id);
+
+      const write = accountsDatabase.addAccountComment(acc.id, {
+        communityAddress: "board.bso",
+        content: "written while merging",
+        timestamp: 8,
+      } as any);
+      await accountsDatabase.mergeAccountHistory(acc.id, backup);
+      await write;
+
+      expect(
+        (await accountsDatabase.getAccountComments(acc.id)).map(({ content }: any) => content),
+      ).toEqual(["one", "pending here", "written while merging", "made there"]);
+    });
+
+    test("keeps a vote written during the merge", async () => {
+      const acc = makeAccount({ id: "merge-vote-meanwhile", name: "MergeVoteMeanwhile" });
+      await accountsDatabase.addAccount(acc);
+      await seedHistory(acc.id);
+
+      const merging = accountsDatabase.mergeAccountHistory(acc.id, backup);
+      const voting = accountsDatabase.addAccountVote(acc.id, {
+        commentCid: "voted-meanwhile",
+        communityAddress: "board.bso",
+        vote: -1,
+        timestamp: 20,
+      } as any);
+      await Promise.all([merging, voting]);
+
+      const votes = await accountsDatabase.getAccountVotes(acc.id);
+      expect(votes["voted-meanwhile"].vote).toBe(-1);
+      expect(votes["voted-there"].vote).toBe(1);
+      const exported = JSON.parse(await accountsDatabase.getExportedAccountJson(acc.id));
+      expect(exported.accountVotes).toHaveLength(5);
+    });
+
+    test("matches a comment edited after it was published with its pending copy", async () => {
+      const acc = makeAccount({ id: "merge-edited", name: "MergeEdited" });
+      await accountsDatabase.addAccount(acc);
+      await accountsDatabase.importAccountHistory(acc.id, {
+        accountComments: [
+          { communityAddress: "board.bso", content: "as signed", timestamp: 2 },
+          {
+            cid: "edited-here",
+            communityAddress: "board.bso",
+            content: "edited here",
+            timestamp: 3,
+            edit: { content: "edited here" },
+            original: { content: "as signed here" },
+          },
+        ] as any,
+      });
+
+      const merged = await accountsDatabase.mergeAccountHistory(acc.id, {
+        accountComments: [
+          {
+            cid: "edited-there",
+            communityAddress: "board.bso",
+            content: "edited there",
+            timestamp: 2,
+            edit: { content: "edited there" },
+            original: { content: "as signed" },
+          },
+          { communityAddress: "board.bso", content: "as signed here", timestamp: 3 },
+        ] as any,
+      });
+
+      expect(merged.replacedAccountComments.map(({ cid, index }: any) => [cid, index])).toEqual([
+        ["edited-there", 0],
+      ]);
+      expect(merged.appendedAccountComments).toEqual([]);
+      expect(
+        (await accountsDatabase.getAccountComments(acc.id)).map(({ cid }: any) => cid),
+      ).toEqual(["edited-there", "edited-here"]);
+    });
+
+    test("matches a comment signed without content and edited to add it with its pending copy", async () => {
+      const acc = makeAccount({ id: "merge-edited-link", name: "MergeEditedLink" });
+      await accountsDatabase.addAccount(acc);
+      await accountsDatabase.importAccountHistory(acc.id, {
+        accountComments: [
+          {
+            cid: "link-post",
+            communityAddress: "board.bso",
+            link: "https://example.com/a.png",
+            content: "added later",
+            timestamp: 4,
+            edit: { content: "added later" },
+            original: { link: "https://example.com/a.png" },
+          },
+        ] as any,
+      });
+
+      const merged = await accountsDatabase.mergeAccountHistory(acc.id, {
+        accountComments: [
+          { communityAddress: "board.bso", link: "https://example.com/a.png", timestamp: 4 },
+        ] as any,
+      });
+
+      expect(merged.appendedAccountComments).toEqual([]);
+      expect(
+        (await accountsDatabase.getAccountComments(acc.id)).map(({ cid }: any) => cid),
+      ).toEqual(["link-post"]);
+    });
+
+    test("keeps distinct comments published in the same second", async () => {
+      const acc = makeAccount({ id: "merge-same-second", name: "MergeSameSecond" });
+      await accountsDatabase.addAccount(acc);
+      await accountsDatabase.importAccountHistory(acc.id, {
+        accountComments: [
+          { communityAddress: "board.bso", content: "pending here", timestamp: 5 },
+        ] as any,
+      });
+
+      const merged = await accountsDatabase.mergeAccountHistory(acc.id, {
+        accountComments: [
+          { cid: "other-there", communityAddress: "board.bso", content: "other", timestamp: 5 },
+          { communityAddress: "board.bso", content: "pending there", timestamp: 5 },
+        ] as any,
+      });
+
+      expect(merged.replacedAccountComments).toEqual([]);
+      expect(
+        (await accountsDatabase.getAccountComments(acc.id)).map(({ cid, content }: any) => [
+          cid,
+          content,
+        ]),
+      ).toEqual([
+        [undefined, "pending here"],
+        ["other-there", "other"],
+        [undefined, "pending there"],
+      ]);
+    });
+
+    test("repairs a latest-vote index an interrupted write left out of date", async () => {
+      const acc = makeAccount({ id: "merge-repair-votes", name: "MergeRepairVotes" });
+      await accountsDatabase.addAccount(acc);
+      await seedHistory(acc.id);
+      await accountsDatabase.addAccountVote(acc.id, {
+        commentCid: "voted-later",
+        communityAddress: "board.bso",
+        vote: 1,
+        timestamp: 11,
+      } as any);
+      // the vote's row and the length were written, its index was not
+      await createPerAccountDatabase("accountVotes", acc.id).setItem("__commentCidToLatestIndex", {
+        voted: 0,
+      });
+      expect((await accountsDatabase.getAccountVotes(acc.id))["voted-later"]).toBeUndefined();
+
+      await accountsDatabase.mergeAccountHistory(acc.id, {});
+
+      expect((await accountsDatabase.getAccountVotes(acc.id))["voted-later"].vote).toBe(1);
+    });
+
+    test("keeps the vote restored after a vote's publication failed", async () => {
+      const acc = makeAccount({ id: "merge-restored-vote", name: "MergeRestoredVote" });
+      await accountsDatabase.addAccount(acc);
+      const upvote = {
+        commentCid: "restored",
+        communityAddress: "board.bso",
+        vote: 1,
+        timestamp: 1,
+      };
+      const downvote = { ...upvote, vote: -1, timestamp: 2 };
+      // the downvote failed here and the upvote was appended again
+      await accountsDatabase.importAccountHistory(acc.id, {
+        accountVotes: [upvote, downvote, upvote] as any,
+      });
+
+      // a backup made before the downvote failed, and one where it failed on the other device
+      const fromBefore = await accountsDatabase.mergeAccountHistory(acc.id, {
+        accountVotes: [upvote, downvote] as any,
+      });
+      const fromThere = await accountsDatabase.mergeAccountHistory(acc.id, {
+        accountVotes: [
+          { ...upvote, commentCid: "restored-there" },
+          { ...downvote, commentCid: "restored-there" },
+          { ...upvote, commentCid: "restored-there" },
+        ] as any,
+      });
+
+      expect(fromBefore.changedAccountVotes).toEqual({});
+      expect(fromThere.changedAccountVotes).toEqual({
+        "restored-there": {
+          vote: { ...upvote, commentCid: "restored-there" },
+          previousVote: undefined,
+        },
+      });
+      const votes = await accountsDatabase.getAccountVotes(acc.id);
+      expect(votes.restored.vote).toBe(1);
+      expect(votes["restored-there"].vote).toBe(1);
+    });
+
+    test("replaces the stored latest vote with a newer one from the backup", async () => {
+      const acc = makeAccount({ id: "merge-newer-vote", name: "MergeNewerVote" });
+      await accountsDatabase.addAccount(acc);
+      await seedHistory(acc.id);
+      const newerVote = {
+        commentCid: "voted",
+        communityAddress: "board.bso",
+        vote: -1,
+        timestamp: 20,
+      };
+
+      const merged = await accountsDatabase.mergeAccountHistory(acc.id, {
+        accountVotes: [newerVote] as any,
+      });
+
+      expect(merged.changedAccountVotes).toEqual({
+        voted: {
+          vote: newerVote,
+          previousVote: expect.objectContaining({ vote: 1, timestamp: 10 }),
+        },
+      });
+      expect((await accountsDatabase.getAccountVotes(acc.id)).voted.vote).toBe(-1);
+    });
+  });
 
   describe("getExportedAccountJson", () => {
     test("throws on invalid accountId", async () => {

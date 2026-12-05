@@ -418,7 +418,7 @@ deleteAccount(accountName: string)
 setAccount(account: Account)
 setActiveAccount(accountName: string)
 setAccountsOrder(accountNames: string[])
-importAccount(serializedAccount: string)
+importAccount(serializedAccount: string): Promise<Account> // a backup of an account already on this device (same signing key) merges its comments, votes and edits into that account instead of adding a copy; returns the added or updated account
 exportAccount(accountName: string): string // don't allow undefined to prevent catastrophic bugs
 deleteCommunity(communityAddress: string, accountName?: string) // also removes the community from that account's `account.communities`, so `useAccountCommunities` stops listing it
 deleteComment(commentCidOrAccountCommentIndex: string | number, accountName?: string): Promise<void>
@@ -1748,32 +1748,23 @@ if (state === 'resolving') {
 #### Export and import account
 
 ```jsx
-import {
-  exportAccount,
-  importAccount,
-  setActiveAccount,
-  setAccountsOrder,
-} from "@bitsocial/bitsocial-react-hooks";
+import { exportAccount, importAccount, setActiveAccount } from "@bitsocial/bitsocial-react-hooks";
 
 // New accounts default to `Account {author short address}`, while custom and legacy names are preserved.
-const activeAccount = useAccount();
-const activeAccountName = activeAccount.name;
 
 // export active account, tell user to copy or download this json
 const activeAccountJson = await exportAccount();
 
-// import account
-await importAccount(activeAccountJson);
+// import account, e.g. on another device
+const importedAccount = await importAccount(activeAccountJson);
 
-// Importing the same identity again uses the next available numeric suffix.
-const importedAccountName = `${activeAccountName} 2`;
-const importedAccount = useAccount({ accountName: importedAccountName });
+// Importing a backup of an account that is already on this device, e.g. a newer export from
+// another device, adds the comments, votes and edits it doesn't have yet to that account and
+// returns it. It keeps its name and settings. A backup with another key adds an account, named
+// with the next available numeric suffix if its name is taken.
 
 // make imported account active account
-await setActiveAccount(importedAccountName);
-
-// reorder the accounts list
-await setAccountsOrder([importedAccountName, activeAccountName]);
+await setActiveAccount(importedAccount.name);
 ```
 
 #### View the status of a comment edit
@@ -4060,6 +4051,7 @@ Statuses: **Open** means acceptance criteria remain unmet; **In progress** requi
 | 2026-11-25 | V1-05 | 0.4.2 is a compatible fix with no API change: the pseudonymity author tag check that 0.4.1 added to `useIsAccountComment` and `isAccountComment` imported its X25519, HKDF and HMAC code statically, which put about 40 KB in the startup bundle of every app using the root export. It now loads the first time a comment carries a tag, or the account signer has no stored public key. Until then such a comment reads as not the account's, `useIsAccountComment` rerenders once the check has loaded, and a signature by the stored key is still recognized right away. The [API reference](../reference.md) states this. | Verified locally at `27b3ad8a`: 1,758 unit tests passed (six skipped), including tests that a signed or untagged comment loads nothing and that a tagged comment, or a signer without a stored public key, loads the check and is then recognized. Type-check, lint (warnings only), Knip and build passed. 5chan built against this build puts the check in its own lazily loaded chunk, and its startup app code is 39,878 bytes smaller on a first home visit and 39,872 on a board visit than with 0.4.1. The browser suites ran only in CI for the PR. The root export surface is unchanged, so V1-05 stays open. |
 | 2026-11-26 | V1-06 | 0.4.3 is a compatible dependency update with one fix ([#205](https://github.com/bitsocialnet/bitsocial-react-hooks/pull/205)): pkc-js 0.0.154 to 0.0.163, and `@noble/curves` and `@noble/hashes` 2.2.0 to 2.4.0, the versions pkc-js now pins, so apps keep one copy of each. pkc-js now checks every `author.wallets` entry as BSIP-22 defines it before a publication is sent: an invalid one stops the publication and rejects `publish()` with `ERR_AUTHOR_WALLET_PROOF_IS_INVALID`, which the publish actions and hooks report as a final error, and the built-in `eth` wallet passes it. A comment, vote, comment edit or moderation published with another signer, such as the documented anonymous comment, inherited the account's wallets, whose proofs name the account's key, so communities on pkc-js 0.0.155 or later rejected it; it now leaves them out unless its options pass `author.wallets`. The same pkc-js releases refuse records and publications carrying `_`-prefixed or object-member keys, add the community-issued `pseudonymityAuthorTag` to the CommentUpdate schema, keep a page fetch over RPC `fetching-ipfs` until it settles, fetch a page of a sort the instance has not seen instead of throwing, keep a community loaded by key on that key when its claimed name resolves to another, and migrate local community databases from DB_VERSION 46 to 49. The [API reference](../reference.md) states the wallet failure and the anonymous case. | Verified locally at `11d6a0fa`: 1,773 unit tests passed (six skipped) in the coverage run, including tests that replay pkc-js's wallet refusal (a stop with no `publishingState` change, then the rejection) for the five publish actions and hooks, and tests that a comment, vote, edit or moderation signed by another signer leaves out the account's wallets, four of which fail without the fix. Type-check, lint (warnings only), Knip and build passed. Before the fix, at the dependency commit, the mock (15 passed, one skipped), mock-content (6) and real (55) browser suites passed in Chromium, and the real suite also passed in Firefox, against a local test server on pkc-js 0.0.163, where comments published by generated accounts carried the built-in `eth` wallet and were accepted; they used the locally installed Playwright Chromium 1254 and Firefox 1509 builds, not the pinned 1194 and 1495, and passed in CI for `d92d2681`. No live network run hit the wallet refusal or the page fixes. The action contracts in V1-06 are unchanged, so V1-06 stays open. |
 | 2026-12-03 | V1-05, V1-06 | [0.5.0](https://github.com/bitsocialnet/bitsocial-react-hooks/pull/211) moves name resolution to the BSIP-13 registry through bso-resolver 0.2.0 and pkc-js 0.0.171. Apps migrate from the removed alias helpers to the current recorded name or a public key, as documented in the [client guide](../clients.md). | The candidate passed type-check, build and 1,801 unit tests (five skipped). Offline signed cases agreed with pkc-js on old suffixes, mixed case, exact names and ordinary key rotation. Results for the full CI and client checks are tracked in the PR. Export and action-contract criteria remain open. |
+| 2026-12-05 | V1-06 | 0.5.1 is a compatible fix ([#212](https://github.com/bitsocialnet/bitsocial-react-hooks/pull/212), closes [#152](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/152)): `importAccount` merges a backup of an account already on the device (same signing key) into that account, adding the comments, votes and edits it does not have, instead of adding a copy named with the next numeric suffix, and resolves to the added or updated account, as the [API reference](../reference.md) states. Vote and edit writes now run one at a time per account like comment writes, and `useAccountComments` and `author.previousCommentCid` order the history by time, since merged comments are appended after newer ones. Apps that predicted the copy's name select the returned account's name instead. | Verified locally at `c887795f`: 1,827 unit tests passed (five skipped), including merge tests that fail without their fixes (a comment, vote or deletion during the import, a vote written during the database merge, an edits load started before it); type-check, lint (warnings only) and build passed. CI results are in the PR. The other action contracts in V1-06 are unchanged, so V1-06 stays open. |
 
 0.1.64 compatibility correction (2026-10-31, V1-04): restored the open `Comment`, `PublishCommentOptions` and `CreateCommentOptions` aliases after 0.1.63 introduced weak-target assignment errors in 5chan. `CommentGalleryItem` and `UsePublishCommentOptions.gallery` remain available. The new consumer-compilation regression reproduces the incompatible scalar, array and publication-input assignments; it passes with the correction, as do the hooks build and 5chan type-check using the corrected declarations. Broader V1-04 criteria remain open.
 
@@ -4102,6 +4094,23 @@ Native references: [Codex hooks](https://learn.chatgpt.com/docs/hooks), [Claude 
 Source: https://github.com/bitsocialnet/bitsocial-react-hooks/blob/master/CHANGELOG.md
 
 ```markdown
+# [0.5.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.4.3...v0.5.0) (2026-12-03)
+
+
+* feat!: use the BSIP-13 registry and exact community names ([fb7be76](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/fb7be7698359a2f1c9d0bc2f0618066014c2e1b5)), closes [#207](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/207) [#208](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/208)
+
+
+### Features
+
+* **notifications:** add individual read, unread, and delete actions ([#210](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/210)) ([e32eef8](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/e32eef8801ff208295f5fe932d7fea637e50877b))
+
+
+### BREAKING CHANGES
+
+* Use the board's current recorded name or public key in app routes, subscriptions, and feeds. Old .eth aliases and the hooks helpers for combining them with .bso are removed. A comment signed under a different name does not belong to the current feed, even if the names shared a key. Upgrade and verify boards before rolling out updated clients, and provide archive links for older threads and replies.
+
+
+
 ## [0.4.3](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.4.2...v0.4.3) (2026-11-26)
 
 

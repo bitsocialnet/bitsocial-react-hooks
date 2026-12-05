@@ -31,6 +31,8 @@ import {
 } from "./utils";
 
 const accountEditsLoadPromises = new Map<string, Promise<void>>();
+// bumped when edits are merged into an account, so a load that read them before is read again
+const accountEditsLoadGenerations = new Map<string, number>();
 const accountNotificationsMutationQueues = new Map<string, Promise<unknown>>();
 const deletingNotificationAccountIds = new Set<string>();
 let resettingAccountNotificationsCount = 0;
@@ -584,9 +586,15 @@ export const ensureAccountEditsLoaded = async (accountId: string) => {
     return existingPromise;
   }
 
-  const loadPromise = accountsDatabase
+  const loadGeneration = accountEditsLoadGenerations.get(accountId) || 0;
+  const loadPromise: Promise<void> = accountsDatabase
     .getAccountEdits(accountId)
     .then((loadedAccountEdits) => {
+      // edits were merged into the account while loading, so read them again
+      if ((accountEditsLoadGenerations.get(accountId) || 0) !== loadGeneration) {
+        accountEditsLoadPromises.delete(accountId);
+        return ensureAccountEditsLoaded(accountId);
+      }
       accountsStore.setState(({ accountsEdits, accountsEditsLoaded }) => ({
         accountsEdits: {
           ...accountsEdits,
@@ -596,14 +604,34 @@ export const ensureAccountEditsLoaded = async (accountId: string) => {
       }));
     })
     .finally(() => {
-      accountEditsLoadPromises.delete(accountId);
+      if (accountEditsLoadPromises.get(accountId) === loadPromise) {
+        accountEditsLoadPromises.delete(accountId);
+      }
     });
   accountEditsLoadPromises.set(accountId, loadPromise);
   return loadPromise;
 };
 
+// internal accounts action: after edits were merged into an account's database, reload its edits
+// if they were loaded or are loading, and keep them lazy otherwise
+export const reloadAccountEditsAfterMerge = async (accountId: string) => {
+  accountEditsLoadGenerations.set(accountId, (accountEditsLoadGenerations.get(accountId) || 0) + 1);
+  const loadingPromise = accountEditsLoadPromises.get(accountId);
+  if (loadingPromise) {
+    return loadingPromise;
+  }
+  if (!accountsStore.getState().accountsEditsLoaded[accountId]) {
+    return;
+  }
+  accountsStore.setState(({ accountsEditsLoaded }) => ({
+    accountsEditsLoaded: { ...accountsEditsLoaded, [accountId]: false },
+  }));
+  return ensureAccountEditsLoaded(accountId);
+};
+
 export const resetLazyAccountHistoryLoaders = () => {
   accountEditsLoadPromises.clear();
+  accountEditsLoadGenerations.clear();
 };
 
 // internal accounts action: mark all of an account's unread notifications as read
