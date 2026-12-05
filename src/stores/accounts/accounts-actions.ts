@@ -895,8 +895,146 @@ export const setAccountsOrder = async (newOrderedAccountNames: string[]) => {
   accountsStore.setState({ accountIds });
 };
 
-export const importAccount = async (serializedAccount: string) => {
-  const { accounts, accountNamesToAccountIds, activeAccountId } = accountsStore.getState();
+// The account on this device with the backup's signing key, if any. Accounts that an older
+// version imported as copies share a key; the first in the accounts order is used.
+const getAccountWithSameSigner = (
+  accounts: Accounts,
+  accountIds: string[] | undefined,
+  importedAccount: Account,
+) => {
+  const importedPrivateKey = importedAccount?.signer?.privateKey;
+  if (!importedPrivateKey || typeof importedPrivateKey !== "string") {
+    return;
+  }
+  for (const accountId of accountIds?.length ? accountIds : Object.keys(accounts)) {
+    if (accounts[accountId]?.signer?.privateKey === importedPrivateKey) {
+      return accounts[accountId];
+    }
+  }
+};
+
+// Merge a backup of an account already on this device into it, so its history is not split
+// between two copies. The account's own name and settings stay as they are. New comments wait
+// in the append queue until the merged ones are in the store, so a comment published meanwhile
+// gets the index after them, the one the database gives it.
+const mergeImportedAccountHistory = (account: Account, imported: any) =>
+  queueAccountCommentAppend(account.id, async () => {
+    if (isAccountDeleted(account.id)) {
+      throw Error(`accountsActions.importAccount account '${account.id}' was deleted`);
+    }
+    const { mergedAccountComments, changedAccountVotes, changedAccountEditsSummary } =
+      await accountsDatabase.mergeAccountHistory(account.id, {
+        accountComments: imported.accountComments || [],
+        accountVotes: imported.accountVotes || [],
+        accountEdits: imported.accountEdits || [],
+      });
+    const accountEditsChanged = Object.keys(changedAccountEditsSummary).length > 0;
+    const accountEditsWereLoaded = accountsStore.getState().accountsEditsLoaded[account.id];
+
+    // patch only what the merge changed, so comments still publishing keep their live state and
+    // votes and edits published meanwhile stay
+    accountsStore.setState((state) => {
+      const accountComments = [...(state.accountsComments[account.id] || [])];
+      for (const mergedAccountComment of mergedAccountComments) {
+        const storedAccountComment = accountComments[mergedAccountComment.index];
+        if (mergedAccountComment.index >= accountComments.length) {
+          accountComments.push({ ...mergedAccountComment, index: accountComments.length });
+        } else if (
+          // a deletion during the merge can move rows; the database is right after a reload
+          !storedAccountComment?.cid &&
+          storedAccountComment?.timestamp === mergedAccountComment.timestamp
+        ) {
+          accountComments[mergedAccountComment.index] = mergedAccountComment;
+        }
+      }
+      return {
+        accountsComments: { ...state.accountsComments, [account.id]: accountComments },
+        accountsCommentsIndexes: {
+          ...state.accountsCommentsIndexes,
+          [account.id]: getAccountCommentsIndex(accountComments),
+        },
+        commentCidsToAccountsComments: getCommentCidsToAccountsComments({
+          ...state.accountsComments,
+          [account.id]: accountComments,
+        }),
+        accountsVotes: {
+          ...state.accountsVotes,
+          [account.id]: { ...state.accountsVotes[account.id], ...changedAccountVotes },
+        },
+        accountsEditsSummaries: {
+          ...state.accountsEditsSummaries,
+          [account.id]: {
+            ...state.accountsEditsSummaries[account.id],
+            ...changedAccountEditsSummary,
+          },
+        },
+        // loaded edits are reloaded below, keeping edits still being published
+        accountsEditsLoaded: {
+          ...state.accountsEditsLoaded,
+          [account.id]: accountEditsChanged ? false : state.accountsEditsLoaded[account.id],
+        },
+      };
+    });
+    if (accountEditsChanged && accountEditsWereLoaded) {
+      // the merge is saved, so a failed reload does not fail the import; the next use retries it
+      await accountsStore
+        .getState()
+        .accountsActionsInternal.ensureAccountEditsLoaded(account.id)
+        .catch((error: unknown) =>
+          log.error("accountsActions.importAccount ensureAccountEditsLoaded error", {
+            accountId: account.id,
+            error,
+          }),
+        );
+    }
+
+    log("accountsActions.importAccount merged into existing account", {
+      account,
+      mergedAccountComments,
+      changedAccountVotes,
+      changedAccountEditsSummary,
+    });
+    startUpdatingImportedAccountComments(account, mergedAccountComments);
+    return accountsStore.getState().accounts[account.id];
+  });
+
+// Match normal startup: refresh only the ten newest comments instead of opening a watcher
+// for the entire imported history at once.
+const startUpdatingImportedAccountComments = (
+  account: Account,
+  accountComments: AccountComment[],
+) => {
+  for (const { accountComment } of getInitAccountCommentsToUpdate({
+    [account.id]: accountComments,
+  })) {
+    accountsStore
+      .getState()
+      .accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(
+        accountComment,
+        account,
+        accountComment.index,
+      )
+      .catch((error: unknown) =>
+        log.error(
+          "accountsActions.importAccount startUpdatingAccountCommentOnCommentUpdateEvents error",
+          {
+            accountComment,
+            accountCommentIndex: accountComment.index,
+            importedAccount: account,
+            error,
+          },
+        ),
+      );
+  }
+};
+
+export const importAccount = async (serializedAccount: string): Promise<Account> => {
+  const {
+    accounts,
+    accountIds: orderedAccountIds,
+    accountNamesToAccountIds,
+    activeAccountId,
+  } = accountsStore.getState();
   assert(
     accounts && accountNamesToAccountIds && activeAccountId,
     `can't use accountsStore.accountActions before initialized`,
@@ -909,6 +1047,13 @@ export const importAccount = async (serializedAccount: string) => {
     imported?.account && imported?.account?.id && imported?.account?.name,
     `accountsActions.importAccount failed JSON.stringify json serializedAccount '${serializedAccount}'`,
   );
+
+  // A backup of an account already on this device (e.g. exported again from another device)
+  // updates that account instead of adding a copy with the same key.
+  const existingAccount = getAccountWithSameSigner(accounts, orderedAccountIds, imported.account);
+  if (existingAccount) {
+    return mergeImportedAccountHistory(existingAccount, imported);
+  }
 
   // add community roles already in communities store to imported account
   // TODO: add test to check if roles get added
@@ -924,7 +1069,7 @@ export const importAccount = async (serializedAccount: string) => {
     accountNameNumber++;
   }
 
-  // Always assign a new local id so importing the same backup cannot overwrite an existing account.
+  // Always assign a new local id so a backup cannot overwrite an existing account.
   const accountToImport = {
     ...accountGenerator.getDefaultAccountFields(),
     ...imported.account,
@@ -990,32 +1135,10 @@ export const importAccount = async (serializedAccount: string) => {
     accountEditsSummary,
   });
 
-  // Match normal startup: refresh only the ten newest comments instead of opening a watcher
-  // for the entire imported history at once.
-  for (const { accountComment } of getInitAccountCommentsToUpdate({
-    [newAccount.id]: accountComments,
-  })) {
-    accountsStore
-      .getState()
-      .accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(
-        accountComment,
-        newAccount,
-        accountComment.index,
-      )
-      .catch((error: unknown) =>
-        log.error(
-          "accountsActions.importAccount startUpdatingAccountCommentOnCommentUpdateEvents error",
-          {
-            accountComment,
-            accountCommentIndex: accountComment.index,
-            importedAccount: newAccount,
-            error,
-          },
-        ),
-      );
-  }
+  startUpdatingImportedAccountComments(newAccount, accountComments);
 
   // TODO: add options to only import private key, account settings, or include all account comments/votes history
+  return newAccount;
 };
 
 export const exportAccount = async (accountName?: string) => {
@@ -1448,7 +1571,10 @@ export const publishComment = async (
     .filter(
       (comment: AccountComment) =>
         !comment.author?.address || comment.author.address === account.author?.address,
-    );
+    )
+    // comments merged from a backup of the account are appended after newer ones, so order by time;
+    // the sort is stable, so comments with the same timestamp keep their order
+    .sort((a: AccountComment, b: AccountComment) => (a.timestamp || 0) - (b.timestamp || 0));
   const previousComment = accountCommentsWithCids[accountCommentsWithCids.length - 1];
   const author = { ...account.author };
   if (previousComment) {

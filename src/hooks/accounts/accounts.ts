@@ -658,6 +658,13 @@ export function useAccountComments(options?: UseAccountCommentsOptions): UseAcco
     if (filter) {
       scopedAccountComments = scopedAccountComments.filter(filter);
     }
+    // comments merged from a backup of the account are appended after newer ones, so the history
+    // is ordered by time; the sort is stable, so comments with the same timestamp keep their order
+    if (!(Array.isArray(commentIndices) && commentIndices.length > 0)) {
+      scopedAccountComments = [...scopedAccountComments].sort(
+        (a, b) => (a.timestamp || 0) - (b.timestamp || 0),
+      );
+    }
     if (accountHistorySortType === "new") {
       scopedAccountComments = [...scopedAccountComments].reverse();
     }

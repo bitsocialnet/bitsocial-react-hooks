@@ -280,7 +280,7 @@ deleteAccount(accountName: string)
 setAccount(account: Account)
 setActiveAccount(accountName: string)
 setAccountsOrder(accountNames: string[])
-importAccount(serializedAccount: string)
+importAccount(serializedAccount: string): Promise<Account> // a backup of an account already on this device (same signing key) merges its comments, votes and edits into that account instead of adding a copy; returns the added or updated account
 exportAccount(accountName: string): string // don't allow undefined to prevent catastrophic bugs
 deleteCommunity(communityAddress: string, accountName?: string) // also removes the community from that account's `account.communities`, so `useAccountCommunities` stops listing it
 deleteComment(commentCidOrAccountCommentIndex: string | number, accountName?: string): Promise<void>
@@ -1624,18 +1624,19 @@ const activeAccountName = activeAccount.name;
 // export active account, tell user to copy or download this json
 const activeAccountJson = await exportAccount();
 
-// import account
-await importAccount(activeAccountJson);
+// import account, e.g. on another device
+const importedAccount = await importAccount(activeAccountJson);
 
-// Importing the same identity again uses the next available numeric suffix.
-const importedAccountName = `${activeAccountName} 2`;
-const importedAccount = useAccount({ accountName: importedAccountName });
+// Importing a backup of an account that is already on this device, e.g. a newer export from
+// another device, adds the comments, votes and edits it doesn't have yet to that account and
+// returns it. It keeps its name and settings. A backup with another key adds an account, named
+// with the next available numeric suffix if its name is taken.
 
 // make imported account active account
-await setActiveAccount(importedAccountName);
+await setActiveAccount(importedAccount.name);
 
 // reorder the accounts list
-await setAccountsOrder([importedAccountName, activeAccountName]);
+await setAccountsOrder([importedAccount.name, activeAccountName]);
 ```
 
 #### View the status of a comment edit

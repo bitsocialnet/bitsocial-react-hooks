@@ -686,6 +686,9 @@ describe("accounts", () => {
         // account.pkc has been removed
         expect(exported?.account.pkc).toBe(undefined);
 
+        // a backup from another device: the pkc-js mock gives every account the same signer, and a
+        // backup with a key already on this device merges into that account instead
+        exported.account.signer = { ...exported.account.signer, privateKey: "another device key" };
         exported.account.author.name = "imported author name";
         exported.account.name = "imported account name";
         exported.account.id = "imported account id"; // this should get reset
@@ -769,6 +772,9 @@ describe("accounts", () => {
         expect(typeof exported?.account?.id).toBe("string");
         expect(typeof exported?.account?.signer?.privateKey).toBe("string");
 
+        // a backup from another device: the pkc-js mock gives every account the same signer, and a
+        // backup with a key already on this device merges into that account instead
+        exported.account.signer = { ...exported.account.signer, privateKey: "another device key" };
         exported.account.author.name = "imported author name";
         exported.account.id = "imported account id"; // this should get reset
         await act(async () => {
@@ -793,6 +799,9 @@ describe("accounts", () => {
         expect(typeof exported?.account?.id).toBe("string");
         expect(typeof exported?.account?.signer?.privateKey).toBe("string");
 
+        // a backup from another device: the pkc-js mock gives every account the same signer, and a
+        // backup with a key already on this device merges into that account instead
+        exported.account.signer = { ...exported.account.signer, privateKey: "another device key" };
         exported.account.name = "imported account name";
         await act(async () => {
           await rendered.result.current.importAccount(JSON.stringify(exported));
@@ -2730,6 +2739,38 @@ describe("accounts", () => {
 
       expect(rendered2.result.current.accountComments).toHaveLength(1);
       expect(rendered2.result.current.accountComments[0].timestamp).toBe(now - 100);
+    });
+
+    test("useAccountComments orders by time when merged older comments come after newer ones", () => {
+      const now = Math.floor(Date.now() / 1000);
+      const accountId = accountsStore.getState().activeAccountId!;
+      const accountComments = accountsStore.getState().accountsComments[accountId];
+      expect(accountComments.length).toBeGreaterThan(1);
+      // like a backup's older comments appended after this device's comments
+      accountsStore.setState((state: any) => ({
+        ...state,
+        accountsComments: {
+          ...state.accountsComments,
+          [accountId]: accountComments.map((accountComment: any, index: number) => ({
+            ...accountComment,
+            timestamp: now - index * 100,
+          })),
+        },
+      }));
+
+      const rendered2 = renderHook<any, any>(() => ({
+        newest: useAccountComments({ sortType: "new" }),
+        oldest: useAccountComments(),
+      }));
+
+      const newestTimestamps = rendered2.result.current.newest.accountComments.map(
+        ({ timestamp }: any) => timestamp,
+      );
+      expect(newestTimestamps).toEqual([...newestTimestamps].sort((a, b) => b - a));
+      const oldestTimestamps = rendered2.result.current.oldest.accountComments.map(
+        ({ timestamp }: any) => timestamp,
+      );
+      expect(oldestTimestamps).toEqual([...oldestTimestamps].sort((a, b) => a - b));
     });
 
     test("useAccountComments newerThan Infinity and missing commentCid keep compatibility", () => {
