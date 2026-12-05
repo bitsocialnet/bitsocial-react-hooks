@@ -929,14 +929,31 @@ const mergeImportedAccountHistory = (account: Account, imported: any) =>
       changedAccountVotes,
       changedAccountEditsSummary,
       error,
-    } = await accountsDatabase.mergeAccountHistory(account.id, {
-      accountComments: imported.accountComments || [],
-      accountVotes: imported.accountVotes || [],
-      accountEdits: imported.accountEdits || [],
-    });
+    } = await accountsDatabase.mergeAccountHistory(
+      account.id,
+      {
+        accountComments: imported.accountComments || [],
+        accountVotes: imported.accountVotes || [],
+        accountEdits: imported.accountEdits || [],
+      },
+      {
+        // runs before an edit queued after the merge is written, so that edit's summary update
+        // lands after this one
+        onEditsSummaryChanged: (changedAccountEditsSummary) =>
+          accountsStore.setState((state) => ({
+            accountsEditsSummaries: {
+              ...state.accountsEditsSummaries,
+              [account.id]: {
+                ...state.accountsEditsSummaries[account.id],
+                ...changedAccountEditsSummary,
+              },
+            },
+          })),
+      },
+    );
 
     // patch only what the merge changed, so comments still publishing keep their live state and
-    // votes and edits published meanwhile stay
+    // votes published meanwhile stay (the edits summary is patched in the edits write queue)
     const mergedAccountComments: AccountComment[] = [];
     accountsStore.setState((state) => {
       const accountComments = [...(state.accountsComments[account.id] || [])];
@@ -979,13 +996,6 @@ const mergeImportedAccountHistory = (account: Account, imported: any) =>
           [account.id]: accountComments,
         }),
         accountsVotes: { ...state.accountsVotes, [account.id]: accountVotes },
-        accountsEditsSummaries: {
-          ...state.accountsEditsSummaries,
-          [account.id]: {
-            ...state.accountsEditsSummaries[account.id],
-            ...changedAccountEditsSummary,
-          },
-        },
       };
     });
     if (Object.keys(changedAccountEditsSummary).length > 0) {

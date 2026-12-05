@@ -1471,49 +1471,63 @@ const getAccountEditMatchKey = (edit: any) =>
 
 // Appends the backup's edits this device does not have. Returns the edits summary of the targets
 // that got new edits.
-const mergeAccountEdits = (accountId: string, importedEdits: any[]) =>
+const mergeAccountEditsUnqueued = async (accountId: string, importedEdits: any[]) => {
+  const accountEditsDatabase = getAccountEditsDatabase(accountId);
+  await ensureAccountEditsDatabaseLayout(accountId);
+  const edits = await getDatabaseAsArray(accountEditsDatabase);
+  const storedLength = edits.length;
+  const indexesByMatchKey = createIndexesByKey(getAccountEditMatchKey);
+  edits.forEach(indexesByMatchKey.add);
+
+  const changedTargets = new Set<string>();
+  for (const importedEdit of importedEdits) {
+    if (
+      indexesByMatchKey
+        .get(importedEdit)
+        .some((index) => doesStoredAccountEditMatch(edits[index], importedEdit))
+    ) {
+      continue;
+    }
+    indexesByMatchKey.add(importedEdit, edits.length);
+    edits.push(importedEdit);
+    changedTargets.add(getAccountEditTarget(importedEdit as AccountEdit));
+  }
+  if (changedTargets.size === 0) {
+    // repair indexes an interrupted write left out of date
+    const storedTargetToIndices = await accountEditsDatabase.getItem(editsTargetToIndicesKey);
+    if (isEqual(storedTargetToIndices, rebuildEditsTargetIndexes(edits))) {
+      return {};
+    }
+    return (await persistAccountEditsIndexes(accountId, edits as AccountEdit[])).summary;
+  }
+
+  await writeMergedDatabaseRows(
+    accountEditsDatabase,
+    edits,
+    getIndexesFrom(storedLength, edits.length),
+    {},
+  );
+  const { summary } = await persistAccountEditsIndexes(accountId, edits as AccountEdit[]);
+  return Object.fromEntries(
+    [...changedTargets]
+      .filter((target) => summary[target])
+      .map((target) => [target, summary[target]]),
+  );
+};
+
+// onEditsSummaryChanged runs in the edits write queue, so the store gets the merged summaries
+// before an edit written after the merge updates them
+const mergeAccountEdits = (
+  accountId: string,
+  importedEdits: any[],
+  onEditsSummaryChanged?: (changedAccountEditsSummary: Record<string, any>) => void,
+) =>
   queueAccountEditsMutation(accountId, async () => {
-    const accountEditsDatabase = getAccountEditsDatabase(accountId);
-    await ensureAccountEditsDatabaseLayout(accountId);
-    const edits = await getDatabaseAsArray(accountEditsDatabase);
-    const storedLength = edits.length;
-    const indexesByMatchKey = createIndexesByKey(getAccountEditMatchKey);
-    edits.forEach(indexesByMatchKey.add);
-
-    const changedTargets = new Set<string>();
-    for (const importedEdit of importedEdits) {
-      if (
-        indexesByMatchKey
-          .get(importedEdit)
-          .some((index) => doesStoredAccountEditMatch(edits[index], importedEdit))
-      ) {
-        continue;
-      }
-      indexesByMatchKey.add(importedEdit, edits.length);
-      edits.push(importedEdit);
-      changedTargets.add(getAccountEditTarget(importedEdit as AccountEdit));
+    const changedAccountEditsSummary = await mergeAccountEditsUnqueued(accountId, importedEdits);
+    if (Object.keys(changedAccountEditsSummary).length > 0) {
+      onEditsSummaryChanged?.(changedAccountEditsSummary);
     }
-    if (changedTargets.size === 0) {
-      // repair indexes an interrupted write left out of date
-      const storedTargetToIndices = await accountEditsDatabase.getItem(editsTargetToIndicesKey);
-      if (isEqual(storedTargetToIndices, rebuildEditsTargetIndexes(edits))) {
-        return {};
-      }
-      return (await persistAccountEditsIndexes(accountId, edits as AccountEdit[])).summary;
-    }
-
-    await writeMergedDatabaseRows(
-      accountEditsDatabase,
-      edits,
-      getIndexesFrom(storedLength, edits.length),
-      {},
-    );
-    const { summary } = await persistAccountEditsIndexes(accountId, edits as AccountEdit[]);
-    return Object.fromEntries(
-      [...changedTargets]
-        .filter((target) => summary[target])
-        .map((target) => [target, summary[target]]),
-    );
+    return changedAccountEditsSummary;
   });
 
 /**
@@ -1523,12 +1537,18 @@ const mergeAccountEdits = (accountId: string, importedEdits: any[]) =>
  * when one fails, the others are still merged and returned with the error, for the caller to apply
  * before reporting it.
  */
-const mergeAccountHistory = async (accountId: string, accountHistory: ImportedAccountHistory) => {
+const mergeAccountHistory = async (
+  accountId: string,
+  accountHistory: ImportedAccountHistory,
+  {
+    onEditsSummaryChanged,
+  }: { onEditsSummaryChanged?: (summary: Record<string, any>) => void } = {},
+) => {
   const { storedComments, storedVotes, storedEdits } = getStoredAccountHistory(accountHistory);
   const [comments, votes, edits] = await Promise.allSettled([
     mergeAccountComments(accountId, storedComments),
     mergeAccountVotes(accountId, storedVotes),
-    mergeAccountEdits(accountId, storedEdits),
+    mergeAccountEdits(accountId, storedEdits, onEditsSummaryChanged),
   ]);
   const failure = [comments, votes, edits].find(
     (result): result is PromiseRejectedResult => result.status === "rejected",

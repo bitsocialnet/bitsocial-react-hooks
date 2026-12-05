@@ -3003,6 +3003,38 @@ describe("accounts-actions", () => {
         }
       });
 
+      test("keeps an edit published during the merge", async () => {
+        const { accountId, backup } = await getBackupOfAccount();
+        const accountName = accountsStore.getState().accounts[accountId].name;
+        const merge = holdMergeBeforeStore();
+        try {
+          await act(async () => {
+            const importing = accountsActions.importAccount(JSON.stringify(backup));
+            await merge.written;
+            // on the comment the backup has an edit of
+            await accountsActions.publishCommentEdit(
+              {
+                communityAddress: "board.bso",
+                commentCid: "made-there-1",
+                content: "edited here",
+                onChallenge: () => {},
+                onChallengeVerification: () => {},
+              },
+              accountName,
+            );
+            merge.release();
+            await importing;
+          });
+
+          expect(
+            accountsStore.getState().accountsEditsSummaries[accountId]["made-there-1"].content
+              .value,
+          ).toBe("edited here");
+        } finally {
+          merge.restore();
+        }
+      });
+
       test("applies the merged parts of the history before reporting a failed part", async () => {
         const { accountId, backup } = await getBackupOfAccount();
         const startUpdatingSpy = vi
