@@ -20,6 +20,8 @@ import { findLoadedCommentCommunity } from "../../lib/community-ref.js";
 import { backfillPublicationCommunityAddress, getCommentCommunityAddress, normalizePublicationOptionsForPkc, normalizePublicationOptionsForStore, } from "../../lib/pkc-compat.js";
 import { addShortAddressesToAccountComment, getAccountsCommentsIndexes, sanitizeStoredAccountComment, } from "./utils.js";
 const accountEditsLoadPromises = new Map();
+// bumped when edits are merged into an account, so a load that read them before is read again
+const accountEditsLoadGenerations = new Map();
 const accountNotificationsMutationQueues = new Map();
 const deletingNotificationAccountIds = new Set();
 let resettingAccountNotificationsCount = 0;
@@ -410,22 +412,47 @@ export const ensureAccountEditsLoaded = (accountId) => __awaiter(void 0, void 0,
     if (existingPromise) {
         return existingPromise;
     }
+    const loadGeneration = accountEditsLoadGenerations.get(accountId) || 0;
     const loadPromise = accountsDatabase
         .getAccountEdits(accountId)
         .then((loadedAccountEdits) => {
+        // edits were merged into the account while loading, so read them again
+        if ((accountEditsLoadGenerations.get(accountId) || 0) !== loadGeneration) {
+            accountEditsLoadPromises.delete(accountId);
+            return ensureAccountEditsLoaded(accountId);
+        }
         accountsStore.setState(({ accountsEdits, accountsEditsLoaded }) => ({
             accountsEdits: Object.assign(Object.assign({}, accountsEdits), { [accountId]: mergeLoadedAccountEdits(loadedAccountEdits, accountsEdits[accountId]) }),
             accountsEditsLoaded: Object.assign(Object.assign({}, accountsEditsLoaded), { [accountId]: true }),
         }));
     })
         .finally(() => {
-        accountEditsLoadPromises.delete(accountId);
+        if (accountEditsLoadPromises.get(accountId) === loadPromise) {
+            accountEditsLoadPromises.delete(accountId);
+        }
     });
     accountEditsLoadPromises.set(accountId, loadPromise);
     return loadPromise;
 });
+// internal accounts action: after edits were merged into an account's database, reload its edits
+// if they were loaded or are loading, and keep them lazy otherwise
+export const reloadAccountEditsAfterMerge = (accountId) => __awaiter(void 0, void 0, void 0, function* () {
+    accountEditsLoadGenerations.set(accountId, (accountEditsLoadGenerations.get(accountId) || 0) + 1);
+    const loadingPromise = accountEditsLoadPromises.get(accountId);
+    if (loadingPromise) {
+        return loadingPromise;
+    }
+    if (!accountsStore.getState().accountsEditsLoaded[accountId]) {
+        return;
+    }
+    accountsStore.setState(({ accountsEditsLoaded }) => ({
+        accountsEditsLoaded: Object.assign(Object.assign({}, accountsEditsLoaded), { [accountId]: false }),
+    }));
+    return ensureAccountEditsLoaded(accountId);
+});
 export const resetLazyAccountHistoryLoaders = () => {
     accountEditsLoadPromises.clear();
+    accountEditsLoadGenerations.clear();
 };
 // internal accounts action: mark all of an account's unread notifications as read
 export const markNotificationsAsRead = (account) => __awaiter(void 0, void 0, void 0, function* () {

@@ -1,3 +1,12 @@
+## [0.5.1](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.5.0...v0.5.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **accounts:** merge a backup of an account already on the device into it, and prepare 0.5.1 ([#212](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/212)) ([efed16b](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/efed16b01e18a86ab44a8b1b2cb48b4af349b28e))
+
+
+
 # [0.5.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.4.3...v0.5.0) (2026-12-03)
 
 

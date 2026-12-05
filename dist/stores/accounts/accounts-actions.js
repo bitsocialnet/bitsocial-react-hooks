@@ -29,7 +29,7 @@ import assert from "../../lib/assert.js";
 const log = Logger("bitsocial-react-hooks:accounts:stores");
 import * as accountsActionsInternal from "./accounts-actions-internal.js";
 import { backfillPublicationCommunityAddress, createPkcCommunity, createPkcCommunityEdit, getPkcCommunityAddresses, normalizeCommunityEditOptionsForPkc, normalizePublicationOptionsForStore, normalizePublicationOptionsForPkc, withPublishChallengeAnswersCompat, } from "../../lib/pkc-compat.js";
-import { getAccountCommentsIndex, getAccountCommunities, getCommentCidsToAccountsComments, COMMENT_MODERATION_AUTHOR_SUMMARY_KEY, getAccountEditPropertySummary, fetchCommentLinkDimensions, getAccountCommentDepth, getAccountCommentPostCid, addShortAddressesToAccountComment, sanitizeAccountCommentForState, sanitizeStoredAccountComment, getFreshestLoadedComment, getInitAccountCommentsToUpdate, } from "./utils.js";
+import { getAccountCommentsIndex, getAccountCommunities, getCommentCidsToAccountsComments, COMMENT_MODERATION_AUTHOR_SUMMARY_KEY, getAccountEditPropertySummary, fetchCommentLinkDimensions, getAccountCommentDepth, getAccountCommentPostCid, addShortAddressesToAccountComment, sanitizeAccountCommentForState, sanitizeStoredAccountComment, getFreshestLoadedComment, getInitAccountCommentsToUpdate, isSameAccountComment, } from "./utils.js";
 import isEqual from "../../lib/is-equal.js";
 import { v4 as uuid } from "uuid";
 import utils from "../../lib/utils/index.js";
@@ -679,9 +679,118 @@ export const setAccountsOrder = (newOrderedAccountNames) => __awaiter(void 0, vo
     yield accountsDatabase.accountsMetadataDatabase.setItem("accountIds", accountIds);
     accountsStore.setState({ accountIds });
 });
+// The account on this device with the backup's signing key, if any. Accounts that an older
+// version imported as copies share a key; the first in the accounts order is used.
+const getAccountWithSameSigner = (accounts, accountIds, importedAccount) => {
+    var _a, _b, _c;
+    const importedPrivateKey = (_a = importedAccount === null || importedAccount === void 0 ? void 0 : importedAccount.signer) === null || _a === void 0 ? void 0 : _a.privateKey;
+    if (!importedPrivateKey || typeof importedPrivateKey !== "string") {
+        return;
+    }
+    for (const accountId of (accountIds === null || accountIds === void 0 ? void 0 : accountIds.length) ? accountIds : Object.keys(accounts)) {
+        if (((_c = (_b = accounts[accountId]) === null || _b === void 0 ? void 0 : _b.signer) === null || _c === void 0 ? void 0 : _c.privateKey) === importedPrivateKey) {
+            return accounts[accountId];
+        }
+    }
+};
+// Merge a backup of an account already on this device into it, so its history is not split
+// between two copies. The account's own name and settings stay as they are. New comments wait
+// in the append queue until the merged ones are in the store, so a comment published meanwhile
+// gets the index after them, the one the database gives it.
+const mergeImportedAccountHistory = (account, imported) => queueAccountCommentAppend(account.id, () => __awaiter(void 0, void 0, void 0, function* () {
+    if (isAccountDeleted(account.id)) {
+        throw Error(`accountsActions.importAccount account '${account.id}' was deleted`);
+    }
+    const { replacedAccountComments, appendedAccountComments, changedAccountVotes, changedAccountEditsSummary, error, } = yield accountsDatabase.mergeAccountHistory(account.id, {
+        accountComments: imported.accountComments || [],
+        accountVotes: imported.accountVotes || [],
+        accountEdits: imported.accountEdits || [],
+    }, {
+        // runs before an edit queued after the merge is written, so that edit's summary update
+        // lands after this one
+        onEditsSummaryChanged: (changedAccountEditsSummary) => accountsStore.setState((state) => ({
+            accountsEditsSummaries: Object.assign(Object.assign({}, state.accountsEditsSummaries), { [account.id]: Object.assign(Object.assign({}, state.accountsEditsSummaries[account.id]), changedAccountEditsSummary) }),
+        })),
+    });
+    // patch only what the merge changed, so comments still publishing keep their live state and
+    // votes published meanwhile stay (the edits summary is patched in the edits write queue)
+    const mergedAccountComments = [];
+    accountsStore.setState((state) => {
+        const accountComments = [...(state.accountsComments[account.id] || [])];
+        // a deletion during the merge moves rows, in the store at once and in the database after the
+        // merge, so a replaced row is found by what it is and appended rows go after the live rows
+        for (const replacedAccountComment of replacedAccountComments) {
+            const index = accountComments.findIndex((accountComment) => !(accountComment === null || accountComment === void 0 ? void 0 : accountComment.cid) && isSameAccountComment(accountComment, replacedAccountComment));
+            if (index !== -1) {
+                accountComments[index] = Object.assign(Object.assign({}, replacedAccountComment), { index });
+                mergedAccountComments.push(accountComments[index]);
+            }
+        }
+        for (const appendedAccountComment of appendedAccountComments) {
+            const index = accountComments.length;
+            accountComments.push(Object.assign(Object.assign({}, appendedAccountComment), { index }));
+            mergedAccountComments.push(accountComments[index]);
+        }
+        const accountVotes = Object.assign({}, state.accountsVotes[account.id]);
+        for (const [commentCid, { vote, previousVote }] of Object.entries(changedAccountVotes)) {
+            // a vote published during the import is newer than the backup's
+            const currentVote = accountVotes[commentCid];
+            if ((currentVote === null || currentVote === void 0 ? void 0 : currentVote.timestamp) === (previousVote === null || previousVote === void 0 ? void 0 : previousVote.timestamp) &&
+                (currentVote === null || currentVote === void 0 ? void 0 : currentVote.vote) === (previousVote === null || previousVote === void 0 ? void 0 : previousVote.vote)) {
+                accountVotes[commentCid] = vote;
+            }
+        }
+        return {
+            accountsComments: Object.assign(Object.assign({}, state.accountsComments), { [account.id]: accountComments }),
+            accountsCommentsIndexes: Object.assign(Object.assign({}, state.accountsCommentsIndexes), { [account.id]: getAccountCommentsIndex(accountComments) }),
+            commentCidsToAccountsComments: getCommentCidsToAccountsComments(Object.assign(Object.assign({}, state.accountsComments), { [account.id]: accountComments })),
+            accountsVotes: Object.assign(Object.assign({}, state.accountsVotes), { [account.id]: accountVotes }),
+        };
+    });
+    if (Object.keys(changedAccountEditsSummary).length > 0) {
+        // the merge is saved, so a failed reload does not fail the import; the next use retries it
+        yield accountsStore
+            .getState()
+            .accountsActionsInternal.reloadAccountEditsAfterMerge(account.id)
+            .catch((error) => log.error("accountsActions.importAccount reloadAccountEditsAfterMerge error", {
+            accountId: account.id,
+            error,
+        }));
+    }
+    log("accountsActions.importAccount merged into existing account", {
+        account,
+        mergedAccountComments,
+        changedAccountVotes,
+        changedAccountEditsSummary,
+        error,
+    });
+    startUpdatingImportedAccountComments(account, mergedAccountComments);
+    // the parts of the history that were merged are applied above, so the store matches the database
+    if (error) {
+        throw error;
+    }
+    return accountsStore.getState().accounts[account.id];
+}));
+// Match normal startup: refresh only the ten newest comments instead of opening a watcher
+// for the entire imported history at once.
+const startUpdatingImportedAccountComments = (account, accountComments) => {
+    for (const { accountComment } of getInitAccountCommentsToUpdate({
+        [account.id]: accountComments,
+    })) {
+        accountsStore
+            .getState()
+            .accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(accountComment, account, accountComment.index)
+            .catch((error) => log.error("accountsActions.importAccount startUpdatingAccountCommentOnCommentUpdateEvents error", {
+            accountComment,
+            accountCommentIndex: accountComment.index,
+            importedAccount: account,
+            error,
+        }));
+    }
+};
 export const importAccount = (serializedAccount) => __awaiter(void 0, void 0, void 0, function* () {
     var _a, _b, _c, _d;
-    const { accounts, accountNamesToAccountIds, activeAccountId } = accountsStore.getState();
+    const { accounts, accountIds: orderedAccountIds, accountNamesToAccountIds, activeAccountId, } = accountsStore.getState();
     assert(accounts && accountNamesToAccountIds && activeAccountId, `can't use accountsStore.accountActions before initialized`);
     let imported;
     try {
@@ -689,6 +798,12 @@ export const importAccount = (serializedAccount) => __awaiter(void 0, void 0, vo
     }
     catch (e) { }
     assert((imported === null || imported === void 0 ? void 0 : imported.account) && ((_a = imported === null || imported === void 0 ? void 0 : imported.account) === null || _a === void 0 ? void 0 : _a.id) && ((_b = imported === null || imported === void 0 ? void 0 : imported.account) === null || _b === void 0 ? void 0 : _b.name), `accountsActions.importAccount failed JSON.stringify json serializedAccount '${serializedAccount}'`);
+    // A backup of an account already on this device (e.g. exported again from another device)
+    // updates that account instead of adding a copy with the same key.
+    const existingAccount = getAccountWithSameSigner(accounts, orderedAccountIds, imported.account);
+    if (existingAccount) {
+        return mergeImportedAccountHistory(existingAccount, imported);
+    }
     // add community roles already in communities store to imported account
     // TODO: add test to check if roles get added
     const communities = getAccountCommunities(imported.account, communitiesStore.getState().communities);
@@ -699,7 +814,7 @@ export const importAccount = (serializedAccount) => __awaiter(void 0, void 0, vo
         imported.account.name = `${importedAccountName} ${accountNameNumber}`;
         accountNameNumber++;
     }
-    // Always assign a new local id so importing the same backup cannot overwrite an existing account.
+    // Always assign a new local id so a backup cannot overwrite an existing account.
     const accountToImport = Object.assign(Object.assign(Object.assign({}, accountGenerator.getDefaultAccountFields()), imported.account), { communities, id: uuid() });
     // Hydrate the imported identity once, then persist its history in bulk instead of replaying
     // every record through the single-publication write path.
@@ -748,22 +863,9 @@ export const importAccount = (serializedAccount) => __awaiter(void 0, void 0, vo
         accountVotes,
         accountEditsSummary,
     });
-    // Match normal startup: refresh only the ten newest comments instead of opening a watcher
-    // for the entire imported history at once.
-    for (const { accountComment } of getInitAccountCommentsToUpdate({
-        [newAccount.id]: accountComments,
-    })) {
-        accountsStore
-            .getState()
-            .accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(accountComment, newAccount, accountComment.index)
-            .catch((error) => log.error("accountsActions.importAccount startUpdatingAccountCommentOnCommentUpdateEvents error", {
-            accountComment,
-            accountCommentIndex: accountComment.index,
-            importedAccount: newAccount,
-            error,
-        }));
-    }
+    startUpdatingImportedAccountComments(newAccount, accountComments);
     // TODO: add options to only import private key, account settings, or include all account comments/votes history
+    return newAccount;
 });
 export const exportAccount = (accountName) => __awaiter(void 0, void 0, void 0, function* () {
     const { accounts, accountNamesToAccountIds, activeAccountId } = accountsStore.getState();
@@ -1056,7 +1158,10 @@ export const publishComment = (publishCommentOptions, accountName) => __awaiter(
         .filter((comment) => !comment.pseudonymityMode)
         // author can change his address, his previousCommentCid becomes invalid. hooks <= 0.1.51 replaced
         // the stored author with commentUpdate.author, so those comments have no author.address at all
-        .filter((comment) => { var _a, _b; return !((_a = comment.author) === null || _a === void 0 ? void 0 : _a.address) || comment.author.address === ((_b = account.author) === null || _b === void 0 ? void 0 : _b.address); });
+        .filter((comment) => { var _a, _b; return !((_a = comment.author) === null || _a === void 0 ? void 0 : _a.address) || comment.author.address === ((_b = account.author) === null || _b === void 0 ? void 0 : _b.address); })
+        // comments merged from a backup of the account are appended after newer ones, so order by time;
+        // the sort is stable, so comments with the same timestamp keep their order
+        .sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
     const previousComment = accountCommentsWithCids[accountCommentsWithCids.length - 1];
     const author = Object.assign({}, account.author);
     if (previousComment) {

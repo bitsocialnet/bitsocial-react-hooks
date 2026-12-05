@@ -66,7 +66,7 @@ declare const hooks: {
     setAccount: (account: import("./types.js").Account) => Promise<void>;
     setActiveAccount: (accountName: string) => Promise<void>;
     setAccountsOrder: (newOrderedAccountNames: string[]) => Promise<void>;
-    importAccount: (serializedAccount: string) => Promise<void>;
+    importAccount: (serializedAccount: string) => Promise<import("./types.js").Account>;
     exportAccount: (accountName?: string) => Promise<string>;
     deleteCommunity: (communityAddress: string, accountName?: string) => Promise<void>;
     useClientsStates: typeof useClientsStates;

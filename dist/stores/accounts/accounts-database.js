@@ -16,7 +16,7 @@ import isEqual from "../../lib/is-equal.js";
 import localForageLru from "../../lib/localforage-lru/index.js";
 import utils from "../../lib/utils/index.js";
 import { getDefaultChainProviders, getDefaultPkcOptions, overwritePkcOptions, } from "./account-generator.js";
-import { getAccountsEditsSummary, sanitizeStoredAccountComment } from "./utils.js";
+import { getAccountsEditsSummary, isSameAccountComment, sanitizeStoredAccountComment, } from "./utils.js";
 import { getPkcClientOptions, normalizeAccountProtocolConfig, withProtocolAliases, } from "../../lib/pkc-compat.js";
 import Logger from "@pkcprotocol/pkc-logger";
 const log = Logger("bitsocial-react-hooks:accounts:stores");
@@ -535,18 +535,25 @@ const ensureAccountCommentsDatabaseLayout = (accountId) => __awaiter(void 0, voi
     }
     yield accountCommentsLayoutMigrations[accountId];
 });
+const queueAccountMutation = (accountMutations, accountId, mutation) => {
+    const previousMutation = accountMutations[accountId] || Promise.resolve();
+    const queuedMutation = previousMutation.catch(() => { }).then(mutation);
+    accountMutations[accountId] = queuedMutation;
+    return queuedMutation;
+};
 // deleteAccountComment reads the rows, awaits, then writes them back moved down by one, and an
 // append writes at the length it read, so an account's comment writes run one at a time in call
 // order: a row written meanwhile would be overwritten or end up beyond the stored length. The
 // accounts store applies the deletion and moves its row indexes when deleteComment is called, so
 // call order matches the indexes the writes use.
 const accountCommentsMutations = {};
-const queueAccountCommentsMutation = (accountId, mutation) => {
-    const previousMutation = accountCommentsMutations[accountId] || Promise.resolve();
-    const queuedMutation = previousMutation.catch(() => { }).then(mutation);
-    accountCommentsMutations[accountId] = queuedMutation;
-    return queuedMutation;
-};
+const queueAccountCommentsMutation = (accountId, mutation) => queueAccountMutation(accountCommentsMutations, accountId, mutation);
+// a vote or an edit is appended at the length that was read and the indexes are rebuilt from the
+// rows that were read, so an account's vote writes, and its edit writes, also run one at a time
+const accountVotesMutations = {};
+const queueAccountVotesMutation = (accountId, mutation) => queueAccountMutation(accountVotesMutations, accountId, mutation);
+const accountEditsMutations = {};
+const queueAccountEditsMutation = (accountId, mutation) => queueAccountMutation(accountEditsMutations, accountId, mutation);
 const deleteAccountCommentUnqueued = (accountId, accountCommentIndex) => __awaiter(void 0, void 0, void 0, function* () {
     const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
     yield ensureAccountCommentsDatabaseLayout(accountId);
@@ -651,7 +658,7 @@ const ensureAccountVotesDatabaseLayout = (accountId) => __awaiter(void 0, void 0
         accountVotesDatabase.setItem(storageVersionKey, voteStorageVersion),
     ]);
 });
-const addAccountVote = (accountId, createVoteOptions) => __awaiter(void 0, void 0, void 0, function* () {
+const addAccountVoteUnqueued = (accountId, createVoteOptions) => __awaiter(void 0, void 0, void 0, function* () {
     assert((createVoteOptions === null || createVoteOptions === void 0 ? void 0 : createVoteOptions.commentCid) && typeof (createVoteOptions === null || createVoteOptions === void 0 ? void 0 : createVoteOptions.commentCid) === "string", `addAccountVote createVoteOptions.commentCid '${createVoteOptions === null || createVoteOptions === void 0 ? void 0 : createVoteOptions.commentCid}' not a string`);
     const accountVotesDatabase = getAccountVotesDatabase(accountId);
     yield ensureAccountVotesDatabaseLayout(accountId);
@@ -666,6 +673,7 @@ const addAccountVote = (accountId, createVoteOptions) => __awaiter(void 0, void 
         accountVotesDatabase.setItem("length", length + 1),
     ]);
 });
+const addAccountVote = (accountId, createVoteOptions) => queueAccountVotesMutation(accountId, () => addAccountVoteUnqueued(accountId, createVoteOptions));
 const getAccountVotes = (accountId) => __awaiter(void 0, void 0, void 0, function* () {
     const accountVotesDatabase = getAccountVotesDatabase(accountId);
     yield ensureAccountVotesDatabaseLayout(accountId);
@@ -822,7 +830,7 @@ const ensureAccountEditsDatabaseLayout = (accountId) => __awaiter(void 0, void 0
     yield Promise.all(duplicateKeysToDelete.map((key) => accountEditsDatabase.removeItem(key)));
     yield persistAccountEditsIndexes(accountId, edits);
 });
-const addAccountEdit = (accountId, createEditOptions) => __awaiter(void 0, void 0, void 0, function* () {
+const addAccountEditUnqueued = (accountId, createEditOptions) => __awaiter(void 0, void 0, void 0, function* () {
     const editTarget = getAccountEditTarget(createEditOptions);
     assert(typeof editTarget === "string", `addAccountEdit target '${editTarget}' not a string`);
     const accountEditsDatabase = getAccountEditsDatabase(accountId);
@@ -838,10 +846,11 @@ const addAccountEdit = (accountId, createEditOptions) => __awaiter(void 0, void 
     ]);
     yield persistAccountEditsIndexes(accountId, existingEdits);
 });
+const addAccountEdit = (accountId, createEditOptions) => queueAccountEditsMutation(accountId, () => addAccountEditUnqueued(accountId, createEditOptions));
 const doesStoredAccountEditMatch = (storedAccountEdit, targetStoredAccountEdit) => (storedAccountEdit === null || storedAccountEdit === void 0 ? void 0 : storedAccountEdit.clientId) && (targetStoredAccountEdit === null || targetStoredAccountEdit === void 0 ? void 0 : targetStoredAccountEdit.clientId)
     ? storedAccountEdit.clientId === targetStoredAccountEdit.clientId
     : isEqual(storedAccountEdit, targetStoredAccountEdit);
-const deleteAccountEdit = (accountId, editToDelete) => __awaiter(void 0, void 0, void 0, function* () {
+const deleteAccountEditUnqueued = (accountId, editToDelete) => __awaiter(void 0, void 0, void 0, function* () {
     const editTarget = getAccountEditTarget(editToDelete);
     assert(typeof editTarget === "string", `deleteAccountEdit target '${editTarget}' not a string`);
     const accountEditsDatabase = getAccountEditsDatabase(accountId);
@@ -869,6 +878,7 @@ const deleteAccountEdit = (accountId, editToDelete) => __awaiter(void 0, void 0,
     yield persistAccountEditsIndexes(accountId, nextItems);
     return deletedEdit;
 });
+const deleteAccountEdit = (accountId, editToDelete) => queueAccountEditsMutation(accountId, () => deleteAccountEditUnqueued(accountId, editToDelete));
 const getAccountEdits = (accountId) => __awaiter(void 0, void 0, void 0, function* () {
     const accountEditsDatabase = getAccountEditsDatabase(accountId);
     yield ensureAccountEditsDatabaseLayout(accountId);
@@ -908,21 +918,25 @@ const getAccountsEditsSummaries = (accountIds) => __awaiter(void 0, void 0, void
     const accountsEditsSummaries = yield Promise.all(accountIds.map((accountId) => getAccountEditsSummary(accountId)));
     return Object.fromEntries(accountIds.map((accountId, index) => [accountId, accountsEditsSummaries[index]]));
 });
+// Sanitize history records from a backup the same way the single-record write paths do.
+const getStoredAccountHistory = ({ accountComments = [], accountVotes = [], accountEdits = [], }) => ({
+    storedComments: accountComments.map((comment) => sanitizeStoredAccountComment(comment)),
+    storedVotes: accountVotes.map((vote) => {
+        assert((vote === null || vote === void 0 ? void 0 : vote.commentCid) && typeof vote.commentCid === "string", `addAccountVote createVoteOptions.commentCid '${vote === null || vote === void 0 ? void 0 : vote.commentCid}' not a string`);
+        return removeFunctionsAndSensitiveFields(vote);
+    }),
+    storedEdits: accountEdits.map((edit) => {
+        const editTarget = getAccountEditTarget(edit);
+        assert(typeof editTarget === "string", `addAccountEdit target '${editTarget}' not a string`);
+        return removeFunctionsAndSensitiveFields(edit);
+    }),
+});
 /**
  * Replaces all comments, votes, and edits for an account. If any store replacement fails,
  * every history store is restored to its exact pre-call state before the error is rethrown.
  */
-const importAccountHistory = (accountId_1, _a) => __awaiter(void 0, [accountId_1, _a], void 0, function* (accountId, { accountComments = [], accountVotes = [], accountEdits = [], }) {
-    const storedComments = accountComments.map((comment) => sanitizeStoredAccountComment(comment));
-    const storedVotes = accountVotes.map((vote) => {
-        assert((vote === null || vote === void 0 ? void 0 : vote.commentCid) && typeof vote.commentCid === "string", `addAccountVote createVoteOptions.commentCid '${vote === null || vote === void 0 ? void 0 : vote.commentCid}' not a string`);
-        return removeFunctionsAndSensitiveFields(vote);
-    });
-    const storedEdits = accountEdits.map((edit) => {
-        const editTarget = getAccountEditTarget(edit);
-        assert(typeof editTarget === "string", `addAccountEdit target '${editTarget}' not a string`);
-        return removeFunctionsAndSensitiveFields(edit);
-    });
+const importAccountHistory = (accountId, accountHistory) => __awaiter(void 0, void 0, void 0, function* () {
+    const { storedComments, storedVotes, storedEdits } = getStoredAccountHistory(accountHistory);
     const latestVoteIndexByCommentCid = rebuildVotesLatestIndex(storedVotes);
     const editTargetToIndices = rebuildEditsTargetIndexes(storedEdits);
     const accountEditsSummary = getAccountsEditsSummary(Object.fromEntries(Object.entries(editTargetToIndices).map(([target, indices]) => [
@@ -970,6 +984,204 @@ const importAccountHistory = (accountId_1, _a) => __awaiter(void 0, [accountId_1
         accountEditsSummary,
     };
 });
+// Groups the indexes of records by a key, to compare a backup's record only with the stored
+// records that can match it instead of with every stored record.
+const createIndexesByKey = (getKey) => {
+    const indexesByKey = new Map();
+    return {
+        add: (item, index) => {
+            const key = getKey(item);
+            const indexes = indexesByKey.get(key);
+            if (indexes)
+                indexes.push(index);
+            else
+                indexesByKey.set(key, [index]);
+        },
+        get: (item) => indexesByKey.get(getKey(item)) || [],
+    };
+};
+// Writes the rows a merge appended or replaced, then the length, then the indexes, so an interrupted
+// write leaves the stored rows whole and no index pointing beyond the stored length. The next merge
+// repairs indexes left out of date.
+const writeMergedDatabaseRows = (database, rows, changedIndexes, metadata) => __awaiter(void 0, void 0, void 0, function* () {
+    yield Promise.all(changedIndexes.map((index) => database.setItem(String(index), rows[index])));
+    yield database.setItem("length", rows.length);
+    yield Promise.all(Object.entries(metadata).map(([key, value]) => database.setItem(key, value)));
+});
+const getIndexesFrom = (start, end) => Array.from({ length: Math.max(end - start, 0) }, (_, i) => start + i);
+// comments published at the same time and place, the ones isSameAccountComment compares
+const getAccountCommentMatchKey = (comment) => `${comment === null || comment === void 0 ? void 0 : comment.timestamp}|${comment === null || comment === void 0 ? void 0 : comment.communityAddress}|${comment === null || comment === void 0 ? void 0 : comment.parentCid}`;
+// Stored comments keep their indexes, so pending publications and pending-comment routes that refer
+// to an index stay valid; new comments are appended, and a stored comment without a cid takes the
+// backup's copy that has one.
+const mergeAccountComments = (accountId, importedComments) => queueAccountCommentsMutation(accountId, () => __awaiter(void 0, void 0, void 0, function* () {
+    var _a;
+    const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
+    yield ensureAccountCommentsDatabaseLayout(accountId);
+    const comments = yield getDatabaseAsArray(accountCommentsDatabase);
+    const storedLength = comments.length;
+    const indexesByMatchKey = createIndexesByKey(getAccountCommentMatchKey);
+    comments.forEach(indexesByMatchKey.add);
+    const cids = new Set(comments.map((comment) => comment === null || comment === void 0 ? void 0 : comment.cid).filter(Boolean));
+    const replacedIndexes = [];
+    for (const importedComment of importedComments) {
+        if ((importedComment === null || importedComment === void 0 ? void 0 : importedComment.cid) && cids.has(importedComment.cid)) {
+            continue;
+        }
+        const index = indexesByMatchKey
+            .get(importedComment)
+            .find((index) => isSameAccountComment(comments[index], importedComment));
+        if (index === undefined) {
+            indexesByMatchKey.add(importedComment, comments.length);
+            comments.push(importedComment);
+        }
+        else if (!((_a = comments[index]) === null || _a === void 0 ? void 0 : _a.cid) && (importedComment === null || importedComment === void 0 ? void 0 : importedComment.cid)) {
+            comments[index] = importedComment;
+            if (index < storedLength)
+                replacedIndexes.push(index);
+        }
+        if (importedComment === null || importedComment === void 0 ? void 0 : importedComment.cid)
+            cids.add(importedComment.cid);
+    }
+    const appendedIndexes = getIndexesFrom(storedLength, comments.length);
+    if (replacedIndexes.length > 0 || appendedIndexes.length > 0) {
+        yield writeMergedDatabaseRows(accountCommentsDatabase, comments, [...replacedIndexes, ...appendedIndexes], {});
+    }
+    const getAccountComment = (index) => (Object.assign(Object.assign({}, comments[index]), { index, accountId }));
+    return {
+        replacedAccountComments: replacedIndexes.map(getAccountComment),
+        appendedAccountComments: appendedIndexes.map(getAccountComment),
+    };
+}));
+const getAccountVoteMatchKey = (vote) => `${vote === null || vote === void 0 ? void 0 : vote.commentCid}|${vote === null || vote === void 0 ? void 0 : vote.timestamp}|${vote === null || vote === void 0 ? void 0 : vote.vote}`;
+// The latest vote on a comment is the last one appended: when a vote's publication fails, the
+// earlier vote is appended again with its older timestamp. So a backup's latest vote replaces the
+// stored one only if this device does not have it yet and it is newer, and a comment's latest vote
+// is appended again when a vote from the backup lands after it. Returns the votes that are now the
+// latest on their comment, with the ones they replace.
+const mergeAccountVotes = (accountId, importedVotes) => queueAccountVotesMutation(accountId, () => __awaiter(void 0, void 0, void 0, function* () {
+    var _a, _b, _c;
+    const accountVotesDatabase = getAccountVotesDatabase(accountId);
+    yield ensureAccountVotesDatabaseLayout(accountId);
+    const votes = yield getDatabaseAsArray(accountVotesDatabase);
+    const storedLength = votes.length;
+    // the latest vote on each comment is the last one appended, so the rows are the source of truth;
+    // a stored index that disagrees was left by an interrupted write and is rewritten
+    const storedLatestIndexByCommentCid = rebuildVotesLatestIndex(votes);
+    const storedIndexIsCurrent = isEqual(yield accountVotesDatabase.getItem(votesLatestIndexKey), storedLatestIndexByCommentCid);
+    const indexesByMatchKey = createIndexesByKey(getAccountVoteMatchKey);
+    votes.forEach(indexesByMatchKey.add);
+    const mergedIndexes = importedVotes.map((importedVote) => {
+        const index = indexesByMatchKey
+            .get(importedVote)
+            .find((index) => isEqual(votes[index], importedVote));
+        if (index !== undefined) {
+            return index;
+        }
+        indexesByMatchKey.add(importedVote, votes.length);
+        votes.push(importedVote);
+        return votes.length - 1;
+    });
+    if (votes.length === storedLength) {
+        if (!storedIndexIsCurrent) {
+            yield accountVotesDatabase.setItem(votesLatestIndexKey, storedLatestIndexByCommentCid);
+        }
+        return {};
+    }
+    const latestIndexByCommentCid = Object.assign({}, storedLatestIndexByCommentCid);
+    for (const [commentCid, importedIndex] of Object.entries(rebuildVotesLatestIndex(importedVotes))) {
+        const index = mergedIndexes[importedIndex];
+        const storedIndex = latestIndexByCommentCid[commentCid];
+        if (index >= storedLength &&
+            (storedIndex === undefined ||
+                (((_a = votes[index]) === null || _a === void 0 ? void 0 : _a.timestamp) || 0) > (((_b = votes[storedIndex]) === null || _b === void 0 ? void 0 : _b.timestamp) || 0))) {
+            latestIndexByCommentCid[commentCid] = index;
+        }
+    }
+    const lastIndexByCommentCid = rebuildVotesLatestIndex(votes);
+    const changedAccountVotes = {};
+    for (const commentCid of new Set(votes.slice(storedLength).map((vote) => vote.commentCid))) {
+        const latestIndex = (_c = latestIndexByCommentCid[commentCid]) !== null && _c !== void 0 ? _c : lastIndexByCommentCid[commentCid];
+        latestIndexByCommentCid[commentCid] = latestIndex;
+        if (latestIndex !== lastIndexByCommentCid[commentCid]) {
+            votes.push(votes[latestIndex]);
+            latestIndexByCommentCid[commentCid] = votes.length - 1;
+        }
+        const previousVote = votes[storedLatestIndexByCommentCid[commentCid]];
+        if (!isEqual(votes[latestIndex], previousVote)) {
+            changedAccountVotes[commentCid] = { vote: votes[latestIndex], previousVote };
+        }
+    }
+    yield writeMergedDatabaseRows(accountVotesDatabase, votes, getIndexesFrom(storedLength, votes.length), { [votesLatestIndexKey]: latestIndexByCommentCid, [storageVersionKey]: voteStorageVersion });
+    return changedAccountVotes;
+}));
+const getAccountEditMatchKey = (edit) => (edit === null || edit === void 0 ? void 0 : edit.clientId) ? `clientId|${edit.clientId}` : `${getAccountEditTarget(edit)}|${edit === null || edit === void 0 ? void 0 : edit.timestamp}`;
+// Appends the backup's edits this device does not have. Returns the edits summary of the targets
+// that got new edits.
+const mergeAccountEditsUnqueued = (accountId, importedEdits) => __awaiter(void 0, void 0, void 0, function* () {
+    const accountEditsDatabase = getAccountEditsDatabase(accountId);
+    yield ensureAccountEditsDatabaseLayout(accountId);
+    const edits = yield getDatabaseAsArray(accountEditsDatabase);
+    const storedLength = edits.length;
+    const indexesByMatchKey = createIndexesByKey(getAccountEditMatchKey);
+    edits.forEach(indexesByMatchKey.add);
+    const changedTargets = new Set();
+    for (const importedEdit of importedEdits) {
+        if (indexesByMatchKey
+            .get(importedEdit)
+            .some((index) => doesStoredAccountEditMatch(edits[index], importedEdit))) {
+            continue;
+        }
+        indexesByMatchKey.add(importedEdit, edits.length);
+        edits.push(importedEdit);
+        changedTargets.add(getAccountEditTarget(importedEdit));
+    }
+    if (changedTargets.size === 0) {
+        // repair indexes an interrupted write left out of date
+        const storedTargetToIndices = yield accountEditsDatabase.getItem(editsTargetToIndicesKey);
+        if (isEqual(storedTargetToIndices, rebuildEditsTargetIndexes(edits))) {
+            return {};
+        }
+        return (yield persistAccountEditsIndexes(accountId, edits)).summary;
+    }
+    yield writeMergedDatabaseRows(accountEditsDatabase, edits, getIndexesFrom(storedLength, edits.length), {});
+    const { summary } = yield persistAccountEditsIndexes(accountId, edits);
+    return Object.fromEntries([...changedTargets]
+        .filter((target) => summary[target])
+        .map((target) => [target, summary[target]]));
+});
+// onEditsSummaryChanged runs in the edits write queue, so the store gets the merged summaries
+// before an edit written after the merge updates them
+const mergeAccountEdits = (accountId, importedEdits, onEditsSummaryChanged) => queueAccountEditsMutation(accountId, () => __awaiter(void 0, void 0, void 0, function* () {
+    const changedAccountEditsSummary = yield mergeAccountEditsUnqueued(accountId, importedEdits);
+    if (Object.keys(changedAccountEditsSummary).length > 0) {
+        onEditsSummaryChanged === null || onEditsSummaryChanged === void 0 ? void 0 : onEditsSummaryChanged(changedAccountEditsSummary);
+    }
+    return changedAccountEditsSummary;
+}));
+/**
+ * Adds the comments, votes, and edits of a backup of the same account to its history, skipping
+ * records it already has and writing only what changes. Each history store is merged in its
+ * account's write queue, so writes made meanwhile are not lost. The stores are merged separately:
+ * when one fails, the others are still merged and returned with the error, for the caller to apply
+ * before reporting it.
+ */
+const mergeAccountHistory = (accountId_1, accountHistory_1, ...args_1) => __awaiter(void 0, [accountId_1, accountHistory_1, ...args_1], void 0, function* (accountId, accountHistory, { onEditsSummaryChanged, } = {}) {
+    const { storedComments, storedVotes, storedEdits } = getStoredAccountHistory(accountHistory);
+    const [comments, votes, edits] = yield Promise.allSettled([
+        mergeAccountComments(accountId, storedComments),
+        mergeAccountVotes(accountId, storedVotes),
+        mergeAccountEdits(accountId, storedEdits, onEditsSummaryChanged),
+    ]);
+    const failure = [comments, votes, edits].find((result) => result.status === "rejected");
+    return {
+        replacedAccountComments: comments.status === "fulfilled" ? comments.value.replacedAccountComments : [],
+        appendedAccountComments: comments.status === "fulfilled" ? comments.value.appendedAccountComments : [],
+        changedAccountVotes: votes.status === "fulfilled" ? votes.value : {},
+        changedAccountEditsSummary: edits.status === "fulfilled" ? edits.value : {},
+        error: failure === null || failure === void 0 ? void 0 : failure.reason,
+    };
+});
 const database = {
     accountsDatabase,
     accountsMetadataDatabase,
@@ -1001,6 +1213,7 @@ const database = {
     addAccountEdit,
     deleteAccountEdit,
     importAccountHistory,
+    mergeAccountHistory,
     accountVersion,
     migrate,
     getAccountsDatabaseName,

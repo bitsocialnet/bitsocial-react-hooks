@@ -18,6 +18,7 @@ interface CommentLinkDimensions {
     linkHtmlTagName?: "img" | "video" | "audio";
 }
 export declare const fetchCommentLinkDimensions: (link: string) => Promise<CommentLinkDimensions>;
+export declare const isSameAccountComment: (comment: any, otherComment: any) => boolean;
 export declare const getInitAccountCommentsToUpdate: (accountsComments: AccountsComments) => {
     accountComment: AccountComment;
     accountId: string;

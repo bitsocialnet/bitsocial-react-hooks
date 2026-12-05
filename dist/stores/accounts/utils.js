@@ -369,6 +369,20 @@ export const fetchCommentLinkDimensions = (link) => __awaiter(void 0, void 0, vo
         return {};
     }
 });
+// The same account comment can be in two histories with or without a cid: published on one device,
+// and still pending or failed on the other. Without a cid on both sides, it is the comment published
+// at the same time and place with the same signed fields; an edit changes the content and keeps the
+// signed one in original, which leaves out a field the comment was signed without.
+const getSignedCommentField = (comment, field) => (comment === null || comment === void 0 ? void 0 : comment.original) ? comment.original[field] : comment === null || comment === void 0 ? void 0 : comment[field];
+export const isSameAccountComment = (comment, otherComment) => (comment === null || comment === void 0 ? void 0 : comment.cid) && (otherComment === null || otherComment === void 0 ? void 0 : otherComment.cid)
+    ? comment.cid === otherComment.cid
+    : (comment === null || comment === void 0 ? void 0 : comment.timestamp) === (otherComment === null || otherComment === void 0 ? void 0 : otherComment.timestamp) &&
+        (comment === null || comment === void 0 ? void 0 : comment.communityAddress) === (otherComment === null || otherComment === void 0 ? void 0 : otherComment.communityAddress) &&
+        (comment === null || comment === void 0 ? void 0 : comment.parentCid) === (otherComment === null || otherComment === void 0 ? void 0 : otherComment.parentCid) &&
+        getSignedCommentField(comment, "content") ===
+            getSignedCommentField(otherComment, "content") &&
+        getSignedCommentField(comment, "title") === getSignedCommentField(otherComment, "title") &&
+        getSignedCommentField(comment, "link") === getSignedCommentField(otherComment, "link");
 export const getInitAccountCommentsToUpdate = (accountsComments) => {
     const accountCommentsToUpdate = [];
     for (const accountId in accountsComments) {

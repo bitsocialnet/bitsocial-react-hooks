@@ -4,6 +4,11 @@ export declare const replaceDatabaseArraysWithRollback: (replacements: {
     items: any[];
     metadata: Record<string, any>;
 }[]) => Promise<void>;
+type ImportedAccountHistory = {
+    accountComments?: Comment[];
+    accountVotes?: CreateCommentOptions[];
+    accountEdits?: CreateCommentOptions[];
+};
 declare const database: {
     accountsDatabase: LocalForage;
     accountsMetadataDatabase: LocalForage;
@@ -38,16 +43,24 @@ declare const database: {
     getAccountEditsSummary: (accountId: string) => Promise<AccountEditsSummary>;
     addAccountEdit: (accountId: string, createEditOptions: CreateCommentOptions) => Promise<void>;
     deleteAccountEdit: (accountId: string, editToDelete: CreateCommentOptions) => Promise<boolean>;
-    importAccountHistory: (accountId: string, { accountComments, accountVotes, accountEdits, }: {
-        accountComments?: Comment[];
-        accountVotes?: CreateCommentOptions[];
-        accountEdits?: CreateCommentOptions[];
-    }) => Promise<{
+    importAccountHistory: (accountId: string, accountHistory: ImportedAccountHistory) => Promise<{
         accountComments: any[];
         accountVotes: {
             [k: string]: Record<string, any>;
         };
         accountEditsSummary: AccountEditsSummary;
+    }>;
+    mergeAccountHistory: (accountId: string, accountHistory: ImportedAccountHistory, { onEditsSummaryChanged, }?: {
+        onEditsSummaryChanged?: (summary: Record<string, any>) => void;
+    }) => Promise<{
+        replacedAccountComments: any[];
+        appendedAccountComments: any[];
+        changedAccountVotes: Record<string, {
+            vote: any;
+            previousVote: any;
+        }>;
+        changedAccountEditsSummary: AccountEditsSummary;
+        error: any;
     }>;
     accountVersion: number;
     migrate: () => Promise<void>;
