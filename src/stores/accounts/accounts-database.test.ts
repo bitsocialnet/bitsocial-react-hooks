@@ -1583,6 +1583,35 @@ describe("accounts-database", () => {
       ).toEqual(["edited-there", "edited-here"]);
     });
 
+    test("matches a comment signed without content and edited to add it with its pending copy", async () => {
+      const acc = makeAccount({ id: "merge-edited-link", name: "MergeEditedLink" });
+      await accountsDatabase.addAccount(acc);
+      await accountsDatabase.importAccountHistory(acc.id, {
+        accountComments: [
+          {
+            cid: "link-post",
+            communityAddress: "board.bso",
+            link: "https://example.com/a.png",
+            content: "added later",
+            timestamp: 4,
+            edit: { content: "added later" },
+            original: { link: "https://example.com/a.png" },
+          },
+        ] as any,
+      });
+
+      const merged = await accountsDatabase.mergeAccountHistory(acc.id, {
+        accountComments: [
+          { communityAddress: "board.bso", link: "https://example.com/a.png", timestamp: 4 },
+        ] as any,
+      });
+
+      expect(merged.appendedAccountComments).toEqual([]);
+      expect(
+        (await accountsDatabase.getAccountComments(acc.id)).map(({ cid }: any) => cid),
+      ).toEqual(["link-post"]);
+    });
+
     test("keeps distinct comments published in the same second", async () => {
       const acc = makeAccount({ id: "merge-same-second", name: "MergeSameSecond" });
       await accountsDatabase.addAccount(acc);
