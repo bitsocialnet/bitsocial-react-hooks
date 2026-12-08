@@ -100,7 +100,7 @@ describe("accounts-store", () => {
     test("initializeAccountsStore catch when startUpdatingAccountCommentOnCommentUpdateEvents rejects", async () => {
       await testUtils.resetDatabasesAndStores();
       await accountsStore.getState().accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "for-init-err",
         onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
         onChallengeVerification: () => {},

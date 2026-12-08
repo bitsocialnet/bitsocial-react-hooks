@@ -62,7 +62,7 @@ for (const signal of ["SIGINT", "SIGTERM"]) {
   });
   console.log("community created");
 
-  // tests can cause community errors, e.g. changing name to wrong .eth
+  // tests can cause community errors, e.g. changing name to wrong .bso
   community.on("error", console.log);
 
   console.log("starting community...");

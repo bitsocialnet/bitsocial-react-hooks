@@ -199,7 +199,7 @@ describe("comments", () => {
     test("useComment forwards community identifiers to pkc.createComment", async () => {
       const commentCid = "comment cid with community ref";
       const community = {
-        name: "community-ref.eth",
+        name: "community-ref.bso",
         publicKey: "community-ref-public-key",
       };
       const createCommentSpy = vi.spyOn(PKC.prototype, "createComment");
@@ -314,7 +314,7 @@ describe("comments", () => {
       const pageComment = {
         cid: commentCid,
         timestamp: 1,
-        communityName: "page-community-ref.eth",
+        communityName: "page-community-ref.bso",
         communityPublicKey: "page-community-ref-public-key",
       };
       communitiesPagesStore.setState({
@@ -1125,7 +1125,7 @@ describe("comments", () => {
     test("useComment refresh forwards community identifiers to the store", async () => {
       const commentCid = "comment cid refresh community ref";
       const community = {
-        name: "refresh-community-ref.eth",
+        name: "refresh-community-ref.bso",
         publicKey: "refresh-community-ref-public-key",
       };
       const account = { id: "mock-refresh-community-account", pkc: {} };

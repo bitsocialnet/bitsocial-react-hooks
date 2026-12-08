@@ -89,7 +89,7 @@ describe("accounts-actions-internal", () => {
       const plainComment = {
         cid: "plain-cid",
         author: { address: account.author.address },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 0,
       };
       await accountsDatabase.addAccountComment(account.id, {
@@ -126,11 +126,11 @@ describe("accounts-actions-internal", () => {
         expect.objectContaining({
           cid: "plain-cid",
           author: expect.objectContaining({ address: account.author.address }),
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           depth: 0,
         }),
       );
-      expect(createdComment.communityAddress).toBe("sub.eth");
+      expect(createdComment.communityAddress).toBe("sub.bso");
 
       await act(async () => {
         createdComment.emit("update", { ...plainComment, cid: "plain-cid" });
@@ -160,7 +160,7 @@ describe("accounts-actions-internal", () => {
         accountId: account.id,
         timestamp: 1,
         author: { address: account.author.address },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
       } as any);
       accountsStore.setState((s) => ({
         accountsComments: {
@@ -171,7 +171,7 @@ describe("accounts-actions-internal", () => {
               index: 0,
               accountId: account.id,
               timestamp: 1,
-              communityAddress: "sub.eth",
+              communityAddress: "sub.bso",
             },
           ],
         },
@@ -388,14 +388,14 @@ describe("accounts-actions-internal", () => {
       const validReply = {
         cid: "reply-p1",
         author: { address: "r1" },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 1,
         parentCid: "cid-undefined-comments",
       };
       const comment = new Comment({
         cid: "cid-undefined-comments",
         author: { address: account.author.address },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 0,
       });
       (comment as any).replies = {
@@ -432,7 +432,7 @@ describe("accounts-actions-internal", () => {
 
       const updatedComment = {
         cid: "cid-undefined-comments",
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 0,
         author: { address: account.author.address },
         replies: {
@@ -460,14 +460,14 @@ describe("accounts-actions-internal", () => {
       const validReply = {
         cid: "reply-p1",
         author: { address: "r1" },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 1,
         parentCid: "cid-null-page",
       };
       const comment = new Comment({
         cid: "cid-null-page",
         author: { address: account.author.address },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 0,
       });
       (comment as any).replies = {
@@ -502,7 +502,7 @@ describe("accounts-actions-internal", () => {
 
       const updatedComment = {
         cid: "cid-null-page",
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 0,
         author: { address: account.author.address },
         replies: {
@@ -566,7 +566,7 @@ describe("accounts-actions-internal", () => {
       const comment = new Comment({
         cid: "cid-no-pages",
         author: { address: account.author.address },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 0,
       });
       (comment as any).replies = {};
@@ -613,7 +613,7 @@ describe("accounts-actions-internal", () => {
       const storedComment = {
         cid: "shared-cid",
         content: "shared",
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         timestamp: 1,
         author: { address: firstAccount.author.address },
       };
@@ -666,13 +666,13 @@ describe("accounts-actions-internal", () => {
       const comment = new Comment({
         cid: "cid-replies",
         author: { address: account.author.address },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 0,
       });
       const validReply = {
         cid: "reply-1",
         author: { address: "r1" },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 1,
         parentCid: "cid-replies",
       };
@@ -711,7 +711,7 @@ describe("accounts-actions-internal", () => {
       const updatedComment = {
         ...comment,
         cid: "cid-replies",
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 0,
         replies: {
           pages: {
@@ -739,7 +739,7 @@ describe("accounts-actions-internal", () => {
       const legacyReply = {
         cid: "reply-legacy",
         author: { address: "r1" },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 1,
         parentCid: "cid-legacy-replies",
         timestamp: 2,
@@ -750,7 +750,7 @@ describe("accounts-actions-internal", () => {
         accountId: account.id,
         timestamp: 1,
         author: { address: account.author.address },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
       } as any);
       accountsStore.setState((s) => ({
         accountsComments: {
@@ -761,7 +761,7 @@ describe("accounts-actions-internal", () => {
               index: 0,
               accountId: account.id,
               timestamp: 1,
-              communityAddress: "sub.eth",
+              communityAddress: "sub.bso",
             },
           ],
         },
@@ -780,7 +780,7 @@ describe("accounts-actions-internal", () => {
         0,
       );
 
-      expect(comment.communityAddress).toBe("sub.eth");
+      expect(comment.communityAddress).toBe("sub.bso");
 
       await act(async () => {
         comment.emit("update", {
@@ -798,11 +798,11 @@ describe("accounts-actions-internal", () => {
       await new Promise((r) => setTimeout(r, 150));
 
       const storedComment = accountsStore.getState().accountsComments[account.id]?.[0];
-      expect(storedComment?.communityAddress).toBe("sub.eth");
+      expect(storedComment?.communityAddress).toBe("sub.bso");
 
       const replies = accountsStore.getState().accountsCommentsReplies[account.id] || {};
       expect(replies["reply-legacy"]).toBeDefined();
-      expect(replies["reply-legacy"].communityAddress).toBe("sub.eth");
+      expect(replies["reply-legacy"].communityAddress).toBe("sub.bso");
     });
 
     test("update with hasReplies but accountsCommentsReplies[account.id] missing: logs error", async () => {
@@ -813,7 +813,7 @@ describe("accounts-actions-internal", () => {
       const comment = new Comment({
         cid: "cid-replies",
         author: { address: account.author.address },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 0,
       });
       (comment as any).replies = {
@@ -823,7 +823,7 @@ describe("accounts-actions-internal", () => {
               {
                 cid: "reply-1",
                 author: { address: "r1" },
-                communityAddress: "sub.eth",
+                communityAddress: "sub.bso",
                 depth: 1,
                 parentCid: "cid-replies",
               },
@@ -857,7 +857,7 @@ describe("accounts-actions-internal", () => {
 
       const updatedComment = {
         cid: "cid-replies",
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 0,
         author: { address: account.author.address },
         replies: {
@@ -867,7 +867,7 @@ describe("accounts-actions-internal", () => {
                 {
                   cid: "reply-1",
                   author: { address: "r1" },
-                  communityAddress: "sub.eth",
+                  communityAddress: "sub.bso",
                   depth: 1,
                   parentCid: "cid-replies",
                 },
@@ -889,7 +889,7 @@ describe("accounts-actions-internal", () => {
       vi.spyOn(utilsMod.default as any, "repliesAreValid").mockResolvedValue(true);
 
       const account = Object.values(accountsStore.getState().accounts)[0];
-      const subAddr = "sub-mixed-pages.eth";
+      const subAddr = "sub-mixed-pages.bso";
       const comment = new Comment({
         cid: "cid-mixed-pages",
         author: { address: account.author.address },
@@ -963,7 +963,7 @@ describe("accounts-actions-internal", () => {
       const comment = new Comment({
         cid: "cid-marked",
         author: { address: account.author.address },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
       });
       (comment as any).replies = {
         pages: {
@@ -1476,7 +1476,7 @@ describe("accounts-actions-internal", () => {
       const comment = new Comment({
         cid: "cid-delete-persist",
         author: { address: account.author.address },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 0,
       });
       await accountsDatabase.addAccountComment(account.id, {
@@ -1485,13 +1485,13 @@ describe("accounts-actions-internal", () => {
         accountId: account.id,
         timestamp: 1,
         author: { address: account.author.address },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
       } as any);
       const reply1 = {
         cid: "reply-keep",
         content: "keep",
         author: { address: "r1" },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         parentCid: "cid-delete-persist",
         timestamp: 10,
         markedAsRead: false,
@@ -1500,7 +1500,7 @@ describe("accounts-actions-internal", () => {
         cid: "reply-remove",
         content: "remove",
         author: { address: "r2" },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         parentCid: "cid-delete-persist",
         timestamp: 20,
         markedAsRead: false,
@@ -1509,7 +1509,7 @@ describe("accounts-actions-internal", () => {
         cid: "reply-cross-tab-deleted",
         content: "deleted in another tab",
         author: { address: "r4" },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         parentCid: "cid-delete-persist",
         timestamp: 25,
         markedAsRead: false,
@@ -1526,7 +1526,7 @@ describe("accounts-actions-internal", () => {
               index: 0,
               accountId: account.id,
               timestamp: 1,
-              communityAddress: "sub.eth",
+              communityAddress: "sub.bso",
             },
           ],
         },
@@ -1588,7 +1588,7 @@ describe("accounts-actions-internal", () => {
         comment.emit("update", {
           cid: "cid-delete-persist",
           author: { address: account.author.address },
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           depth: 0,
           replies: {
             pages: {
@@ -1601,7 +1601,7 @@ describe("accounts-actions-internal", () => {
                     cid: "reply-new",
                     content: "fresh",
                     author: { address: "r3" },
-                    communityAddress: "sub.eth",
+                    communityAddress: "sub.bso",
                     parentCid: "cid-delete-persist",
                     timestamp: 30,
                   },
@@ -1630,7 +1630,7 @@ describe("accounts-actions-internal", () => {
       const comment = new Comment({
         cid: "cid-partial-refresh",
         author: { address: account.author.address },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         depth: 0,
       });
       await accountsDatabase.addAccountComment(account.id, {
@@ -1639,7 +1639,7 @@ describe("accounts-actions-internal", () => {
         accountId: account.id,
         timestamp: 1,
         author: { address: account.author.address },
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
       } as any);
       accountsStore.setState((s) => ({
         accountsComments: {
@@ -1650,7 +1650,7 @@ describe("accounts-actions-internal", () => {
               index: 0,
               accountId: account.id,
               timestamp: 1,
-              communityAddress: "sub.eth",
+              communityAddress: "sub.bso",
             },
           ],
         },
@@ -1683,7 +1683,7 @@ describe("accounts-actions-internal", () => {
           comment.emit("update", {
             cid: "cid-partial-refresh",
             author: { address: account.author.address },
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             depth: 0,
             replies: {
               pages: {
@@ -1691,19 +1691,19 @@ describe("accounts-actions-internal", () => {
                   comments: [
                     {
                       cid: "reply-a",
-                      communityAddress: "sub.eth",
+                      communityAddress: "sub.bso",
                       parentCid: "cid-partial-refresh",
                       timestamp: 1,
                     },
                     {
                       cid: "reply-fail",
-                      communityAddress: "sub.eth",
+                      communityAddress: "sub.bso",
                       parentCid: "cid-partial-refresh",
                       timestamp: 2,
                     },
                     {
                       cid: "reply-c",
-                      communityAddress: "sub.eth",
+                      communityAddress: "sub.bso",
                       parentCid: "cid-partial-refresh",
                       timestamp: 3,
                     },
@@ -1943,13 +1943,13 @@ describe("accounts-actions-internal", () => {
 
     test("community with no roles property: treats as no roles (branch 337)", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
-      const community = { address: "sub.eth" } as any;
+      const community = { address: "sub.bso" } as any;
       accountsStore.setState((s) => ({
         accounts: {
           ...s.accounts,
           [account.id]: {
             ...account,
-            communities: { "sub.eth": { role: { role: "admin" } } },
+            communities: { "sub.bso": { role: { role: "admin" } } },
           },
         },
       }));
@@ -1957,12 +1957,12 @@ describe("accounts-actions-internal", () => {
       await accountsActionsInternal.addCommunityRoleToAccountsCommunities(community);
 
       const acc = accountsStore.getState().accounts[account.id];
-      expect(acc?.communities?.["sub.eth"]).toBeUndefined();
+      expect(acc?.communities?.["sub.bso"]).toBeUndefined();
     });
 
     test("community with no roles, account has no community: no-op (branch 340 false)", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
-      const community = { address: "other.eth" } as any;
+      const community = { address: "other.bso" } as any;
       accountsStore.setState((s) => ({
         accounts: {
           ...s.accounts,
@@ -1973,13 +1973,13 @@ describe("accounts-actions-internal", () => {
       await accountsActionsInternal.addCommunityRoleToAccountsCommunities(community);
 
       const acc = accountsStore.getState().accounts[account.id];
-      expect(acc?.communities?.["other.eth"]).toBeUndefined();
+      expect(acc?.communities?.["other.bso"]).toBeUndefined();
     });
 
     test("no-change: account already has role, no add/remove", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       const community = {
-        address: "sub.eth",
+        address: "sub.bso",
         roles: { [account.author.address]: { role: "admin" } },
       };
       accountsStore.setState((s) => ({
@@ -1987,7 +1987,7 @@ describe("accounts-actions-internal", () => {
           ...s.accounts,
           [account.id]: {
             ...account,
-            communities: { "sub.eth": { role: { role: "admin" } } },
+            communities: { "sub.bso": { role: { role: "admin" } } },
           },
         },
       }));
@@ -1995,13 +1995,13 @@ describe("accounts-actions-internal", () => {
       await accountsActionsInternal.addCommunityRoleToAccountsCommunities(community as any);
 
       const acc = accountsStore.getState().accounts[account.id];
-      expect(acc?.communities?.["sub.eth"]).toBeDefined();
+      expect(acc?.communities?.["sub.bso"]).toBeDefined();
     });
 
     test("add: adds role when community has role for account", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       const community = {
-        address: "new-sub.eth",
+        address: "new-sub.bso",
         roles: { [account.author.address]: { role: "moderator" } },
       };
       accountsStore.setState((s) => ({
@@ -2014,13 +2014,13 @@ describe("accounts-actions-internal", () => {
       await accountsActionsInternal.addCommunityRoleToAccountsCommunities(community as any);
 
       const acc = accountsStore.getState().accounts[account.id];
-      expect(acc?.communities?.["new-sub.eth"]).toEqual({ role: { role: "moderator" } });
+      expect(acc?.communities?.["new-sub.bso"]).toEqual({ role: { role: "moderator" } });
     });
 
     test("updates stored role when the community role changes", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       const community = {
-        address: "updated-role.eth",
+        address: "updated-role.bso",
         roles: { [account.author.address]: { role: "admin" } },
       };
       accountsStore.setState((s) => ({
@@ -2028,7 +2028,7 @@ describe("accounts-actions-internal", () => {
           ...s.accounts,
           [account.id]: {
             ...account,
-            communities: { "updated-role.eth": { role: { role: "moderator" } } },
+            communities: { "updated-role.bso": { role: { role: "moderator" } } },
           },
         },
       }));
@@ -2036,13 +2036,13 @@ describe("accounts-actions-internal", () => {
       await accountsActionsInternal.addCommunityRoleToAccountsCommunities(community as any);
 
       const acc = accountsStore.getState().accounts[account.id];
-      expect(acc?.communities?.["updated-role.eth"]).toEqual({ role: { role: "admin" } });
+      expect(acc?.communities?.["updated-role.bso"]).toEqual({ role: { role: "admin" } });
     });
 
     test("remove: removes role when community no longer has role", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       const community = {
-        address: "old-sub.eth",
+        address: "old-sub.bso",
         roles: {},
       };
       accountsStore.setState((s) => ({
@@ -2050,7 +2050,7 @@ describe("accounts-actions-internal", () => {
           ...s.accounts,
           [account.id]: {
             ...account,
-            communities: { "old-sub.eth": { role: { role: "admin" } } },
+            communities: { "old-sub.bso": { role: { role: "admin" } } },
           },
         },
       }));
@@ -2058,7 +2058,7 @@ describe("accounts-actions-internal", () => {
       await accountsActionsInternal.addCommunityRoleToAccountsCommunities(community as any);
 
       const acc = accountsStore.getState().accounts[account.id];
-      expect(acc?.communities?.["old-sub.eth"]).toBeUndefined();
+      expect(acc?.communities?.["old-sub.bso"]).toBeUndefined();
     });
   });
 });

@@ -1784,7 +1784,7 @@ describe("feeds utils", () => {
 
     test("skips publicKey-keyed communities when the resolved address is blocked", () => {
       const community = {
-        name: "blocked.eth",
+        name: "blocked.bso",
         publicKey: "blocked-public-key",
       };
       const feedsOptions = {

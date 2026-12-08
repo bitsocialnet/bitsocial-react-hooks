@@ -90,7 +90,7 @@ describe("chain", () => {
         validateEthWallet({ ...wallet, signature: undefined }, authorPublicKey),
       ).rejects.toThrow("signature is not an object");
       // the runtime author.address or a name is never the signed author
-      await expect(validateEthWallet(wallet, "authoraddress.eth")).rejects.toThrow(
+      await expect(validateEthWallet(wallet, "authoraddress.bso")).rejects.toThrow(
         "is not a key address",
       );
     });

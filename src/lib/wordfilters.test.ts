@@ -123,7 +123,7 @@ describe("applyCommunityWordfilters", () => {
     const publication = {
       content: 1,
       title: "unchanged",
-      communityAddress: "plebbit.eth",
+      communityAddress: "plebbit.bso",
       signer: { privateKey: "plebbit-private-key" },
     };
     expect(

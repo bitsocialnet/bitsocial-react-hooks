@@ -292,7 +292,7 @@ describe("comments store", () => {
     const commentCid = "cached-community-ref-cid";
     const communityData = {
       cid: commentCid,
-      communityName: "cached-community.eth",
+      communityName: "cached-community.bso",
       communityPublicKey: "cached-community-public-key",
     };
     const db = localForageLru.createInstance({ name: "bitsocialReactHooks-comments" });

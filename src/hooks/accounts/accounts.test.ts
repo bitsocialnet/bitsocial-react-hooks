@@ -233,7 +233,7 @@ describe("accounts", () => {
       const rendered = renderHook(() =>
         usePubsubSubscribe({
           accountName: "NonExistentAccount",
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
         }),
       );
       expect(rendered.result.current.state).toBe("initializing");
@@ -246,7 +246,7 @@ describe("accounts", () => {
       });
       const waitFor = testUtils.createWaitFor(rendered);
 
-      rendered.rerender("community-address.eth");
+      rendered.rerender("community-address.bso");
       await waitFor(() => rendered.result.current.result.state === "succeeded");
       expect(rendered.result.current.result.state).toBe("succeeded");
     });
@@ -258,7 +258,7 @@ describe("accounts", () => {
       };
       try {
         const rendered = renderHook<any, any>(() =>
-          usePubsubSubscribe({ communityAddress: "error-sub.eth" }),
+          usePubsubSubscribe({ communityAddress: "error-sub.bso" }),
         );
         const waitFor = testUtils.createWaitFor(rendered);
 
@@ -277,7 +277,7 @@ describe("accounts", () => {
       };
       try {
         const rendered = renderHook<any, any>(() =>
-          usePubsubSubscribe({ communityAddress: "unsub-error.eth" }),
+          usePubsubSubscribe({ communityAddress: "unsub-error.bso" }),
         );
         const waitFor = testUtils.createWaitFor(rendered);
 
@@ -839,7 +839,7 @@ describe("accounts", () => {
                 ...existing,
                 {
                   timestamp: recentTimestamp,
-                  communityAddress: "test.eth",
+                  communityAddress: "test.bso",
                   content: "pending",
                   index: existing.length,
                 },
@@ -1115,8 +1115,8 @@ describe("accounts", () => {
     });
 
     test(`subscribe and unsubscribe to community`, async () => {
-      const communityAddress = "tosubscribeto.eth";
-      const communityAddress2 = "tosubscribeto2.eth";
+      const communityAddress = "tosubscribeto.bso";
+      const communityAddress2 = "tosubscribeto2.bso";
 
       // subscribe to 1 sub
       await act(async () => {
@@ -1171,8 +1171,8 @@ describe("accounts", () => {
     });
 
     test(`block and unblock to address`, async () => {
-      const address1 = "community.eth";
-      const address2 = "author.eth";
+      const address1 = "community.bso";
+      const address2 = "author.bso";
 
       // block address 1
       await act(async () => {
@@ -1912,7 +1912,7 @@ describe("accounts", () => {
             ...(s.accountsComments?.[accountId] || []),
             {
               timestamp: Math.floor(Date.now() / 1000),
-              communityAddress: "test.eth",
+              communityAddress: "test.bso",
               content: "failed",
               index: failedIndex,
               // a publish error that ended the publication, e.g. a rejected publish()
@@ -1944,7 +1944,7 @@ describe("accounts", () => {
             ...(s.accountsComments?.[accountId] || []),
             {
               timestamp: Math.floor(Date.now() / 1000),
-              communityAddress: "test.eth",
+              communityAddress: "test.bso",
               content: "still publishing",
               index: pendingIndex,
               state: "publishing",
@@ -1975,7 +1975,7 @@ describe("accounts", () => {
             ...(s.accountsComments?.[accountId] || []),
             {
               timestamp: Math.floor(Date.now() / 1000),
-              communityAddress: "test.eth",
+              communityAddress: "test.bso",
               content: "verified, cid not saved yet",
               index: succeededIndex,
               // the verification arrived, the row with its cid is still being saved
@@ -2006,7 +2006,7 @@ describe("accounts", () => {
             ...(s.accountsComments?.[accountId] || []),
             {
               timestamp: Math.floor(Date.now() / 1000),
-              communityAddress: "test.eth",
+              communityAddress: "test.bso",
               content: "still retrying",
               index: failedIndex,
               publishingState: "failed",
@@ -2034,7 +2034,7 @@ describe("accounts", () => {
             ...(s.accountsComments?.[accountId] || []),
             {
               timestamp: Math.floor(Date.now() / 1000),
-              communityAddress: "test.eth",
+              communityAddress: "test.bso",
               content: "failed",
               index: failedIndex,
               publishingState: "failed",
@@ -2063,7 +2063,7 @@ describe("accounts", () => {
             ...s.accountsComments,
             [accountId]: [
               ...(s.accountsComments?.[accountId] || []),
-              { timestamp, communityAddress: "test.eth", content: "stalls", index: pendingIndex },
+              { timestamp, communityAddress: "test.bso", content: "stalls", index: pendingIndex },
             ],
           },
         }));
@@ -3916,7 +3916,7 @@ describe("accounts", () => {
       expect(rendered.result.current.community.title).toBe(editedTitle);
 
       // edit address
-      const editedAddress = "edited.eth";
+      const editedAddress = "edited.bso";
       await act(async () => {
         await rendered.result.current.publishCommunityEdit(createdCommunityAddress, {
           address: editedAddress,
@@ -4096,7 +4096,7 @@ describe("accounts", () => {
       expect(rendered.result.current.community.title).toBe(editedTitle);
 
       // edit address
-      const editedAddress = "edited.eth";
+      const editedAddress = "edited.bso";
       await act(async () => {
         await rendered.result.current.publishCommunityEdit(createdCommunityAddress, {
           address: editedAddress,
@@ -5195,7 +5195,7 @@ describe("accounts", () => {
           ...state,
           accountsComments: {
             ...state.accountsComments,
-            [accountId]: [{ content: "x", communityAddress: "s.eth", timestamp: 1, index: 0 }],
+            [accountId]: [{ content: "x", communityAddress: "s.bso", timestamp: 1, index: 0 }],
           },
         };
       });
@@ -5282,7 +5282,7 @@ describe("accounts", () => {
 
     test("useEditedComment turns a stale pending edit failed without another render", async () => {
       const commentCid = "stalled edit cid";
-      const comment = { cid: commentCid, communityAddress: "test.eth" };
+      const comment = { cid: commentCid, communityAddress: "test.bso" };
       const renderedAccount = renderHook(() => useAccount());
       await testUtils.createWaitFor(renderedAccount)(() => renderedAccount.result.current?.id);
       vi.useFakeTimers();
@@ -5328,7 +5328,7 @@ describe("accounts", () => {
           title: "t",
           content: "c",
           parentCid: "p",
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
         });
@@ -5419,13 +5419,13 @@ describe("accounts", () => {
 
       // change author address to a name: the BSIP-22 proof binds the key address, so the wallet stays
       await act(async () => {
-        const author = { ...rendered.result.current.author, address: "authoraddress.eth" };
+        const author = { ...rendered.result.current.author, address: "authoraddress.bso" };
         const account = { ...rendered.result.current, author };
         await accountsActions.setAccount(account);
       });
 
-      await waitFor(() => rendered.result.current.author.address === "authoraddress.eth");
-      expect(rendered.result.current.author.address).toBe("authoraddress.eth");
+      await waitFor(() => rendered.result.current.author.address === "authoraddress.bso");
+      expect(rendered.result.current.author.address).toBe("authoraddress.bso");
       const wallets = rendered.result.current.author.wallets;
       expect(wallets.eth).toEqual(previousWallets.eth);
       expect(wallets.sol).toBeUndefined();
@@ -5473,7 +5473,7 @@ describe("accounts", () => {
       await act(async () => {
         const author = {
           ...rendered.result.current.author,
-          address: "custom-author.eth",
+          address: "custom-author.bso",
           wallets: {
             ...rendered.result.current.author.wallets,
             eth: customWallet,
@@ -5483,7 +5483,7 @@ describe("accounts", () => {
         await accountsActions.setAccount(account);
       });
 
-      await waitFor(() => rendered.result.current.author.address === "custom-author.eth");
+      await waitFor(() => rendered.result.current.author.address === "custom-author.bso");
       expect(rendered.result.current.author.wallets.eth).toEqual(customWallet);
     });
 

@@ -49,7 +49,7 @@ describe("communities store", () => {
   });
 
   test("addCommunityToStore keys community refs by publicKey", async () => {
-    const communityRef = { name: "community-name.eth", publicKey: "community-public-key" };
+    const communityRef = { name: "community-name.bso", publicKey: "community-public-key" };
     const createOrig = mockAccount.pkc.createCommunity;
     mockAccount.pkc.createCommunity = vi.fn().mockImplementation(createOrig.bind(mockAccount.pkc));
 
@@ -72,7 +72,7 @@ describe("communities store", () => {
   });
 
   test("addCommunityToStore does not retry publicKey lookups as legacy addresses", async () => {
-    const communityRef = { name: "reject-name.eth", publicKey: "reject-public-key" };
+    const communityRef = { name: "reject-name.bso", publicKey: "reject-public-key" };
     const createOrig = mockAccount.pkc.createCommunity;
     mockAccount.pkc.createCommunity = vi.fn().mockRejectedValue(new Error("create failed"));
 
@@ -100,7 +100,7 @@ describe("communities store", () => {
   });
 
   test("addCommunityToStore fails when structured lookup returns no address", async () => {
-    const communityRef = { name: "missing-address.eth", publicKey: "missing-address-public-key" };
+    const communityRef = { name: "missing-address.bso", publicKey: "missing-address-public-key" };
     const createOrig = mockAccount.pkc.createCommunity;
     mockAccount.pkc.createCommunity = vi.fn().mockResolvedValue({});
 
@@ -119,7 +119,7 @@ describe("communities store", () => {
   });
 
   test("refreshCommunity uses structured community lookups and stores by publicKey", async () => {
-    const communityRef = { name: "refresh-name.eth", publicKey: "refresh-public-key" };
+    const communityRef = { name: "refresh-name.bso", publicKey: "refresh-public-key" };
     const getOrig = mockAccount.pkc.getCommunity;
     mockAccount.pkc.getCommunity = vi.fn().mockImplementation(getOrig.bind(mockAccount.pkc));
 

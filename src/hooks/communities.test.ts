@@ -220,8 +220,8 @@ describe("communities", () => {
 
     test("get multiple communities with communities keyed by publicKey", async () => {
       const communities = [
-        { name: "community-one.eth", publicKey: "community-public-key-1" },
-        { name: "community-two.eth", publicKey: "community-public-key-2" },
+        { name: "community-one.bso", publicKey: "community-public-key-1" },
+        { name: "community-two.bso", publicKey: "community-public-key-2" },
       ];
       const rendered = renderHook<any, any>(() => useCommunities({ communities }));
       const waitFor = testUtils.createWaitFor(rendered);
@@ -233,15 +233,15 @@ describe("communities", () => {
           typeof rendered.result.current.communities[0]?.address === "string" &&
           typeof rendered.result.current.communities[1]?.address === "string",
       );
-      expect(rendered.result.current.communities[0].address).toBe("community-one.eth");
+      expect(rendered.result.current.communities[0].address).toBe("community-one.bso");
       expect(rendered.result.current.communities[0].publicKey).toBe("community-public-key-1");
-      expect(rendered.result.current.communities[1].address).toBe("community-two.eth");
+      expect(rendered.result.current.communities[1].address).toBe("community-two.bso");
       expect(rendered.result.current.communities[1].publicKey).toBe("community-public-key-2");
       expect(communityStore.getState().communities["community-public-key-1"]?.address).toBe(
-        "community-one.eth",
+        "community-one.bso",
       );
       expect(communityStore.getState().communities["community-public-key-2"]?.address).toBe(
-        "community-two.eth",
+        "community-two.bso",
       );
     });
 
@@ -721,7 +721,7 @@ describe("communities", () => {
           accountsEditsSummaries: {
             "acc-1": {
               "community address": {
-                address: { timestamp: 11, value: "renamed.eth" },
+                address: { timestamp: 11, value: "renamed.bso" },
                 title: { timestamp: 12, value: "stale edited title" },
               },
             },

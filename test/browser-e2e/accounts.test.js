@@ -196,7 +196,7 @@ for (const pkcOptionsType in pkcOptionsTypes) {
 
           console.log("before edit community address");
           // publishCommunityEdit address
-          const editedCommunityAddress = "my-sub.eth";
+          const editedCommunityAddress = "my-sub.bso";
           let onChallenge = () => {};
           const onChallengeVerificationCalls = [];
           let onChallengeVerification = (...args) => onChallengeVerificationCalls.push([...args]);

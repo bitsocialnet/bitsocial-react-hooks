@@ -289,10 +289,10 @@ describe("accounts-actions", () => {
 
     test("addStoredAccountEditToState uses community edit targets when commentCid is missing", () => {
       const nextState = accountsActions.addStoredAccountEditToState({} as any, "acc1", {
-        communityAddress: "community.eth",
+        communityAddress: "community.bso",
         title: "updated",
       });
-      expect(nextState.accountsEdits.acc1["community.eth"][0].title).toBe("updated");
+      expect(nextState.accountsEdits.acc1["community.bso"][0].title).toBe("updated");
     });
 
     test("removeStoredAccountEditFromState handles missing account and comment buckets", () => {
@@ -316,8 +316,8 @@ describe("accounts-actions", () => {
     beforeEach(() => {
       communitiesStore.setState({
         communities: {
-          "sub.eth": {
-            address: "sub.eth",
+          "sub.bso": {
+            address: "sub.bso",
             updatedAt: 1,
             challenges: [
               {
@@ -336,7 +336,7 @@ describe("accounts-actions", () => {
       const createComment = vi.spyOn(account.pkc, "createComment");
 
       await accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         title: "A PLEBBIT post",
         content: "plebbit content",
         onChallenge: (_challenge: any, comment: any) =>
@@ -361,7 +361,7 @@ describe("accounts-actions", () => {
       const createCommentEdit = vi.spyOn(account.pkc, "createCommentEdit");
 
       await accountsActions.publishCommentEdit({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         commentCid: "comment cid",
         content: "edit PLEBBIT",
         onChallenge: (_challenge: any, edit: any) => edit.publishChallengeAnswers({ "0": "4" }),
@@ -382,7 +382,7 @@ describe("accounts-actions", () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       const stop = vi.fn();
       vi.spyOn(account.pkc, "createCommunity").mockResolvedValue({
-        address: "remote.eth",
+        address: "remote.bso",
         updatedAt: 1,
         challenges: [
           {
@@ -396,7 +396,7 @@ describe("accounts-actions", () => {
       const createComment = vi.spyOn(account.pkc, "createComment");
 
       await accountsActions.publishComment({
-        communityAddress: "remote.eth",
+        communityAddress: "remote.bso",
         content: "remote plebbit",
         onChallenge: (_challenge: any, comment: any) =>
           comment.publishChallengeAnswers({ "0": "4" }),
@@ -412,7 +412,7 @@ describe("accounts-actions", () => {
     test("uses challenge config populated by a resolved update without an event", async () => {
       communitiesStore.setState({ communities: {} });
       const account = Object.values(accountsStore.getState().accounts)[0];
-      const remoteCommunity = new BaseCommunity({ address: "resolved.eth" }) as any;
+      const remoteCommunity = new BaseCommunity({ address: "resolved.bso" }) as any;
       remoteCommunity.update = vi.fn().mockImplementation(async () => {
         remoteCommunity.updatedAt = 1;
         remoteCommunity.challenges = [
@@ -428,7 +428,7 @@ describe("accounts-actions", () => {
       const createComment = vi.spyOn(account.pkc, "createComment");
 
       await accountsActions.publishComment({
-        communityAddress: "resolved.eth",
+        communityAddress: "resolved.bso",
         content: "resolved plebbit",
         onChallenge: (_challenge: any, comment: any) =>
           comment.publishChallengeAnswers({ "0": "4" }),
@@ -444,7 +444,7 @@ describe("accounts-actions", () => {
     test("ignores retriable community errors while loading challenge config", async () => {
       communitiesStore.setState({ communities: {} });
       const account = Object.values(accountsStore.getState().accounts)[0];
-      const remoteCommunity = new BaseCommunity({ address: "flaky.eth" }) as any;
+      const remoteCommunity = new BaseCommunity({ address: "flaky.bso" }) as any;
       remoteCommunity.update = vi.fn().mockImplementation(async () => {
         const retriableError = new Error("gateway fetch failed") as Error & { details?: any };
         retriableError.details = { retriableError: true };
@@ -464,7 +464,7 @@ describe("accounts-actions", () => {
       const createComment = vi.spyOn(account.pkc, "createComment");
 
       await accountsActions.publishComment({
-        communityAddress: "flaky.eth",
+        communityAddress: "flaky.bso",
         content: "flaky plebbit",
         onChallenge: (_challenge: any, comment: any) =>
           comment.publishChallengeAnswers({ "0": "4" }),
@@ -482,7 +482,7 @@ describe("accounts-actions", () => {
       const createVote = vi.spyOn(account.pkc, "createVote");
 
       await accountsActions.publishVote({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         commentCid: "vote cid",
         vote: 1,
         author: { ...account.author, displayName: "plebbit hero" },
@@ -500,8 +500,8 @@ describe("accounts-actions", () => {
     test("publishCommentModeration filters the reason when the community configures the path", async () => {
       communitiesStore.setState({
         communities: {
-          "sub.eth": {
-            address: "sub.eth",
+          "sub.bso": {
+            address: "sub.bso",
             updatedAt: 1,
             challenges: [
               {
@@ -520,7 +520,7 @@ describe("accounts-actions", () => {
       const createCommentModeration = vi.spyOn(account.pkc, "createCommentModeration");
 
       await accountsActions.publishCommentModeration({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         commentCid: "moderated cid",
         commentModeration: { removed: true, reason: "plebbit spam" },
         onChallenge: (_challenge: any, moderation: any) =>
@@ -538,8 +538,8 @@ describe("accounts-actions", () => {
     test("publishCommunityEdit filters configured title and description paths", async () => {
       communitiesStore.setState({
         communities: {
-          "sub.eth": {
-            address: "sub.eth",
+          "sub.bso": {
+            address: "sub.bso",
             updatedAt: 1,
             challenges: [
               {
@@ -556,7 +556,7 @@ describe("accounts-actions", () => {
         },
       } as any);
 
-      await accountsActions.publishCommunityEdit("sub.eth", {
+      await accountsActions.publishCommunityEdit("sub.bso", {
         title: "plebbit board",
         description: "all about plebbit",
         onChallenge: (_challenge: any, edit: any) => edit.publishChallengeAnswers({ "0": "4" }),
@@ -564,7 +564,7 @@ describe("accounts-actions", () => {
       } as any);
 
       const accountId = accountsStore.getState().activeAccountId!;
-      const storedEdits = accountsStore.getState().accountsEdits[accountId]["sub.eth"];
+      const storedEdits = accountsStore.getState().accountsEdits[accountId]["sub.bso"];
       expect(storedEdits).toEqual(
         expect.arrayContaining([
           expect.objectContaining({
@@ -580,14 +580,14 @@ describe("accounts-actions", () => {
     test("stops a remote community when loading its challenge config fails", async () => {
       communitiesStore.setState({ communities: {} });
       const account = Object.values(accountsStore.getState().accounts)[0];
-      const remoteCommunity = new BaseCommunity({ address: "unavailable.eth" }) as any;
+      const remoteCommunity = new BaseCommunity({ address: "unavailable.bso" }) as any;
       remoteCommunity.update = vi.fn().mockRejectedValue(new Error("config unavailable"));
       remoteCommunity.stop = vi.fn();
       vi.spyOn(account.pkc, "createCommunity").mockResolvedValue(remoteCommunity);
 
       await expect(
         accountsActions.publishComment({
-          communityAddress: "unavailable.eth",
+          communityAddress: "unavailable.bso",
           content: "plebbit",
           onChallenge: () => {},
           onChallengeVerification: () => {},
@@ -601,19 +601,19 @@ describe("accounts-actions", () => {
       try {
         communitiesStore.setState({ communities: {} });
         const account = Object.values(accountsStore.getState().accounts)[0];
-        const remoteCommunity = new BaseCommunity({ address: "timeout.eth" }) as any;
+        const remoteCommunity = new BaseCommunity({ address: "timeout.bso" }) as any;
         remoteCommunity.update = vi.fn().mockResolvedValue(undefined);
         remoteCommunity.stop = vi.fn();
         vi.spyOn(account.pkc, "createCommunity").mockResolvedValue(remoteCommunity);
 
         const publication = accountsActions.publishComment({
-          communityAddress: "timeout.eth",
+          communityAddress: "timeout.bso",
           content: "plebbit",
           onChallenge: () => {},
           onChallengeVerification: () => {},
         });
         const rejection = expect(publication).rejects.toThrow(
-          "timed out loading challenge settings for community 'timeout.eth'",
+          "timed out loading challenge settings for community 'timeout.bso'",
         );
 
         await vi.advanceTimersByTimeAsync(30_000);
@@ -631,8 +631,8 @@ describe("accounts-actions", () => {
     test("publishComment filters the author displayName through the defaults", async () => {
       communitiesStore.setState({
         communities: {
-          "sub.eth": {
-            address: "sub.eth",
+          "sub.bso": {
+            address: "sub.bso",
             updatedAt: 1,
             challenges: [
               {
@@ -649,7 +649,7 @@ describe("accounts-actions", () => {
       createComment.mockClear();
 
       await accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "forbidden",
         author: { ...account.author, displayName: "forbidden fan" },
         onChallenge: (_challenge: any, comment: any) =>
@@ -667,8 +667,8 @@ describe("accounts-actions", () => {
     test("publishComment leaves fields outside a configured fieldNames subset alone", async () => {
       communitiesStore.setState({
         communities: {
-          "sub.eth": {
-            address: "sub.eth",
+          "sub.bso": {
+            address: "sub.bso",
             updatedAt: 1,
             challenges: [
               {
@@ -686,7 +686,7 @@ describe("accounts-actions", () => {
       createComment.mockClear();
 
       await accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         title: "forbidden title",
         content: "forbidden content",
         onChallenge: (_challenge: any, comment: any) =>
@@ -702,8 +702,8 @@ describe("accounts-actions", () => {
     test("publishComment merges multiple wordfilter challenges through the publish path", async () => {
       communitiesStore.setState({
         communities: {
-          "sub.eth": {
-            address: "sub.eth",
+          "sub.bso": {
+            address: "sub.bso",
             updatedAt: 1,
             challenges: [
               {
@@ -725,7 +725,7 @@ describe("accounts-actions", () => {
       createComment.mockClear();
 
       await accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "a",
         onChallenge: (_challenge: any, comment: any) =>
           comment.publishChallengeAnswers({ "0": "4" }),
@@ -738,8 +738,8 @@ describe("accounts-actions", () => {
     test("publishComment ignores unparseable wordfilter rules and publishes unfiltered", async () => {
       communitiesStore.setState({
         communities: {
-          "sub.eth": {
-            address: "sub.eth",
+          "sub.bso": {
+            address: "sub.bso",
             updatedAt: 1,
             challenges: [
               {
@@ -756,7 +756,7 @@ describe("accounts-actions", () => {
       createComment.mockClear();
 
       await accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "forbidden",
         onChallenge: (_challenge: any, comment: any) =>
           comment.publishChallengeAnswers({ "0": "4" }),
@@ -769,8 +769,8 @@ describe("accounts-actions", () => {
     test("a did-not-stabilise rule set rejects the publish and stores no pending comment", async () => {
       communitiesStore.setState({
         communities: {
-          "sub.eth": {
-            address: "sub.eth",
+          "sub.bso": {
+            address: "sub.bso",
             updatedAt: 1,
             challenges: [
               {
@@ -793,7 +793,7 @@ describe("accounts-actions", () => {
 
       await expect(
         accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "foo",
           onChallenge: () => {},
           onChallengeVerification: () => {},
@@ -807,8 +807,8 @@ describe("accounts-actions", () => {
     test("uses the store community without creating a temporary one", async () => {
       communitiesStore.setState({
         communities: {
-          "sub.eth": {
-            address: "sub.eth",
+          "sub.bso": {
+            address: "sub.bso",
             updatedAt: 1,
             challenges: [
               {
@@ -827,7 +827,7 @@ describe("accounts-actions", () => {
       createComment.mockClear();
 
       await accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "forbidden",
         onChallenge: (_challenge: any, comment: any) =>
           comment.publishChallengeAnswers({ "0": "4" }),
@@ -841,8 +841,8 @@ describe("accounts-actions", () => {
     test("publishCommentEdit filters displayName but respects a fieldNames subset excluding content", async () => {
       communitiesStore.setState({
         communities: {
-          "sub.eth": {
-            address: "sub.eth",
+          "sub.bso": {
+            address: "sub.bso",
             updatedAt: 1,
             challenges: [
               {
@@ -860,7 +860,7 @@ describe("accounts-actions", () => {
       createCommentEdit.mockClear();
 
       await accountsActions.publishCommentEdit({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         commentCid: "edit cid",
         content: "forbidden content",
         author: { ...account.author, displayName: "forbidden mod" },
@@ -898,7 +898,7 @@ describe("accounts-actions", () => {
       }));
 
       await accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "partial author override",
         author: { displayName: "5chan Dev" },
         onChallenge: (_challenge: any, comment: any) =>
@@ -939,7 +939,7 @@ describe("accounts-actions", () => {
       };
       const publishCommentWith = (options: any) =>
         accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "signer test",
           onChallenge: () => {},
           onChallengeVerification: () => {},
@@ -1013,7 +1013,7 @@ describe("accounts-actions", () => {
           const account: any = getAccountWithWallet();
           const create = vi.spyOn(account.pkc, createMethod);
           const options = {
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             onChallenge: () => {},
             onChallengeVerification: () => {},
           };
@@ -1032,7 +1032,7 @@ describe("accounts-actions", () => {
         const account = Object.values(accountsStore.getState().accounts)[0];
         const createComment = vi.spyOn(account.pkc, "createComment");
         const { index } = await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "reply",
           onChallenge: () => {},
           onChallengeVerification: () => {},
@@ -1095,7 +1095,7 @@ describe("accounts-actions", () => {
         setOwnComments([ownPost, ownReply]);
         const publishOwnReply = async (parentCid: string) => {
           const { index } = await accountsActions.publishComment({
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             content: "reply",
             parentCid,
             onChallenge: () => {},
@@ -1147,7 +1147,7 @@ describe("accounts-actions", () => {
       }));
 
       await accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "different author address",
         author: { address: "alternate-author.bso" },
         onChallenge: (_challenge: any, comment: any) =>
@@ -1169,7 +1169,7 @@ describe("accounts-actions", () => {
     };
     const publishNextComment = (author?: any) =>
       accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "next comment",
         ...(author && { author }),
         onChallenge: (_challenge: any, comment: any) =>
@@ -1372,16 +1372,16 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.setActiveAccount("Account dress");
-        await accountsActions.subscribe("sub1.eth");
+        await accountsActions.subscribe("sub1.bso");
       });
       await act(async () => {
         await accountsActions.setActiveAccount("SubAccount");
-        await accountsActions.subscribe("sub2.eth", "SubAccount");
+        await accountsActions.subscribe("sub2.bso", "SubAccount");
       });
 
       const { accounts } = accountsStore.getState();
       const subAccount = Object.values(accounts).find((a: any) => a.name === "SubAccount");
-      expect(subAccount?.subscriptions).toContain("sub2.eth");
+      expect(subAccount?.subscriptions).toContain("sub2.bso");
     });
 
     test("unsubscribe with accountName uses named account", async () => {
@@ -1391,13 +1391,13 @@ describe("accounts-actions", () => {
       });
 
       await act(async () => {
-        await accountsActions.subscribe("sub1.eth", "UnsubAccount");
-        await accountsActions.unsubscribe("sub1.eth", "UnsubAccount");
+        await accountsActions.subscribe("sub1.bso", "UnsubAccount");
+        await accountsActions.unsubscribe("sub1.bso", "UnsubAccount");
       });
 
       const { accounts } = accountsStore.getState();
       const unsubAccount = Object.values(accounts).find((a: any) => a.name === "UnsubAccount");
-      expect(unsubAccount?.subscriptions).not.toContain("sub1.eth");
+      expect(unsubAccount?.subscriptions).not.toContain("sub1.bso");
     });
 
     test("blockAddress with accountName uses named account", async () => {
@@ -1488,7 +1488,7 @@ describe("accounts-actions", () => {
       await act(async () => {
         await accountsActions.publishComment(
           {
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             content: "delete-account-comment",
             onChallenge: (challenge: any, comment: any) =>
               comment.publishChallengeAnswers({ "0": "4" }),
@@ -1523,7 +1523,7 @@ describe("accounts-actions", () => {
       await act(async () => {
         await accountsActions.publishComment(
           {
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             content: "pending when its account is deleted",
             onChallenge: (_challenge: any, comment: any) => publications.push(comment),
             onChallengeVerification,
@@ -1532,7 +1532,7 @@ describe("accounts-actions", () => {
         );
         await accountsActions.publishVote(
           {
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             commentCid: "vote when its account is deleted",
             vote: 1,
             onChallenge: (_challenge: any, vote: any) => publications.push(vote),
@@ -1609,7 +1609,7 @@ describe("accounts-actions", () => {
       try {
         const publishCommentPromise = accountsActions.publishComment(
           {
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             content: "started when its account is deleted",
             onPendingComment,
             onChallenge,
@@ -1619,7 +1619,7 @@ describe("accounts-actions", () => {
         );
         const publishVotePromise = accountsActions.publishVote(
           {
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             commentCid: "vote started when its account is deleted",
             vote: 1,
             onChallenge,
@@ -1679,7 +1679,7 @@ describe("accounts-actions", () => {
       try {
         const publishPromise = accountsActions.publishComment(
           {
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             content: "saving when its account is deleted",
             onChallenge,
             onChallengeVerification: () => {},
@@ -1728,13 +1728,13 @@ describe("accounts-actions", () => {
         await vi.waitFor(() => expect(removeAccount).toHaveBeenCalledOnce());
         await act(async () => {
           await accountsActions.publishComment({
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             content: "saved while another account is deleted",
             onChallenge: () => {},
             onChallengeVerification: () => {},
           });
           await accountsActions.publishVote({
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             commentCid: "voted while another account is deleted",
             vote: 1,
             onChallenge: () => {},
@@ -1768,7 +1768,7 @@ describe("accounts-actions", () => {
       });
 
       const opts = {
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "from named account",
         onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
         onChallengeVerification: () => {},
@@ -1822,7 +1822,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "moderated comment",
           onChallenge: (challenge: any, comment: any) =>
             comment.publishChallengeAnswers({ "0": "4" }),
@@ -1921,7 +1921,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "pseudonymous comment",
           onChallenge: (challenge: any, comment: any) =>
             comment.publishChallengeAnswers({ "0": "4" }),
@@ -1958,7 +1958,7 @@ describe("accounts-actions", () => {
       });
 
       const opts = {
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         commentCid: "comment cid",
         vote: 1,
         onChallenge: (ch: any, v: any) => v.publishChallengeAnswers({ "0": "4" }),
@@ -2020,7 +2020,7 @@ describe("accounts-actions", () => {
       });
 
       const opts = {
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         commentCid: "comment cid",
         spoiler: true,
         onChallenge: (ch: any, e: any) => e.publishChallengeAnswers({ "0": "4" }),
@@ -2044,7 +2044,7 @@ describe("accounts-actions", () => {
       });
 
       const opts = {
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         commentCid: "comment cid",
         commentModeration: { locked: true },
         onChallenge: (ch: any, m: any) => m.publishChallengeAnswers({ "0": "4" }),
@@ -2074,7 +2074,7 @@ describe("accounts-actions", () => {
       };
 
       await act(async () => {
-        await accountsActions.publishCommunityEdit("remote-sub.eth", opts, "SubEditAccount");
+        await accountsActions.publishCommunityEdit("remote-sub.bso", opts, "SubEditAccount");
       });
       // no throw = success
     });
@@ -2093,14 +2093,14 @@ describe("accounts-actions", () => {
     });
 
     test("exportCommunity exports one community from the active account", async () => {
-      const communityExports = await accountsActions.exportCommunity("single-export.eth", {
+      const communityExports = await accountsActions.exportCommunity("single-export.bso", {
         includePrivateKey: true,
       });
 
       expect(communityExports).toEqual([
         {
-          communityAddress: "single-export.eth",
-          exportId: "single-export.eth export 1",
+          communityAddress: "single-export.bso",
+          exportId: "single-export.bso export 1",
         },
       ]);
     });
@@ -2120,18 +2120,18 @@ describe("accounts-actions", () => {
 
       try {
         const communityExports = await accountsActions.exportCommunity([
-          "bulk-export-1.eth",
-          "bulk-export-2.eth",
+          "bulk-export-1.bso",
+          "bulk-export-2.bso",
         ]);
 
         expect(communityExports).toEqual([
           {
-            communityAddress: "bulk-export-1.eth",
-            exportId: "bulk-export-1.eth export 1",
+            communityAddress: "bulk-export-1.bso",
+            exportId: "bulk-export-1.bso export 1",
           },
           {
-            communityAddress: "bulk-export-2.eth",
-            exportId: "bulk-export-2.eth export 1",
+            communityAddress: "bulk-export-2.bso",
+            exportId: "bulk-export-2.bso export 1",
           },
         ]);
         expect(maxActiveExports).toBe(2);
@@ -2144,16 +2144,16 @@ describe("accounts-actions", () => {
       const originalExport = BaseCommunity.prototype.export;
       BaseCommunity.prototype.export = async function (options: any) {
         const result = await originalExport.call(this, options);
-        return { ...result, communityAddress: "wrong-export-address.eth" };
+        return { ...result, communityAddress: "wrong-export-address.bso" };
       };
 
       try {
-        const communityExports = await accountsActions.exportCommunity("requested-export.eth");
+        const communityExports = await accountsActions.exportCommunity("requested-export.bso");
 
         expect(communityExports).toEqual([
           {
-            communityAddress: "requested-export.eth",
-            exportId: "requested-export.eth export 1",
+            communityAddress: "requested-export.bso",
+            exportId: "requested-export.bso export 1",
           },
         ]);
       } finally {
@@ -2191,15 +2191,15 @@ describe("accounts-actions", () => {
       });
 
       const communityExports = await accountsActions.exportCommunity(
-        "named-export.eth",
+        "named-export.bso",
         {},
         "ExportSubAccount",
       );
 
       expect(communityExports).toEqual([
         {
-          communityAddress: "named-export.eth",
-          exportId: "named-export.eth export 1",
+          communityAddress: "named-export.bso",
+          exportId: "named-export.bso export 1",
         },
       ]);
     });
@@ -2224,7 +2224,7 @@ describe("accounts-actions", () => {
         "accountsActions.exportCommunity invalid communityAddress 'undefined'",
       );
       await expect(
-        accountsActions.exportCommunity("bad-options.eth", "bad" as any),
+        accountsActions.exportCommunity("bad-options.bso", "bad" as any),
       ).rejects.toThrow(
         "accountsActions.exportCommunity invalid exportCommunityOptions argument 'bad'",
       );
@@ -2232,11 +2232,11 @@ describe("accounts-actions", () => {
 
     test("exportCommunity requires community.export", async () => {
       const createCommunity = BasePkc.prototype.createCommunity;
-      BasePkc.prototype.createCommunity = async () => ({ address: "no-export.eth" }) as any;
+      BasePkc.prototype.createCommunity = async () => ({ address: "no-export.bso" }) as any;
 
       try {
-        await expect(accountsActions.exportCommunity("no-export.eth")).rejects.toThrow(
-          "accountsActions.exportCommunity community.export missing for communityAddress 'no-export.eth'",
+        await expect(accountsActions.exportCommunity("no-export.bso")).rejects.toThrow(
+          "accountsActions.exportCommunity community.export missing for communityAddress 'no-export.bso'",
         );
       } finally {
         BasePkc.prototype.createCommunity = createCommunity;
@@ -2296,7 +2296,7 @@ describe("accounts-actions", () => {
     });
 
     test("publishCommunityEdit publishes over pubsub when the pkc instance doesn't host the owner's community", async () => {
-      const communityAddress = "owned-remote-community.eth";
+      const communityAddress = "owned-remote-community.bso";
       const { accounts, activeAccountId } = accountsStore.getState();
       const account = accounts[activeAccountId!];
       expect(account.pkc.communities).not.toContainEqual(
@@ -2370,14 +2370,14 @@ describe("accounts-actions", () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       const getPkcCommunityAddressesSpy = vi
         .spyOn(protocolCompat, "getPkcCommunityAddresses")
-        .mockReturnValue(["owned-filtered.eth"]);
+        .mockReturnValue(["owned-filtered.bso"]);
       const editCommunitySpy = vi.spyOn(communitiesStore.getState(), "editCommunity");
 
       try {
         communitiesStore.setState({
           communities: {
-            "owned-filtered.eth": {
-              address: "owned-filtered.eth",
+            "owned-filtered.bso": {
+              address: "owned-filtered.bso",
               updatedAt: 1,
               roles: {
                 [account.author.address]: { role: "owner" },
@@ -2397,7 +2397,7 @@ describe("accounts-actions", () => {
         });
 
         await act(async () => {
-          await accountsActions.publishCommunityEdit("owned-filtered.eth", {
+          await accountsActions.publishCommunityEdit("owned-filtered.bso", {
             title: "plebbit board",
             onChallenge: () => {},
             onChallengeVerification: () => {},
@@ -2405,7 +2405,7 @@ describe("accounts-actions", () => {
         });
 
         expect(editCommunitySpy).toHaveBeenCalledWith(
-          "owned-filtered.eth",
+          "owned-filtered.bso",
           expect.objectContaining({ title: "bitcoin board" }),
           account,
         );
@@ -2517,13 +2517,13 @@ describe("accounts-actions", () => {
         const createComment = vi.spyOn(account.pkc, "createComment");
         const createVote = vi.spyOn(account.pkc, "createVote");
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "content",
           onChallenge: () => {},
           onChallengeVerification: () => {},
         });
         await accountsActions.publishVote({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "comment cid",
           vote: 1,
           onChallenge: () => {},
@@ -2638,18 +2638,18 @@ describe("accounts-actions", () => {
       withAnotherSigningKey(backup);
       backup.accountComments = Array.from({ length: 120 }, (_, index) => ({
         cid: `comment-${index}`,
-        communityAddress: "community.eth",
+        communityAddress: "community.bso",
         content: `synthetic comment ${index}`,
         timestamp: 1_000 + index,
       }));
       backup.accountVotes = Array.from({ length: 120 }, (_, index) => ({
         commentCid: `vote-target-${index % 30}`,
-        communityAddress: "community.eth",
+        communityAddress: "community.bso",
         vote: index % 2 === 0 ? 1 : -1,
       }));
       backup.accountEdits = Array.from({ length: 120 }, (_, index) => ({
         commentCid: `edit-target-${index % 12}`,
-        communityAddress: "community.eth",
+        communityAddress: "community.bso",
         content: `synthetic edit ${index}`,
         timestamp: 1_000 + index,
       }));
@@ -3124,7 +3124,7 @@ describe("accounts-actions", () => {
       withAnotherSigningKey(exported);
       exported.accountComments = Array.from({ length: 15 }, (_, index) => ({
         cid: `comment-${index}`,
-        communityAddress: "community.eth",
+        communityAddress: "community.bso",
         content: `comment ${index}`,
         timestamp: 1_000 + index,
       }));
@@ -3331,7 +3331,7 @@ describe("accounts-actions", () => {
       await act(async () => {
         await accountsActions.publishComment(
           {
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             content: "to delete by name",
             onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
             onChallengeVerification: () => {},
@@ -3376,7 +3376,7 @@ describe("accounts-actions", () => {
       await act(async () => {
         await accountsActions.publishComment(
           {
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             content: "to delete by cid",
             onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
             onChallengeVerification: () => {},
@@ -3415,8 +3415,8 @@ describe("accounts-actions", () => {
 
       try {
         await act(async () => {
-          await accountsActions.publishCommunityEdit("remote-sub.eth", {
-            address: "other-sub.eth",
+          await accountsActions.publishCommunityEdit("remote-sub.bso", {
+            address: "other-sub.bso",
             title: "edited",
             onChallenge: (ch: any, e: any) => e.publishChallengeAnswers({ "0": "4" }),
             onChallengeVerification,
@@ -3431,8 +3431,8 @@ describe("accounts-actions", () => {
         );
         expect(createCommunityEditSpy).toHaveBeenCalledWith(
           expect.objectContaining({
-            communityAddress: "remote-sub.eth",
-            communityEdit: expect.objectContaining({ address: "other-sub.eth", title: "edited" }),
+            communityAddress: "remote-sub.bso",
+            communityEdit: expect.objectContaining({ address: "other-sub.bso", title: "edited" }),
           }),
         );
       } finally {
@@ -3501,7 +3501,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "sparse challenge",
           onChallenge: (challenge: any, comment: any) => {
             receivedChallenge = challenge;
@@ -3552,7 +3552,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "terminal rejection",
           onChallenge,
           onChallengeVerification,
@@ -3585,7 +3585,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishVote({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "cid",
           vote: 1,
           onChallenge,
@@ -3655,7 +3655,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "republish signed",
           timestamp: 1,
           author: { displayName: "unsigned" },
@@ -3672,7 +3672,7 @@ describe("accounts-actions", () => {
       const [secondOptions] = onBeforeRepublish.mock.calls[1];
       // the options about to be republished: the client's own, without callbacks, with a new timestamp
       expect(firstOptions).toEqual({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "republish signed",
         timestamp: expect.any(Number),
         author: { displayName: "unsigned" },
@@ -3698,8 +3698,8 @@ describe("accounts-actions", () => {
     test("applies wordfilters to the options it returns", async () => {
       communitiesStore.setState({
         communities: {
-          "sub.eth": {
-            address: "sub.eth",
+          "sub.bso": {
+            address: "sub.bso",
             updatedAt: 1,
             challenges: [
               {
@@ -3716,7 +3716,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "first",
           onChallenge: (_challenge: any, comment: any) =>
             comment.publishChallengeAnswers({ "0": "4" }),
@@ -3750,7 +3750,7 @@ describe("accounts-actions", () => {
 
         await act(async () => {
           await accountsActions.publishComment({
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             content: "republish failed",
             onChallenge: (_challenge: any, comment: any) =>
               comment.publishChallengeAnswers({ "0": "4" }),
@@ -3790,7 +3790,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "abandoned before verification",
           onChallenge: async (_challenge: any, comment: any) => {
             // the verification is still in flight when the user abandons
@@ -3823,7 +3823,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "abandoned while signing",
           onChallenge: (_challenge: any, comment: any) =>
             comment.publishChallengeAnswers({ "0": "4" }),
@@ -3845,7 +3845,7 @@ describe("accounts-actions", () => {
     test("publishComment rejects a non-function onBeforeRepublish", async () => {
       await expect(
         accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "invalid republish callback",
           onBeforeRepublish: true,
           onChallenge: () => {},
@@ -3860,7 +3860,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "republish unchanged",
           timestamp: 1,
           author: { displayName: "unsigned" },
@@ -3896,7 +3896,7 @@ describe("accounts-actions", () => {
 
     test("publishComment retries on challenge failure", async () => {
       const opts = {
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "retry test",
         onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
         onChallengeVerification: () => {},
@@ -3927,7 +3927,7 @@ describe("accounts-actions", () => {
       const onError = vi.fn();
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "retry stale error",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -3959,7 +3959,7 @@ describe("accounts-actions", () => {
 
     test("publishVote retries on challenge failure", async () => {
       const opts = {
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         commentCid: "cid",
         vote: 1,
         onChallenge: (ch: any, v: any) => v.publishChallengeAnswers({ "0": "4" }),
@@ -3978,7 +3978,7 @@ describe("accounts-actions", () => {
 
     test("publishCommentEdit retries on challenge failure", async () => {
       const opts = {
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         commentCid: "cid",
         spoiler: true,
         onChallenge: (ch: any, e: any) => e.publishChallengeAnswers({ "0": "4" }),
@@ -4030,7 +4030,7 @@ describe("accounts-actions", () => {
       });
       await act(async () => {
         await accountsActions.publishCommentEdit({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "cid",
           deleted: true,
           onChallenge: (challenge: any, publication: any) =>
@@ -4076,7 +4076,7 @@ describe("accounts-actions", () => {
       const onChallengeVerification = vi.fn();
       await act(async () => {
         await accountsActions.publishCommentEdit({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "cid",
           deleted: true,
           onChallenge: (challenge: any, publication: any) =>
@@ -4108,7 +4108,7 @@ describe("accounts-actions", () => {
       const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1000);
       const existingEdit = {
         commentCid: "cid",
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         deleted: true,
         timestamp: 1,
         clientId: "existing-edit",
@@ -4138,7 +4138,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishCommentEdit({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "cid",
           deleted: true,
           onChallenge: (challenge: any, publication: any) =>
@@ -4185,7 +4185,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishCommentEdit({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "cid",
           deleted: true,
           onChallenge: (challenge: any, publication: any) =>
@@ -4206,7 +4206,7 @@ describe("accounts-actions", () => {
 
     test("publishCommentModeration retries on challenge failure", async () => {
       const opts = {
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         commentCid: "cid",
         commentModeration: { locked: true },
         onChallenge: (ch: any, m: any) => m.publishChallengeAnswers({ "0": "4" }),
@@ -4232,21 +4232,21 @@ describe("accounts-actions", () => {
       };
 
       await act(async () => {
-        await accountsActions.publishCommunityEdit("remote-sub.eth", opts);
+        await accountsActions.publishCommunityEdit("remote-sub.bso", opts);
       });
 
       await new Promise((r) => setTimeout(r, 200));
       const accountId = accountsStore.getState().activeAccountId!;
       const storedEdits =
-        accountsStore.getState().accountsEdits[accountId]?.["remote-sub.eth"] || [];
+        accountsStore.getState().accountsEdits[accountId]?.["remote-sub.bso"] || [];
       expect(storedEdits).toHaveLength(1);
       expect(storedEdits[0].title).toBeUndefined();
       expect(storedEdits[0].communityEdit?.title).toBe("edited");
       expect(
-        accountsStore.getState().accountsEditsSummaries[accountId]?.["remote-sub.eth"]?.title,
+        accountsStore.getState().accountsEditsSummaries[accountId]?.["remote-sub.bso"]?.title,
       ).toEqual({ timestamp: storedEdits[0].timestamp, value: "edited" });
       const persistedEdits = await accountsDatabase.getAccountEdits(accountId);
-      expect(persistedEdits["remote-sub.eth"]).toHaveLength(1);
+      expect(persistedEdits["remote-sub.bso"]).toHaveLength(1);
     });
   });
 
@@ -4275,7 +4275,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "mixed comment",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -4290,7 +4290,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishVote({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "mixed cid",
           vote: 1,
           onChallenge: (ch: any, v: any) => {
@@ -4302,11 +4302,11 @@ describe("accounts-actions", () => {
           },
         });
       });
-      await waitForStore(() => remoteVotePublication?.communityAddress === "sub.eth");
+      await waitForStore(() => remoteVotePublication?.communityAddress === "sub.bso");
 
       await act(async () => {
         await accountsActions.publishCommentEdit({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "mixed cid",
           spoiler: true,
           onChallenge: (ch: any, e: any) => {
@@ -4318,11 +4318,11 @@ describe("accounts-actions", () => {
           },
         });
       });
-      await waitForStore(() => remoteCommentEditPublication?.communityAddress === "sub.eth");
+      await waitForStore(() => remoteCommentEditPublication?.communityAddress === "sub.bso");
 
       await act(async () => {
         await accountsActions.publishCommentModeration({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "mixed cid",
           commentModeration: { locked: true },
           onChallenge: (ch: any, m: any) => {
@@ -4334,11 +4334,11 @@ describe("accounts-actions", () => {
           },
         });
       });
-      await waitForStore(() => remoteCommentModerationPublication?.communityAddress === "sub.eth");
+      await waitForStore(() => remoteCommentModerationPublication?.communityAddress === "sub.bso");
 
       let remoteCommunityEditPublication: any;
       await act(async () => {
-        await accountsActions.publishCommunityEdit("remote-sub.eth", {
+        await accountsActions.publishCommunityEdit("remote-sub.bso", {
           title: "mixed edit",
           onChallenge: (ch: any, e: any) => {
             remoteCommunityEditPublication = e;
@@ -4350,7 +4350,7 @@ describe("accounts-actions", () => {
         });
       });
       await waitForStore(
-        () => remoteCommunityEditPublication?.communityAddress === "remote-sub.eth",
+        () => remoteCommunityEditPublication?.communityAddress === "remote-sub.bso",
       );
 
       const { accountsComments, accountsVotes, accountsEdits, activeAccountId } =
@@ -4360,17 +4360,17 @@ describe("accounts-actions", () => {
       const storedVote = accountsVotes[accountId]["mixed cid"];
       const storedEdits = accountsEdits[accountId]["mixed cid"] || [];
 
-      expect(storedComment.communityAddress).toBe("sub.eth");
+      expect(storedComment.communityAddress).toBe("sub.bso");
       expect(storedComment.shortCommunityAddress).toBeDefined();
-      expect(storedVote.communityAddress).toBe("sub.eth");
-      expect(remoteVotePublication.communityAddress).toBe("sub.eth");
+      expect(storedVote.communityAddress).toBe("sub.bso");
+      expect(remoteVotePublication.communityAddress).toBe("sub.bso");
       expect(storedEdits).toHaveLength(2);
       for (const storedEdit of storedEdits) {
-        expect(storedEdit.communityAddress).toBe("sub.eth");
+        expect(storedEdit.communityAddress).toBe("sub.bso");
       }
-      expect(remoteCommentEditPublication.communityAddress).toBe("sub.eth");
-      expect(remoteCommentModerationPublication.communityAddress).toBe("sub.eth");
-      expect(remoteCommunityEditPublication.communityAddress).toBe("remote-sub.eth");
+      expect(remoteCommentEditPublication.communityAddress).toBe("sub.bso");
+      expect(remoteCommentModerationPublication.communityAddress).toBe("sub.bso");
+      expect(remoteCommunityEditPublication.communityAddress).toBe("remote-sub.bso");
     });
   });
 
@@ -4408,7 +4408,7 @@ describe("accounts-actions", () => {
       });
 
       const publishPromise = accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "pending-before-persistence",
         onPendingComment,
         onChallenge: (challenge: any, comment: any) =>
@@ -4424,7 +4424,7 @@ describe("accounts-actions", () => {
         expect(onPendingComment.mock.calls[0][1]).toEqual(
           expect.objectContaining({
             accountId: account.id,
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             content: "pending-before-persistence",
             index: 0,
           }),
@@ -4443,7 +4443,7 @@ describe("accounts-actions", () => {
     test("publishComment reports the shifted index after an earlier deletion", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       await accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "earlier comment",
         onChallenge: (challenge: any, comment: any) =>
           comment.publishChallengeAnswers({ "0": "4" }),
@@ -4470,7 +4470,7 @@ describe("accounts-actions", () => {
       const onPendingComment = vi.fn();
 
       const publishPromise = accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "shifted pending comment",
         onPendingComment,
         _onPendingCommentIndex: onPendingCommentIndex,
@@ -4510,7 +4510,7 @@ describe("accounts-actions", () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       const onPendingComment = vi.fn();
       const publishOptions = (content: string) => ({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content,
         onPendingComment,
         onChallenge: (challenge: any, comment: any) =>
@@ -4551,7 +4551,7 @@ describe("accounts-actions", () => {
 
       await expect(
         accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "persist after pending callback error",
           onPendingComment: () => {
             throw callbackError;
@@ -4580,7 +4580,7 @@ describe("accounts-actions", () => {
       let pendingSnapshot: any;
 
       await accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "original pending content",
         onPendingComment: (_index, pendingComment) => {
           pendingSnapshot = pendingComment;
@@ -4604,7 +4604,7 @@ describe("accounts-actions", () => {
 
       await expect(
         accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "persist after async pending callback error",
           onPendingComment: async () => {
             throw new Error("async pending callback failed");
@@ -4633,7 +4633,7 @@ describe("accounts-actions", () => {
       async (onPendingComment) => {
         await expect(
           accountsActions.publishComment({
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             content: "invalid pending callback",
             onPendingComment,
             onChallenge: () => {},
@@ -4659,7 +4659,7 @@ describe("accounts-actions", () => {
       // publish a comment
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "to delete",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -4701,7 +4701,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "link-delete",
           link: "https://example.com/image.png",
           onChallenge: (challenge: any, comment: any) =>
@@ -4771,7 +4771,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "first-pending",
           onChallenge: (challenge: any, comment: any) =>
             comment.publishChallengeAnswers({ "0": "4" }),
@@ -4782,7 +4782,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "second-pending",
           onChallenge: (challenge: any, comment: any) =>
             comment.publishChallengeAnswers({ "0": "4" }),
@@ -4801,7 +4801,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "third-pending",
           onChallenge: (challenge: any, comment: any) =>
             comment.publishChallengeAnswers({ "0": "4" }),
@@ -4828,9 +4828,9 @@ describe("accounts-actions", () => {
 
     test("subscribe already subscribed throws", async () => {
       await act(async () => {
-        await accountsActions.subscribe("sub1.eth");
+        await accountsActions.subscribe("sub1.bso");
       });
-      await expect(accountsActions.subscribe("sub1.eth")).rejects.toThrow("already subscribed");
+      await expect(accountsActions.subscribe("sub1.bso")).rejects.toThrow("already subscribed");
     });
 
     test("subscribe initializes undefined subscriptions", async () => {
@@ -4843,14 +4843,14 @@ describe("accounts-actions", () => {
       }));
 
       await act(async () => {
-        await accountsActions.subscribe("sub-init.eth");
+        await accountsActions.subscribe("sub-init.bso");
       });
 
-      expect(accountsStore.getState().accounts[account.id].subscriptions).toContain("sub-init.eth");
+      expect(accountsStore.getState().accounts[account.id].subscriptions).toContain("sub-init.bso");
     });
 
     test("unsubscribe already unsubscribed throws", async () => {
-      await expect(accountsActions.unsubscribe("never-subscribed.eth")).rejects.toThrow(
+      await expect(accountsActions.unsubscribe("never-subscribed.bso")).rejects.toThrow(
         "already unsubscribed",
       );
     });
@@ -4864,7 +4864,7 @@ describe("accounts-actions", () => {
         },
       }));
 
-      await expect(accountsActions.unsubscribe("never-subscribed.eth")).rejects.toThrow(
+      await expect(accountsActions.unsubscribe("never-subscribed.bso")).rejects.toThrow(
         "already unsubscribed",
       );
     });
@@ -4888,7 +4888,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "no-stop",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -4920,7 +4920,7 @@ describe("accounts-actions", () => {
       });
 
       const publishPromise = accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "to-abandon",
         onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
         onChallengeVerification: () => {},
@@ -4967,7 +4967,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "err-test",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -5011,7 +5011,7 @@ describe("accounts-actions", () => {
 
       const onError = vi.fn();
       const publishPromise = accountsActions.publishComment({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         content: "err-no-state",
         onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
         onChallengeVerification: () => {},
@@ -5053,7 +5053,7 @@ describe("accounts-actions", () => {
       const onError = vi.fn();
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "err-cb",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -5069,7 +5069,7 @@ describe("accounts-actions", () => {
       const onPublishingStateChange = vi.fn();
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "state-change",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -5092,7 +5092,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishCommentModeration({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "cid",
           commentModeration: { removed: true },
           onChallenge: (challenge: any, moderation: any) =>
@@ -5116,7 +5116,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishCommentEdit({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "cold-history-cid",
           spoiler: true,
           onChallenge: (challenge: any, edit: any) => edit.publishChallengeAnswers({ "0": "4" }),
@@ -5138,7 +5138,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishCommentModeration({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "cold-history-moderation-cid",
           commentModeration: { removed: true },
           onChallenge: (challenge: any, moderation: any) =>
@@ -5161,7 +5161,7 @@ describe("accounts-actions", () => {
       const onPublishingStateChange = vi.fn();
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "with link",
           link: "https://example.com/image.png",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
@@ -5192,7 +5192,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "chain",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -5229,7 +5229,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "no-state-pub",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -5264,7 +5264,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "no-state",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -5290,7 +5290,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "ipfs",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -5314,7 +5314,7 @@ describe("accounts-actions", () => {
       const onError = vi.fn();
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "fail",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -5348,7 +5348,7 @@ describe("accounts-actions", () => {
       const onError = vi.fn();
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "terminal-state",
           onChallenge: () => {},
           onChallengeVerification: () => {},
@@ -5385,7 +5385,7 @@ describe("accounts-actions", () => {
       const onError = vi.fn();
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "verified after a recovered error",
           onChallenge: (_challenge: any, comment: any) => {
             // e.g. over RPC, a challenge answer the server could not publish: pkc-js emits an error
@@ -5420,7 +5420,7 @@ describe("accounts-actions", () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "earlier comment",
           onChallenge: (_challenge: any, comment: any) =>
             comment.publishChallengeAnswers({ "0": "4" }),
@@ -5461,7 +5461,7 @@ describe("accounts-actions", () => {
       try {
         await act(async () => {
           await accountsActions.publishComment({
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             content: "later comment",
             onChallenge: (_challenge: any, comment: any) =>
               comment.publishChallengeAnswers({ "0": "4" }),
@@ -5500,7 +5500,7 @@ describe("accounts-actions", () => {
 
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "cid",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -5514,7 +5514,7 @@ describe("accounts-actions", () => {
     test("importAccount startUpdatingAccountCommentOnCommentUpdateEvents error: catch runs", async () => {
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "for-import",
           onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -5551,7 +5551,7 @@ describe("accounts-actions", () => {
       const onError = vi.fn();
       await act(async () => {
         await accountsActions.publishCommentEdit({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "cid",
           spoiler: true,
           onChallenge: (ch: any, e: any) => e.publishChallengeAnswers({ "0": "4" }),
@@ -5577,7 +5577,7 @@ describe("accounts-actions", () => {
       const onError = vi.fn();
       await act(async () => {
         await accountsActions.publishCommentModeration({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "cid",
           commentModeration: { locked: true },
           onChallenge: (ch: any, m: any) => m.publishChallengeAnswers({ "0": "4" }),
@@ -5617,7 +5617,7 @@ describe("accounts-actions", () => {
       const onChallengeVerification = vi.fn();
       await act(async () => {
         await accountsActions.publishCommentModeration({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "cid",
           commentModeration: { approved: true },
           onChallenge: (ch: any, publication: any) =>
@@ -5654,7 +5654,7 @@ describe("accounts-actions", () => {
 
       const onError = vi.fn();
       await act(async () => {
-        await accountsActions.publishCommunityEdit("remote-sub.eth", {
+        await accountsActions.publishCommunityEdit("remote-sub.bso", {
           title: "edited",
           onChallenge: (ch: any, e: any) => e.publishChallengeAnswers({ "0": "4" }),
           onChallengeVerification: () => {},
@@ -5665,12 +5665,12 @@ describe("accounts-actions", () => {
       await new Promise((r) => setTimeout(r, 50));
       expect(onError).toHaveBeenCalled();
       const accountId = accountsStore.getState().activeAccountId!;
-      expect(accountsStore.getState().accountsEdits[accountId]?.["remote-sub.eth"]).toBeUndefined();
+      expect(accountsStore.getState().accountsEdits[accountId]?.["remote-sub.bso"]).toBeUndefined();
       expect(
-        accountsStore.getState().accountsEditsSummaries[accountId]?.["remote-sub.eth"],
+        accountsStore.getState().accountsEditsSummaries[accountId]?.["remote-sub.bso"],
       ).toBeUndefined();
       const persistedEdits = await accountsDatabase.getAccountEdits(accountId);
-      expect(persistedEdits["remote-sub.eth"]).toBeUndefined();
+      expect(persistedEdits["remote-sub.bso"]).toBeUndefined();
     });
   });
 
@@ -5688,7 +5688,7 @@ describe("accounts-actions", () => {
       const votes: any[] = [];
       await act(async () => {
         await accountsActions.publishVote({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid,
           vote,
           onChallenge: (_challenge: any, publication: any) => votes.push(publication),
@@ -5721,7 +5721,7 @@ describe("accounts-actions", () => {
       const accountId = accountsStore.getState().activeAccountId!;
       await act(async () => {
         await accountsActions.publishVote({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "restore cid",
           vote: 1,
           onChallenge: (_challenge: any, publication: any) =>
@@ -5787,7 +5787,7 @@ describe("accounts-actions", () => {
       const { createVote, release } = gateCreateVote();
       const onChallenge = vi.fn();
       const publishPromise = accountsActions.publishVote({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         commentCid: "creating cid",
         vote: 1,
         onChallenge,
@@ -5812,7 +5812,7 @@ describe("accounts-actions", () => {
       const createVote = vi.spyOn(account.pkc, "createVote");
       const onChallenge = vi.fn();
       const publishPromise = accountsActions.publishVote({
-        communityAddress: "wordfilters loading.eth",
+        communityAddress: "wordfilters loading.bso",
         commentCid: "loading cid",
         vote: 1,
         onChallenge,
@@ -5838,7 +5838,7 @@ describe("accounts-actions", () => {
       );
       await expect(
         accountsActions.publishVote({
-          communityAddress: "wordfilters failing.eth",
+          communityAddress: "wordfilters failing.bso",
           commentCid: "failing cid",
           vote: 1,
           onChallenge: () => {},
@@ -5862,7 +5862,7 @@ describe("accounts-actions", () => {
       const { createVote, release } = gateCreateVote();
       const votes: any[] = [];
       const publishPromise = accountsActions.publishVote({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         commentCid: "creating burst cid",
         vote: -1,
         onChallenge: (_challenge: any, publication: any) => votes.push(publication),
@@ -5892,7 +5892,7 @@ describe("accounts-actions", () => {
       const accountId = accountsStore.getState().activeAccountId!;
       await act(async () => {
         await accountsActions.publishVote({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "verified cid",
           vote: 1,
           onChallenge: (_challenge: any, publication: any) =>
@@ -5964,7 +5964,7 @@ describe("accounts-actions", () => {
       const votes: any[] = [];
       await act(async () => {
         await accountsActions.publishVote({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid,
           vote,
           onChallenge: (_challenge: any, publication: any) => {
@@ -6005,7 +6005,7 @@ describe("accounts-actions", () => {
       const votes: any[] = [];
       await act(async () => {
         await accountsActions.publishVote({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "burst rejected cid",
           vote: 1,
           onChallenge: (_challenge: any, publication: any) => votes.push(publication),
@@ -6119,7 +6119,7 @@ describe("accounts-actions", () => {
       const votes: any[] = [];
       await act(async () => {
         await accountsActions.publishVote({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           commentCid: "burst not created cid",
           vote: 1,
           onChallenge: (_challenge: any, publication: any) => votes.push(publication),
@@ -6131,7 +6131,7 @@ describe("accounts-actions", () => {
       expect(getAccountVote("burst not created cid").vote).toBe(1);
 
       const secondPublish = accountsActions.publishVote({
-        communityAddress: "sub.eth",
+        communityAddress: "sub.bso",
         commentCid: "burst not created cid",
         vote: -1,
         onChallenge: () => {},
@@ -6203,7 +6203,7 @@ describe("accounts-actions", () => {
         editTarget: undefined,
         publish: (options: any) =>
           accountsActions.publishComment({
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             content: "finality content",
             ...options,
           }),
@@ -6214,7 +6214,7 @@ describe("accounts-actions", () => {
         editTarget: undefined,
         publish: (options: any) =>
           accountsActions.publishVote({
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             commentCid: "finality vote cid",
             vote: 1,
             ...options,
@@ -6226,7 +6226,7 @@ describe("accounts-actions", () => {
         editTarget: "finality edit cid",
         publish: (options: any) =>
           accountsActions.publishCommentEdit({
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             commentCid: "finality edit cid",
             spoiler: true,
             ...options,
@@ -6238,7 +6238,7 @@ describe("accounts-actions", () => {
         editTarget: "finality moderation cid",
         publish: (options: any) =>
           accountsActions.publishCommentModeration({
-            communityAddress: "sub.eth",
+            communityAddress: "sub.bso",
             commentCid: "finality moderation cid",
             commentModeration: { locked: true },
             ...options,
@@ -6247,9 +6247,9 @@ describe("accounts-actions", () => {
       {
         name: "publishCommunityEdit",
         createMethod: "createCommunityEdit",
-        editTarget: "sub.eth",
+        editTarget: "sub.bso",
         publish: (options: any) =>
-          accountsActions.publishCommunityEdit("sub.eth", { title: "finality title", ...options }),
+          accountsActions.publishCommunityEdit("sub.bso", { title: "finality title", ...options }),
       },
     ];
 
@@ -6554,7 +6554,7 @@ describe("accounts-actions", () => {
       const onChallenge = vi.fn();
       await act(async () => {
         await accountsActions.publishComment({
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           content: "still publishing",
           // the challenge is not answered, so the exchange stays open
           onChallenge,
@@ -6637,7 +6637,7 @@ describe("accounts-actions", () => {
       const account = getActiveAccount();
       for (const author of [
         { ...account.author, address: "MyName.bso" },
-        { ...account.author, name: "Bot.eth" },
+        { ...account.author, name: "Bot.bso" },
       ]) {
         await expect(accountsActions.setAccount({ ...account, author })).rejects.toMatchObject({
           code: "ERR_AUTHOR_NAME_HAS_CAPITAL_LETTER",
@@ -6668,7 +6668,7 @@ describe("accounts-actions", () => {
       // a name saved before the check existed doesn't block other account edits
       const savedAccount = {
         ...getActiveAccount(),
-        author: { ...account.author, name: "Old.eth" },
+        author: { ...account.author, name: "Old.bso" },
       };
       accountsStore.setState(({ accounts }) => ({
         accounts: { ...accounts, [account.id]: savedAccount },
@@ -6680,7 +6680,7 @@ describe("accounts-actions", () => {
     });
 
     test("createCommunity rejects a community domain name with an uppercase letter", async () => {
-      for (const createCommunityOptions of [{ name: "MyBoard.bso" }, { address: "MyBoard.eth" }]) {
+      for (const createCommunityOptions of [{ name: "MyBoard.bso" }, { address: "MyBoard.bso" }]) {
         await expect(
           accountsActions.createCommunity(createCommunityOptions as any),
         ).rejects.toMatchObject({ code: "ERR_COMMUNITY_NAME_HAS_CAPITAL_LETTER" });
@@ -6689,9 +6689,9 @@ describe("accounts-actions", () => {
 
     test("publishCommunityEdit rejects a community domain name with an uppercase letter", async () => {
       const onChallenge = vi.fn();
-      for (const edit of [{ address: "MyBoard.bso" }, { name: "MyBoard.eth" }]) {
+      for (const edit of [{ address: "MyBoard.bso" }, { name: "MyBoard.bso" }]) {
         await expect(
-          accountsActions.publishCommunityEdit("sub.eth", {
+          accountsActions.publishCommunityEdit("sub.bso", {
             ...edit,
             onChallenge,
             onChallengeVerification: () => {},

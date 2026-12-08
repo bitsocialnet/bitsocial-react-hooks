@@ -128,8 +128,8 @@ describe("actions", () => {
     });
 
     test(`subscribe and unsubscribe to community`, async () => {
-      const communityAddress = "tosubscribeto.eth";
-      const communityAddress2 = "tosubscribeto2.eth";
+      const communityAddress = "tosubscribeto.bso";
+      const communityAddress2 = "tosubscribeto2.bso";
 
       expect(rendered.result.current[0].state).toBe("initializing");
       expect(rendered.result.current[0].subscribed).toBe(undefined);
@@ -211,7 +211,7 @@ describe("actions", () => {
 
     test("useSubscribe onError callback when subscribe fails", async () => {
       const onError = vi.fn();
-      rendered.rerender([{ communityAddress: "tosubscribeto.eth", onError }]);
+      rendered.rerender([{ communityAddress: "tosubscribeto.bso", onError }]);
       await waitFor(() => typeof rendered.result.current[0].subscribed === "boolean");
 
       await act(async () => {
@@ -228,7 +228,7 @@ describe("actions", () => {
 
     test("useSubscribe onError callback when unsubscribe fails", async () => {
       const onError = vi.fn();
-      rendered.rerender([{ communityAddress: "tosubscribeto.eth", onError }]);
+      rendered.rerender([{ communityAddress: "tosubscribeto.bso", onError }]);
       await waitFor(() => typeof rendered.result.current[0].subscribed === "boolean");
       await act(async () => {
         await rendered.result.current[0].subscribe();
@@ -264,13 +264,13 @@ describe("actions", () => {
 
     test(`useBlock throws when both address and cid provided`, () => {
       expect(() => {
-        renderHook(() => useBlock({ address: "addr.eth", cid: "QmCid" }));
+        renderHook(() => useBlock({ address: "addr.bso", cid: "QmCid" }));
       }).toThrow(/can't useBlock with both/);
     });
 
     test(`block and unblock two addresses (community addresses)`, async () => {
-      const address = "address.eth";
-      const address2 = "address2.eth";
+      const address = "address.bso";
+      const address2 = "address2.bso";
 
       expect(rendered.result.current[0].state).toBe("initializing");
       expect(rendered.result.current[0].blocked).toBe(undefined);
@@ -430,7 +430,7 @@ describe("actions", () => {
 
     test("useBlock onError callback when block fails", async () => {
       const onError = vi.fn();
-      rendered.rerender([{ address: "address.eth", onError }]);
+      rendered.rerender([{ address: "address.bso", onError }]);
       await waitFor(() => typeof rendered.result.current[0].blocked === "boolean");
       await act(async () => {
         await rendered.result.current[0].block();
@@ -445,7 +445,7 @@ describe("actions", () => {
 
     test("useBlock onError callback when unblock fails", async () => {
       const onError = vi.fn();
-      rendered.rerender([{ address: "address.eth", onError }]);
+      rendered.rerender([{ address: "address.bso", onError }]);
       await waitFor(() => typeof rendered.result.current[0].blocked === "boolean");
       await act(async () => {
         await rendered.result.current[0].block();
@@ -714,7 +714,7 @@ describe("actions", () => {
     });
 
     test("can export one community", async () => {
-      const communityAddress = "export-one.eth";
+      const communityAddress = "export-one.bso";
       expect(rendered.result.current[0].communityExports).toEqual([]);
       expect(typeof rendered.result.current[0].exportCommunity).toBe("function");
 
@@ -741,7 +741,7 @@ describe("actions", () => {
 
       try {
         const initializing = renderHook(() =>
-          useExportCommunity({ communityAddress: "initializing-export.eth" }),
+          useExportCommunity({ communityAddress: "initializing-export.bso" }),
         );
         expect(initializing.result.current.state).toBe("initializing");
       } finally {
@@ -750,7 +750,7 @@ describe("actions", () => {
     });
 
     test("returns initializing and hides stale exports when the account becomes unavailable", async () => {
-      rendered.rerender([{ communityAddress: "logout-export.eth" }]);
+      rendered.rerender([{ communityAddress: "logout-export.bso" }]);
       await waitFor(() => rendered.result.current[0].state === "ready");
 
       await act(async () => {
@@ -772,7 +772,7 @@ describe("actions", () => {
     });
 
     test("returns ready and hides stale exports when export targets change", async () => {
-      rendered.rerender([{ communityAddress: "old-export-target.eth" }]);
+      rendered.rerender([{ communityAddress: "old-export-target.bso" }]);
       await waitFor(() => rendered.result.current[0].state === "ready");
 
       await act(async () => {
@@ -780,12 +780,12 @@ describe("actions", () => {
       });
       await waitFor(() => rendered.result.current[0].state === "succeeded");
 
-      rendered.rerender([{ communityAddress: "new-export-target.eth" }]);
+      rendered.rerender([{ communityAddress: "new-export-target.bso" }]);
 
       expect(rendered.result.current[0].state).toBe("ready");
       expect(rendered.result.current[0].communityExports).toEqual([]);
 
-      rendered.rerender([{ communityAddress: "old-export-target.eth" }]);
+      rendered.rerender([{ communityAddress: "old-export-target.bso" }]);
 
       expect(rendered.result.current[0].state).toBe("ready");
       expect(rendered.result.current[0].communityExports).toEqual([]);
@@ -816,13 +816,13 @@ describe("actions", () => {
     test("a late export of earlier options does not show as the current export", async () => {
       const { releases, restore } = gateExportCommunity();
       try {
-        rendered.rerender([{ communityAddress: "first-export-target.eth" }]);
+        rendered.rerender([{ communityAddress: "first-export-target.bso" }]);
         await waitFor(() => rendered.result.current[0].state === "ready");
         let firstExport!: Promise<void>;
         act(() => {
           firstExport = rendered.result.current[0].exportCommunity();
         });
-        rendered.rerender([{ communityAddress: "second-export-target.eth" }]);
+        rendered.rerender([{ communityAddress: "second-export-target.bso" }]);
         let secondExport!: Promise<void>;
         act(() => {
           secondExport = rendered.result.current[0].exportCommunity();
@@ -842,7 +842,7 @@ describe("actions", () => {
         });
         expect(rendered.result.current[0].state).toBe("succeeded");
         expect(rendered.result.current[0].communityExports).toEqual([
-          expect.objectContaining({ communityAddress: "second-export-target.eth" }),
+          expect.objectContaining({ communityAddress: "second-export-target.bso" }),
         ]);
       } finally {
         restore();
@@ -850,7 +850,7 @@ describe("actions", () => {
     });
 
     test("a new export does not show the previous export while it runs", async () => {
-      rendered.rerender([{ communityAddress: "previous-export-target.eth" }]);
+      rendered.rerender([{ communityAddress: "previous-export-target.bso" }]);
       await waitFor(() => rendered.result.current[0].state === "ready");
       await act(async () => {
         await rendered.result.current[0].exportCommunity();
@@ -859,7 +859,7 @@ describe("actions", () => {
 
       const { releases, restore } = gateExportCommunity();
       try {
-        rendered.rerender([{ communityAddress: "next-export-target.eth" }]);
+        rendered.rerender([{ communityAddress: "next-export-target.bso" }]);
         let nextExport!: Promise<void>;
         act(() => {
           nextExport = rendered.result.current[0].exportCommunity();
@@ -878,7 +878,7 @@ describe("actions", () => {
     });
 
     test("can export multiple communities", async () => {
-      const communityAddresses = ["export-many-1.eth", "export-many-2.eth"];
+      const communityAddresses = ["export-many-1.bso", "export-many-2.bso"];
       rendered.rerender([{ communityAddresses }]);
       await waitFor(() => rendered.result.current[0].state === "ready");
 
@@ -940,7 +940,7 @@ describe("actions", () => {
       }));
 
       const onError = vi.fn();
-      rendered.rerender([{ communityAddress: "export-error.eth", onError }]);
+      rendered.rerender([{ communityAddress: "export-error.bso", onError }]);
       await waitFor(() => rendered.result.current[0].state === "ready");
 
       await act(async () => {

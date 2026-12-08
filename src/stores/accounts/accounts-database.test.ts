@@ -592,10 +592,10 @@ describe("accounts-database", () => {
         pkcOptions: {
           ...getDefaultPkcOptions(),
           chainProviders: {
-            eth: { urls: ["https://custom.eth"], chainId: 1 },
+            eth: { urls: ["https://custom.bso"], chainId: 1 },
           },
           nameResolversChainProviders: {
-            eth: { urls: ["https://resolver.eth"], chainId: 1 },
+            eth: { urls: ["https://resolver.bso"], chainId: 1 },
           },
         },
       };
@@ -611,10 +611,10 @@ describe("accounts-database", () => {
       const accounts = await accountsDatabase.getAccounts(["v4-chain-providers"]);
       expect(accounts["v4-chain-providers"].version).toBe(6);
       expect(accounts["v4-chain-providers"].chainProviders).toEqual({
-        eth: { urls: ["https://custom.eth"], chainId: 1 },
+        eth: { urls: ["https://custom.bso"], chainId: 1 },
       });
       expect(accounts["v4-chain-providers"].nameResolversChainProviders).toEqual({
-        eth: { urls: ["https://resolver.eth"], chainId: 1 },
+        eth: { urls: ["https://resolver.bso"], chainId: 1 },
       });
       expect(accounts["v4-chain-providers"].pkcOptions.chainProviders).toBeUndefined();
       expect(accounts["v4-chain-providers"].pkcOptions.nameResolversChainProviders).toBeUndefined();
@@ -931,7 +931,7 @@ describe("accounts-database", () => {
         return OrigPkc(opts);
       });
       try {
-        const addPromise = accountsDatabase.addAccount({ ...acc2, subscriptions: ["sub.eth"] });
+        const addPromise = accountsDatabase.addAccount({ ...acc2, subscriptions: ["sub.bso"] });
         await pkcRequested;
         const removePromise = accountsDatabase.removeAccount(acc1);
         await new Promise((resolve) => setTimeout(resolve, 50));
@@ -947,7 +947,7 @@ describe("accounts-database", () => {
       ).toEqual({ Second: "r2" });
       expect(await accountsDatabase.accountsDatabase.getItem("r1")).toBeNull();
       expect((await accountsDatabase.accountsDatabase.getItem<any>("r2"))?.subscriptions).toEqual([
-        "sub.eth",
+        "sub.bso",
       ]);
     });
 
@@ -1169,12 +1169,12 @@ describe("accounts-database", () => {
       await accountsDatabase.addAccount(acc);
       const editsDb = createPerAccountDatabase("accountEdits", acc.id);
       await editsDb.setItem("0", {
-        communityAddress: "community.eth",
+        communityAddress: "community.bso",
         title: "community",
         timestamp: 10,
       });
       await editsDb.setItem("1", {
-        communityAddress: "legacy-community.eth",
+        communityAddress: "legacy-community.bso",
         description: "legacy",
         timestamp: 20,
       });
@@ -1183,10 +1183,10 @@ describe("accounts-database", () => {
       const edits = await accountsDatabase.getAccountEdits(acc.id);
       const summary = await accountsDatabase.getAccountEditsSummary(acc.id);
 
-      expect(edits["community.eth"][0].title).toBe("community");
-      expect(edits["legacy-community.eth"][0].description).toBe("legacy");
-      expect(summary["community.eth"].title.value).toBe("community");
-      expect(summary["legacy-community.eth"].description.value).toBe("legacy");
+      expect(edits["community.bso"][0].title).toBe("community");
+      expect(edits["legacy-community.bso"][0].description).toBe("legacy");
+      expect(summary["community.bso"].title.value).toBe("community");
+      expect(summary["legacy-community.bso"].description.value).toBe("legacy");
     });
   });
 
@@ -1229,7 +1229,7 @@ describe("accounts-database", () => {
         {
           cid: "comment-1",
           content: "first",
-          communityAddress: "community.eth",
+          communityAddress: "community.bso",
           timestamp: 1,
           signer: { privateKey: "secret" },
           raw: { oversized: true },
@@ -1241,33 +1241,33 @@ describe("accounts-database", () => {
         {
           cid: "comment-2",
           content: "second",
-          communityAddress: "community.eth",
+          communityAddress: "community.bso",
           timestamp: 2,
         },
       ] as any;
       const accountVotes = [
         {
           commentCid: "vote-target",
-          communityAddress: "community.eth",
+          communityAddress: "community.bso",
           vote: 1,
           signer: { privateKey: "secret" },
         },
         {
           commentCid: "vote-target",
-          communityAddress: "community.eth",
+          communityAddress: "community.bso",
           vote: -1,
         },
       ] as any;
       const accountEdits = [
         {
           commentCid: "edit-target",
-          communityAddress: "community.eth",
+          communityAddress: "community.bso",
           content: "first edit",
           timestamp: 1,
         },
         {
           commentCid: "edit-target",
-          communityAddress: "community.eth",
+          communityAddress: "community.bso",
           content: "second edit",
           timestamp: 2,
         },
@@ -2297,23 +2297,23 @@ describe("accounts-database", () => {
       const acc = makeAccount({ id: "ge-community-edit", name: "GECommunityEdit" });
       await accountsDatabase.addAccount(acc);
       await accountsDatabase.addAccountEdit(acc.id, {
-        communityAddress: "community.eth",
+        communityAddress: "community.bso",
         title: "community edit",
         timestamp: 1,
       } as any);
 
       let edits = await accountsDatabase.getAccountEdits(acc.id);
-      expect(edits["community.eth"]).toHaveLength(1);
+      expect(edits["community.bso"]).toHaveLength(1);
 
       const deleted = await accountsDatabase.deleteAccountEdit(acc.id, {
-        communityAddress: "community.eth",
+        communityAddress: "community.bso",
         title: "community edit",
         timestamp: 1,
       } as any);
 
       expect(deleted).toBe(true);
       edits = await accountsDatabase.getAccountEdits(acc.id);
-      expect(edits["community.eth"]).toBeUndefined();
+      expect(edits["community.bso"]).toBeUndefined();
     });
 
     test("getAccountEdits accumulates multiple edits for same commentCid", async () => {

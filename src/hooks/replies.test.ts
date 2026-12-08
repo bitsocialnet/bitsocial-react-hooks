@@ -2065,7 +2065,7 @@ describe("replies", () => {
     const accountReplyCid1 = "comment cid 1 - account reply 1";
     const accountReplyCid2 = "comment cid 1 - account reply 2";
     const reply1Depth2Cid = "comment cid 1 page cid best comment cid 3";
-    const authorAddress = "accountcomments.eth";
+    const authorAddress = "accountcomments.bso";
 
     beforeEach(() => {
       _savedSUE = Comment.prototype.simulateUpdateEvent;

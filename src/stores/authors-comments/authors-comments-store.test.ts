@@ -14,7 +14,7 @@ import { CommentsFilter, Comment, Account } from "../../types";
 import { setPkcJs } from "../..";
 import PkcJsMock, { PKC, Comment as MockComment } from "../../lib/pkc-js/pkc-js-mock";
 
-const authorAddress = "author.eth";
+const authorAddress = "author.bso";
 
 describe("authors comments store", () => {
   // tests take longer than default jest 5 seconds because it takes a while to fetch all comments
@@ -784,21 +784,21 @@ describe("authors comments store", () => {
         // 1/3 of comments are replies
         parentCid: authorCommentIndex % 3 === 0 ? "parent cid" : undefined,
         // split comments between 2 subs
-        communityAddress: authorCommentIndex % 2 === 0 ? "community1.eth" : "community2.eth",
+        communityAddress: authorCommentIndex % 2 === 0 ? "community1.bso" : "community2.bso",
       };
       return comment;
     };
 
-    const author1 = "author1.eth";
-    const author2 = "author2.eth";
-    const author3 = "author3.eth";
+    const author1 = "author1.bso";
+    const author2 = "author2.bso";
+    const author3 = "author3.bso";
     const replyFilter = {
       filter: (comment: Comment) => !!comment.parentCid,
       key: "reply-filter",
     };
     const postAndCommunityFilter = {
-      filter: (comment: any) => !comment.parentCid && comment.communityAddress === "community2.eth",
-      key: "post-community2.eth-filter",
+      filter: (comment: any) => !comment.parentCid && comment.communityAddress === "community2.bso",
+      key: "post-community2.bso-filter",
     };
     const author1Name = `${author1}-name`;
     const author2Name = `${author2}-name`;
@@ -811,9 +811,9 @@ describe("authors comments store", () => {
     const author1TotalCommentCountFromLastCommentCid = 50;
     const author2TotalCommentCountFromLastCommentCid = 35;
     const author3TotalCommentCountFromLastCommentCid = 20;
-    const author1StartCid = "author1.eth cid " + author1TotalCommentCount;
-    const author2StartCid = "author2.eth cid " + author2TotalCommentCount;
-    const author3StartCid = "author3.eth cid " + author3TotalCommentCount;
+    const author1StartCid = "author1.bso cid " + author1TotalCommentCount;
+    const author2StartCid = "author2.bso cid " + author2TotalCommentCount;
+    const author3StartCid = "author3.bso cid " + author3TotalCommentCount;
 
     const test = async (
       authorCommentsName: string,
@@ -1393,7 +1393,7 @@ describe("authors comments store", () => {
           (comment as any).timestamp = 1000;
         }
         if (opts?.cid === wrongAuthorCid) {
-          (comment as any).author = { address: "wrong-author.eth" };
+          (comment as any).author = { address: "wrong-author.bso" };
           (comment as any).timestamp = 500;
         }
         return comment;
@@ -1548,7 +1548,7 @@ describe("authors comments store", () => {
       }
       if (opts?.cid === otherAuthorCid) {
         (comment as any).author = {
-          address: "other-author.eth",
+          address: "other-author.bso",
           previousCommentCid: "other-author-older-cid",
         };
         (comment as any).timestamp = 1000;
@@ -1593,7 +1593,7 @@ describe("authors comments store", () => {
   });
 
   describe("two author chains that reach the same comment", () => {
-    const ownerAddress = "shared-chain-owner.eth";
+    const ownerAddress = "shared-chain-owner.bso";
     const sharedCid = "shared-chain-owner-comment-cid";
     const ownerOlderCid = "shared-chain-owner-older-cid";
     const otherStartCid = "shared-chain-other-author-start-cid";

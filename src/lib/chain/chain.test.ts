@@ -67,7 +67,7 @@ describe("chain", () => {
       ).toBe(vectors.proofMessage);
       // the runtime author.address or a name is never the signed author
       expect(() =>
-        getWalletMessageToSign("authoraddress.eth", vectors.walletAddress, vectors.timestamp),
+        getWalletMessageToSign("authoraddress.bso", vectors.walletAddress, vectors.timestamp),
       ).toThrow("is not a key address");
     });
 
@@ -94,7 +94,7 @@ describe("chain", () => {
       const dateNow = Date.now;
       Date.now = () => walletTimestamp * 1000;
       // the second argument used to be author.address and is ignored: the proof binds the key address
-      wallet = await getEthWalletFromPkcPrivateKey(pkcPrivateKey, "authoraddress.eth");
+      wallet = await getEthWalletFromPkcPrivateKey(pkcPrivateKey, "authoraddress.bso");
       Date.now = dateNow;
     });
 
@@ -138,7 +138,7 @@ describe("chain", () => {
           authorPublicKey,
         ),
       ).rejects.toThrow("validateEthWallet unknown wallet.signature.type 'sol'");
-      await expect(validateEthWallet(wallet, "authoraddress.eth")).rejects.toThrow(
+      await expect(validateEthWallet(wallet, "authoraddress.bso")).rejects.toThrow(
         "is not a key address",
       );
     });

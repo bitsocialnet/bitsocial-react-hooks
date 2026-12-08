@@ -541,13 +541,13 @@ describe("feeds", () => {
 
     test("get feed page 1 with communities keyed by publicKey", async () => {
       const community = {
-        name: "community-ref.eth",
+        name: "community-ref.bso",
         publicKey: "community-ref-public-key",
       };
       rendered.rerender({ communities: [community] });
 
       await waitFor(() => rendered.result.current.feed.length > 0);
-      expect(rendered.result.current.feed[0].communityAddress).toBe("community-ref.eth");
+      expect(rendered.result.current.feed[0].communityAddress).toBe("community-ref.bso");
 
       const [feedName] = Object.keys(feedsStore.getState().feedsOptions);
       expect(feedsStore.getState().feedsOptions[feedName]?.communityKeys).toEqual([
@@ -2143,8 +2143,8 @@ describe("feeds", () => {
       const waitFor = testUtils.createWaitFor(rendered);
       await waitFor(() => typeof rendered.result.current.blockAddress === "function");
 
-      const blockedCommunityAddress = "blocked.eth";
-      const unblockedCommunityAddress = "unblocked-address.eth";
+      const blockedCommunityAddress = "blocked.bso";
+      const unblockedCommunityAddress = "unblocked-address.bso";
       const blockedAuthorAddress = `${blockedCommunityAddress} page cid new author address 1`;
 
       // render feed before blocking
@@ -2662,7 +2662,7 @@ describe("feeds", () => {
       const communityAddress = "community address 1";
       const communityAddresses = [communityAddress];
       const accountPostCid1 = "account post cid 1";
-      const authorAddress = "accountcomments.eth";
+      const authorAddress = "accountcomments.bso";
       const author = { address: authorAddress };
 
       const addMockAccountCommentsToStore = () => {
