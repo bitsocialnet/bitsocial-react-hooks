@@ -14,7 +14,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "version": "0.5.1",
+  "version": "0.5.2",
   "packageManager": "yarn@4.13.0",
   "files": [
     "CHANGELOG.md",
@@ -69,7 +69,7 @@
     "@bitsocial/bso-resolver": "0.2.0",
     "@noble/curves": "2.4.0",
     "@noble/hashes": "2.4.0",
-    "@pkcprotocol/pkc-js": "0.0.171",
+    "@pkcprotocol/pkc-js": "0.0.174",
     "@pkcprotocol/pkc-logger": "0.1.0",
     "@pkcprotocol/pkc-logger-v3": "npm:@pkcprotocol/pkc-logger@0.3.1",
     "ethers": "5.8.0",

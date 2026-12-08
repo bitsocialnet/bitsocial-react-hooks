@@ -321,7 +321,7 @@ __metadata:
     "@bitsocial/bso-resolver": "npm:0.2.0"
     "@noble/curves": "npm:2.4.0"
     "@noble/hashes": "npm:2.4.0"
-    "@pkcprotocol/pkc-js": "npm:0.0.171"
+    "@pkcprotocol/pkc-js": "npm:0.0.174"
     "@pkcprotocol/pkc-logger": "npm:0.1.0"
     "@pkcprotocol/pkc-logger-v3": "npm:@pkcprotocol/pkc-logger@0.3.1"
     "@testing-library/dom": "npm:10.4.1"
@@ -3912,9 +3912,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@pkcprotocol/pkc-js@npm:0.0.171":
-  version: 0.0.171
-  resolution: "@pkcprotocol/pkc-js@npm:0.0.171"
+"@pkcprotocol/pkc-js@npm:0.0.174":
+  version: 0.0.174
+  resolution: "@pkcprotocol/pkc-js@npm:0.0.174"
   dependencies:
     "@enhances/with-resolvers": "npm:0.0.5"
     "@helia/bitswap": "npm:4.0.20"
@@ -3977,13 +3977,12 @@ __metadata:
     tiny-typed-emitter: "npm:2.1.0"
     tinycache: "npm:1.1.2"
     ts-custom-error: "npm:3.3.1"
-    typestub-ipfs-only-hash: "npm:4.0.0"
     uint8arrays: "npm:6.1.1"
     undici: "npm:8.12.3"
     uuid: "npm:14.0.3"
     ws: "npm:8.22.0"
     zod: "npm:4.6.7"
-  checksum: 10c0/55cafc51e4cdfe54a1ea0689e50d2e01352dd257979f8b2a952aae967e7a6861730198d448eb211f3a27e095c9db328d94be1f68630b40d97944acd7261880d5
+  checksum: 10c0/3459409ee8fcb096640a61771fb094849395d20df6c46fb88f1cafc650a588390232dee73412b8f50681868a1c03f94f67a5bdd38d5127321e83ddcf6911a62f
   languageName: node
   linkType: hard
 
