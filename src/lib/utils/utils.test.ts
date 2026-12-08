@@ -82,7 +82,7 @@ describe("utils", () => {
       const comment = {
         cid: "comment-legacy",
         depth: 0,
-        communityAddress: "music-posting.eth",
+        communityAddress: "music-posting.bso",
         replies: {
           pages: {
             new: {
@@ -91,7 +91,7 @@ describe("utils", () => {
                   cid: "reply-legacy",
                   depth: 1,
                   parentCid: "comment-legacy",
-                  communityAddress: "music-posting.eth",
+                  communityAddress: "music-posting.bso",
                 },
               ],
             },
@@ -104,7 +104,7 @@ describe("utils", () => {
       expect(validateComment).toHaveBeenCalledWith(
         expect.objectContaining({
           cid: "reply-legacy",
-          communityAddress: "music-posting.eth",
+          communityAddress: "music-posting.bso",
         }),
         expect.objectContaining({ validateReplies: false }),
       );

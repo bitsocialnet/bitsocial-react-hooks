@@ -30,49 +30,49 @@ describe("accounts utils", () => {
     test("filters by blockedAddresses and blockedCids", () => {
       const account = {
         id: "id1",
-        blockedAddresses: { "blocked.eth": true },
+        blockedAddresses: { "blocked.bso": true },
         blockedCids: { "blocked-cid": true },
       } as any;
       const accountCommentsReplies = {
         reply1: {
           cid: "reply1",
-          communityAddress: "blocked.eth",
+          communityAddress: "blocked.bso",
           parentCid: "p1",
           postCid: "post1",
           timestamp: 1,
         },
         reply2: {
           cid: "blocked-cid",
-          communityAddress: "ok.eth",
+          communityAddress: "ok.bso",
           parentCid: "p2",
           postCid: "post2",
           timestamp: 2,
         },
         reply3: {
           cid: "reply3",
-          communityAddress: "ok.eth",
+          communityAddress: "ok.bso",
           parentCid: "blocked-cid",
           postCid: "post3",
           timestamp: 3,
         },
         reply4: {
           cid: "reply4",
-          communityAddress: "ok.eth",
+          communityAddress: "ok.bso",
           parentCid: "p4",
           postCid: "blocked-cid",
           timestamp: 4,
         },
         reply5: {
           cid: "reply5",
-          communityAddress: "ok.eth",
+          communityAddress: "ok.bso",
           parentCid: "p5",
           postCid: "post5",
-          author: { address: "blocked.eth" },
+          author: { address: "blocked.bso" },
           timestamp: 5,
         },
         reply6: {
           cid: "reply6",
-          communityAddress: "ok.eth",
+          communityAddress: "ok.bso",
           parentCid: "p6",
           postCid: "post6",
           timestamp: 6,
@@ -94,7 +94,7 @@ describe("accounts utils", () => {
       const accountCommentsReplies = {
         reply1: {
           cid: "reply1",
-          communityAddress: "ok.eth",
+          communityAddress: "ok.bso",
           parentCid: "p1",
           postCid: "post1",
           timestamp: 1,
@@ -102,7 +102,7 @@ describe("accounts utils", () => {
         },
         reply2: {
           cid: "reply2",
-          communityAddress: "ok.eth",
+          communityAddress: "ok.bso",
           parentCid: "p2",
           postCid: "post2",
           timestamp: 2,

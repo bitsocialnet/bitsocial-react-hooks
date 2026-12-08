@@ -278,28 +278,28 @@ describe("accountsStore utils", () => {
     test("getAccountCommentsIndex skips comments without communityAddress or parentCid", () => {
       const index = utils.getAccountCommentsIndex([
         { index: 0, cid: "cid-1" },
-        { index: 1, cid: "cid-2", communityAddress: "sub.eth" },
+        { index: 1, cid: "cid-2", communityAddress: "sub.bso" },
         { index: 2, cid: "cid-3", parentCid: "parent-cid" },
       ] as any);
-      expect(index.byCommunityAddress).toEqual({ "sub.eth": [1] });
+      expect(index.byCommunityAddress).toEqual({ "sub.bso": [1] });
       expect(index.byParentCid).toEqual({ "parent-cid": [2] });
     });
 
     test("getAccountCommentsIndex appends repeated community and parent indexes", () => {
       const index = utils.getAccountCommentsIndex([
-        { index: 0, communityAddress: "sub.eth", parentCid: "parent-cid" },
-        { index: 1, communityAddress: "sub.eth", parentCid: "parent-cid" },
+        { index: 0, communityAddress: "sub.bso", parentCid: "parent-cid" },
+        { index: 1, communityAddress: "sub.bso", parentCid: "parent-cid" },
       ] as any);
-      expect(index.byCommunityAddress["sub.eth"]).toEqual([0, 1]);
+      expect(index.byCommunityAddress["sub.bso"]).toEqual([0, 1]);
       expect(index.byParentCid["parent-cid"]).toEqual([0, 1]);
     });
 
     test("getAccountsCommentsIndexes builds indexes per account", () => {
       const indexes = utils.getAccountsCommentsIndexes({
-        acc1: [{ index: 0, communityAddress: "sub.eth" }],
+        acc1: [{ index: 0, communityAddress: "sub.bso" }],
         acc2: [{ index: 1, parentCid: "parent-cid" }],
       } as any);
-      expect(indexes.acc1.byCommunityAddress["sub.eth"]).toEqual([0]);
+      expect(indexes.acc1.byCommunityAddress["sub.bso"]).toEqual([0]);
       expect(indexes.acc2.byParentCid["parent-cid"]).toEqual([1]);
     });
 
@@ -327,7 +327,7 @@ describe("accountsStore utils", () => {
           spoiler: false,
         },
         {
-          communityAddress: "sub.eth",
+          communityAddress: "sub.bso",
           timestamp: 25,
           communityEdit: { title: "edited title" },
         },

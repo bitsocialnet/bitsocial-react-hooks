@@ -50,7 +50,7 @@ const resolvedAuthorNameResult = (resolvedAuthorName: string): PkcResolveAuthorN
 const comment = {
   author: {
     address: "12D3KooW9sKUZiFRD8Jh4Zrz2k1paW2L4eQU3kFCGDVejC1Eu9Xw",
-    displayName: "plebeius.eth",
+    displayName: "plebeius.bso",
   },
   content: "test",
   depth: 0,
@@ -128,7 +128,7 @@ describe("authors", () => {
     });
 
     test("long crypto name", async () => {
-      const cryptoName = "some-long-crypto-name.eth";
+      const cryptoName = "some-long-crypto-name.bso";
       const commentWithInvalidCryptoName = { ...comment, author: { address: cryptoName } };
       rendered.rerender({ comment: commentWithInvalidCryptoName });
       expect(rendered.result.current.authorAddress).toBe(comment.author.address);
@@ -142,7 +142,7 @@ describe("authors", () => {
     });
 
     test("short crypto name", async () => {
-      const cryptoName = "a.eth";
+      const cryptoName = "a.bso";
       const commentWithInvalidCryptoName = { ...comment, author: { address: cryptoName } };
       rendered.rerender({ comment: commentWithInvalidCryptoName });
       expect(rendered.result.current.authorAddress).toBe(comment.author.address);
@@ -157,7 +157,7 @@ describe("authors", () => {
 
     // TODO: eventually account comments will have a comment.signature immediately
     test("account comment with no comment.signature", async () => {
-      const cryptoName = "name.eth";
+      const cryptoName = "name.bso";
       const accountComment = { author: { address: cryptoName } };
       rendered.rerender({ comment: accountComment });
       expect(rendered.result.current.authorAddress).toBe(cryptoName);
@@ -168,7 +168,7 @@ describe("authors", () => {
     test("useAuthorAddress extends shortAddress when shorter than crypto name", async () => {
       const origGetShortAddress = PkcJsMock.getShortAddress;
       PkcJsMock.getShortAddress = () => "ab";
-      const cryptoName = "very-long-crypto-name.eth";
+      const cryptoName = "very-long-crypto-name.bso";
       const commentWithCrypto = {
         ...comment,
         author: { address: cryptoName },
@@ -184,7 +184,7 @@ describe("authors", () => {
       const origResolve = PKC.prototype.resolveAuthorName;
       PKC.prototype.resolveAuthorName = () => Promise.reject(new Error("resolve failed"));
       try {
-        const cryptoName = "addr-reject-test.eth";
+        const cryptoName = "addr-reject-test.bso";
         const commentWithCrypto = {
           ...comment,
           author: { address: cryptoName },
@@ -200,7 +200,7 @@ describe("authors", () => {
 
     test("useAuthorAddress retries after a cached rejection is cleared", async () => {
       resetAuthorAddressCacheForTesting();
-      const cryptoName = "retry-after-reject.eth";
+      const cryptoName = "retry-after-reject.bso";
       const signerAddr = comment.author.address;
       let resolveCalls = 0;
       let shouldReject = true;
@@ -235,7 +235,7 @@ describe("authors", () => {
 
     test("useAuthorAddress first resolution with no cached promise (hits line 293)", async () => {
       resetAuthorAddressCacheForTesting();
-      const cryptoName = "first-resolve-293.eth";
+      const cryptoName = "first-resolve-293.bso";
       const signerAddr = comment.author.address;
       let resolveCallCount = 0;
       const origResolve = PKC.prototype.resolveAuthorName;
@@ -258,7 +258,7 @@ describe("authors", () => {
     });
 
     test("useAuthorAddress uses cached result on rerender", async () => {
-      const cryptoName = "cached-addr.eth";
+      const cryptoName = "cached-addr.bso";
       const signerAddr = comment.author.address;
       const origResolve = PKC.prototype.resolveAuthorName;
       PKC.prototype.resolveAuthorName = () => Promise.resolve(resolvedAuthorNameResult(signerAddr));
@@ -278,7 +278,7 @@ describe("authors", () => {
     });
 
     test("useAuthorAddress uses cached result on remount (hits cached path)", async () => {
-      const cryptoName = "cached-remount.eth";
+      const cryptoName = "cached-remount.bso";
       const signerAddr = comment.author.address;
       const origResolve = PKC.prototype.resolveAuthorName;
       let resolveCallCount = 0;
@@ -313,7 +313,7 @@ describe("authors", () => {
       const origResolve = PKC.prototype.resolveAuthorName;
       PKC.prototype.resolveAuthorName = () => deferredPromise;
       try {
-        const cryptoName = "deferred-addr.eth";
+        const cryptoName = "deferred-addr.bso";
         const accountComment = { author: { address: cryptoName } };
         rendered.rerender({ comment: accountComment });
         await act(() => {});
@@ -332,7 +332,7 @@ describe("authors", () => {
       const origResolve = PKC.prototype.resolveAuthorName;
       // the first name resolves to the comment signer, the second name (same signer) does not resolve
       PKC.prototype.resolveAuthorName = ({ name }: { name: string }) =>
-        name === "first-name.eth"
+        name === "first-name.bso"
           ? Promise.resolve(resolvedAuthorNameResult(signerAddr))
           : Promise.reject(new Error("resolve failed"));
       try {
@@ -340,10 +340,10 @@ describe("authors", () => {
           ...comment,
           author: { ...comment.author, address: name },
         });
-        rendered.rerender({ comment: withName("first-name.eth") });
-        await waitFor(() => rendered.result.current.authorAddress === "first-name.eth");
+        rendered.rerender({ comment: withName("first-name.bso") });
+        await waitFor(() => rendered.result.current.authorAddress === "first-name.bso");
 
-        rendered.rerender({ comment: withName("second-name.eth") });
+        rendered.rerender({ comment: withName("second-name.bso") });
         await act(async () => {
           await new Promise((r) => setTimeout(r, 50));
         });
@@ -359,7 +359,7 @@ describe("authors", () => {
       let releaseSlowName = () => {};
       const origResolve = PKC.prototype.resolveAuthorName;
       PKC.prototype.resolveAuthorName = ({ name }: { name: string }) =>
-        name === "slow-name.eth"
+        name === "slow-name.bso"
           ? new Promise<PkcResolveAuthorNameResult>((resolve) => {
               releaseSlowName = () => resolve(resolvedAuthorNameResult("12D3KooWsomeoneElse"));
             })
@@ -369,16 +369,16 @@ describe("authors", () => {
           ...comment,
           author: { ...comment.author, address: name },
         });
-        rendered.rerender({ comment: withName("slow-name.eth") });
+        rendered.rerender({ comment: withName("slow-name.bso") });
         await act(async () => {});
-        rendered.rerender({ comment: withName("fast-name.eth") });
-        await waitFor(() => rendered.result.current.authorAddress === "fast-name.eth");
+        rendered.rerender({ comment: withName("fast-name.bso") });
+        await waitFor(() => rendered.result.current.authorAddress === "fast-name.bso");
 
         await act(async () => {
           releaseSlowName();
           await new Promise((r) => setTimeout(r, 50));
         });
-        expect(rendered.result.current.authorAddress).toBe("fast-name.eth");
+        expect(rendered.result.current.authorAddress).toBe("fast-name.bso");
       } finally {
         PKC.prototype.resolveAuthorName = origResolve;
       }
@@ -420,7 +420,7 @@ describe("authors", () => {
       await act(async () => {
         rendered.rerender({
           commentCid: "comment cid",
-          authorAddress: "author.eth",
+          authorAddress: "author.bso",
           filter: { filter: 123 as any, key: "invalid" },
         });
       });
@@ -429,7 +429,7 @@ describe("authors", () => {
     });
 
     test("no comment cid", async () => {
-      rendered.rerender({ authorAddress: "author.eth" });
+      rendered.rerender({ authorAddress: "author.bso" });
       await waitFor(() => rendered.result.current.state === "failed");
       expect(rendered.result.current.state).toBe("failed");
       expect(rendered.result.current.error.message).toBe("missing UseAuthorOptions.commentCid");
@@ -443,9 +443,9 @@ describe("authors", () => {
     });
 
     test("comment cid from different author", async () => {
-      rendered.rerender({ commentCid: "comment cid", authorAddress: "different-author.eth" });
+      rendered.rerender({ commentCid: "comment cid", authorAddress: "different-author.bso" });
 
-      // expect to fail because pkc-js mock content doesnt have author address 'different-author.eth'
+      // expect to fail because pkc-js mock content doesnt have author address 'different-author.bso'
       await waitFor(() => rendered.result.current.state === "failed");
       expect(rendered.result.current.state).toBe("failed");
       expect(rendered.result.current.error.message).toBe(
@@ -471,14 +471,14 @@ describe("authors", () => {
         }
         return {
           author: {
-            address: "author.eth",
+            address: "author.bso",
             previousCommentCid: getAuthorPreviousCommentCid(),
           },
         };
       };
 
       // get 1st page (25 comments, 75 buffered)
-      rendered.rerender({ commentCid: "comment cid", authorAddress: "author.eth" });
+      rendered.rerender({ commentCid: "comment cid", authorAddress: "author.bso" });
       await waitFor(() => rendered.result.current.authorComments.length === commentsPerPage);
       expect(rendered.result.current.authorComments.length).toBe(commentsPerPage);
       expect(rendered.result.current.hasMore).toBe(true);
@@ -502,19 +502,19 @@ describe("authors", () => {
       expect(rendered.result.current.hasMore).toBe(true);
 
       // change commentCid to lastCommentCid, should do nothing
-      rendered.rerender({ commentCid: "other comment cid", authorAddress: "author.eth" });
+      rendered.rerender({ commentCid: "other comment cid", authorAddress: "author.bso" });
       await new Promise((r) => setTimeout(r, 500));
       expect(rendered.result.current.authorComments.length).toBe(commentsPerPage * 3);
       expect(rendered.result.current.hasMore).toBe(true);
 
       // change authorAddress, should reset authorComments to 0
-      rendered.rerender({ commentCid: "other comment cid 2", authorAddress: "other-author.eth" });
+      rendered.rerender({ commentCid: "other comment cid 2", authorAddress: "other-author.bso" });
       await waitFor(() => rendered.result.current.authorComments.length === 0);
       expect(rendered.result.current.authorComments.length).toBe(0);
       expect(rendered.result.current.hasMore).toBe(true);
 
       // change back to original authorAddress, should get all previous pages loaded
-      rendered.rerender({ commentCid: "other comment cid 3", authorAddress: "author.eth" });
+      rendered.rerender({ commentCid: "other comment cid 3", authorAddress: "author.bso" });
       await waitFor(() => rendered.result.current.authorComments.length === commentsPerPage * 3);
       expect(rendered.result.current.authorComments.length).toBe(commentsPerPage * 3);
       expect(rendered.result.current.hasMore).toBe(true);
@@ -559,7 +559,7 @@ describe("authors", () => {
       PKC.prototype.commentToGet = (commentCid?: string) => ({
         timestamp: getTimestamp(commentCid),
         author: {
-          address: "author.eth",
+          address: "author.bso",
           previousCommentCid: getAuthorPreviousCommentCid(),
           community: {
             lastCommentCid: "last comment cid",
@@ -568,7 +568,7 @@ describe("authors", () => {
       });
 
       // get 1st page
-      rendered.rerender({ commentCid: "comment cid", authorAddress: "author.eth" });
+      rendered.rerender({ commentCid: "comment cid", authorAddress: "author.bso" });
       await waitFor(() => rendered.result.current.authorComments.length === commentsPerPage);
       expect(rendered.result.current.authorComments.length).toBe(commentsPerPage);
       expect(rendered.result.current.hasMore).toBe(true);
@@ -590,13 +590,13 @@ describe("authors", () => {
       const getAuthorPreviousCommentCid = () => `previous comment cid ${++previousCommentCount}`;
       PKC.prototype.commentToGet = () => ({
         author: {
-          address: previousCommentCount < wrongAuthorAfter ? "author.eth" : "wrong-author.eth",
+          address: previousCommentCount < wrongAuthorAfter ? "author.bso" : "wrong-author.bso",
           previousCommentCid: getAuthorPreviousCommentCid(),
         },
       });
 
       // get 1st page
-      rendered.rerender({ commentCid: "comment cid", authorAddress: "author.eth" });
+      rendered.rerender({ commentCid: "comment cid", authorAddress: "author.bso" });
       await waitFor(() => rendered.result.current.authorComments.length === commentsPerPage);
       expect(rendered.result.current.authorComments.length).toBe(commentsPerPage);
       await waitFor(() => rendered.result.current.hasMore === true);
@@ -628,13 +628,13 @@ describe("authors", () => {
       const getAuthorPreviousCommentCid = () => `previous comment cid ${++previousCommentCount}`;
       PKC.prototype.commentToGet = () => ({
         author: {
-          address: "author.eth",
+          address: "author.bso",
           previousCommentCid: getAuthorPreviousCommentCid(),
         },
       });
 
       // wait for first page to load
-      rendered.rerender({ commentCid: "comment cid", authorAddress: "author.eth" });
+      rendered.rerender({ commentCid: "comment cid", authorAddress: "author.bso" });
 
       // spam loadMore, never get more than just the second page
       await act(async () => {
@@ -660,10 +660,10 @@ describe("authors", () => {
       // mock the correct author address on the comment
       const commentToGet = PKC.prototype.commentToGet;
       PKC.prototype.commentToGet = () => ({
-        author: { address: "author.eth", previousCommentCid: undefined },
+        author: { address: "author.bso", previousCommentCid: undefined },
       });
 
-      rendered.rerender({ commentCid: "comment cid", authorAddress: "author.eth" });
+      rendered.rerender({ commentCid: "comment cid", authorAddress: "author.bso" });
       await waitFor(() => rendered.result.current.authorComments.length === 1);
       expect(rendered.result.current.authorComments.length).toBe(1);
       expect(rendered.result.current.lastCommentCid).toBe(undefined);
@@ -691,7 +691,7 @@ describe("authors", () => {
     });
 
     test("no comment cid", async () => {
-      rendered.rerender({ authorAddress: "author.eth" });
+      rendered.rerender({ authorAddress: "author.bso" });
       await waitFor(() => rendered.result.current.state === "failed");
       expect(rendered.result.current.state).toBe("failed");
       expect(rendered.result.current.error.message).toBe("missing UseAuthorOptions.commentCid");
@@ -705,9 +705,9 @@ describe("authors", () => {
     });
 
     test("comment cid from different author", async () => {
-      rendered.rerender({ commentCid: "comment cid", authorAddress: "different-author.eth" });
+      rendered.rerender({ commentCid: "comment cid", authorAddress: "different-author.bso" });
 
-      // expect to fail because pkc-js mock content doesnt have author address 'different-author.eth'
+      // expect to fail because pkc-js mock content doesnt have author address 'different-author.bso'
       await waitFor(() => rendered.result.current.state === "failed");
       expect(rendered.result.current.state).toBe("failed");
       expect(rendered.result.current.error.message).toBe(
@@ -720,23 +720,23 @@ describe("authors", () => {
       const commentToGet = PKC.prototype.commentToGet;
       PKC.prototype.commentToGet = () => ({
         author: {
-          address: "author.eth",
+          address: "author.bso",
           displayName: "display name",
         },
       });
 
-      rendered.rerender({ commentCid: "comment cid", authorAddress: "author.eth" });
+      rendered.rerender({ commentCid: "comment cid", authorAddress: "author.bso" });
       await waitFor(() => rendered.result.current.state === "succeeded");
       expect(rendered.result.current.state).toBe("succeeded");
       expect(rendered.result.current.error).toBe(undefined);
-      expect(rendered.result.current.author?.address).toBe("author.eth");
+      expect(rendered.result.current.author?.address).toBe("author.bso");
       expect(rendered.result.current.author?.displayName).toBe("display name");
 
       // can reset
       rendered.rerender({});
       await waitFor(() => rendered.result.current.author === undefined);
       expect(rendered.result.current.author).toBe(undefined);
-      rendered.rerender({ commentCid: "comment cid", authorAddress: "author.eth" });
+      rendered.rerender({ commentCid: "comment cid", authorAddress: "author.bso" });
       await waitFor(() => rendered.result.current.state === "succeeded");
       expect(rendered.result.current.state).toBe("succeeded");
 

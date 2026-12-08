@@ -840,7 +840,7 @@ describe("feeds store", () => {
   });
 
   test("resetFeed refreshes publicKey-keyed communities with their original refs", async () => {
-    const community = { name: "community-ref.eth", publicKey: "community-public-key-reset" };
+    const community = { name: "community-ref.bso", publicKey: "community-public-key-reset" };
     const feedName = JSON.stringify([mockAccount?.id, "new", [community.publicKey]]);
     const refreshCommunity = communitiesStore.getState().refreshCommunity;
     const updateFeeds = useFeedsStore.getState().updateFeeds;

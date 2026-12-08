@@ -542,7 +542,7 @@ describe("communities pages store", () => {
 
   test("getCommunityFirstPageCid accepts strict community refs without address", () => {
     const community = {
-      name: "news.eth",
+      name: "news.bso",
       publicKey: "12D3KooWNews",
       posts: {
         pageCids: { hot: "strict-ref-page-cid" },
