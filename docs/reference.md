@@ -374,8 +374,9 @@ const validComments = untrustedComments.filter((_, index) => results[index].vali
 `useIsAccountComment` and `isAccountComment` tell whether the account published a loaded comment.
 A comment counts as the account's when it is in the account's local history (pending comments
 included), when it is signed by the account's key, or when the community that aliased it on a
-pseudonymous board tagged it as the account's in `raw.commentUpdate.pseudonymityAuthorTag` (pkc-js
-`docs/protocol/pseudonymity-author-tag.md`). The last two need only the account key, so a second
+pseudonymous board tagged it as the account's in `raw.commentUpdate.pseudonymityAuthorTag`.
+Communities on pkc-js 0.0.173 or later no longer publish that tag, so only boards that have not
+upgraded yet still produce tag matches. The last two need only the account key, so a second
 device with the same account recognizes posts published from the first one. Nothing is stored:
 the check runs on each loaded comment, deriving one key per account and community, so a post
 recognized this way doesn't appear in `useAccountComments` or `useNotifications`. The signature and
