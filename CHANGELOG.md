@@ -1,3 +1,12 @@
+## [0.5.2](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.5.1...v0.5.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **deps:** upgrade pkc-js to 0.0.174 and prepare 0.5.2 ([#215](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/215)) ([74c1a51](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/74c1a5179d21592dcc416c276e196eb1b9ea80ba)), closes [pkcprotocol/pkc-js#662](https://github.com/pkcprotocol/pkc-js/issues/662) [pkcprotocol/pkc-js#660](https://github.com/pkcprotocol/pkc-js/issues/660) [pkcprotocol/pkc-js#659](https://github.com/pkcprotocol/pkc-js/issues/659)
+
+
+
 ## [0.5.1](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.5.0...v0.5.1) (2026-12-05)
 
 
