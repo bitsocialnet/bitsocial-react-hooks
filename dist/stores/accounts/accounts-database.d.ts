@@ -1,4 +1,4 @@
-import { Accounts, CreateCommentOptions, Account, Comment, AccountsComments, AccountCommentReply, AccountsCommentsReplies, AccountDeletedNotifications, AccountsDeletedNotifications, AccountEditsSummary } from "../../types.js";
+import { Accounts, CreateCommentOptions, Account, Comment, AccountsComments, AccountCommentModerationNotifications, AccountCommentReply, AccountsCommentsReplies, AccountDeletedNotifications, AccountsDeletedNotifications, AccountEditsSummary } from "../../types.js";
 export declare const replaceDatabaseArraysWithRollback: (replacements: {
     database: any;
     items: any[];
@@ -18,6 +18,7 @@ declare const database: {
     getAccountsComments: (accountIds: string[]) => Promise<AccountsComments>;
     getAccountComments: (accountId: string) => Promise<any[]>;
     addAccountComment: (accountId: string, comment: CreateCommentOptions | Comment, accountCommentIndex?: number) => Promise<void>;
+    updateAccountCommentModerationNotifications: (accountId: string, accountCommentIndex: number, commentCid: string, updateModerationNotifications: (moderationNotifications: AccountCommentModerationNotifications) => AccountCommentModerationNotifications) => Promise<void>;
     deleteAccountComment: (accountId: string, accountCommentIndex: number) => Promise<void>;
     addAccount: (account: Account, options?: {
         returnHydratedAccount?: boolean;
@@ -32,6 +33,7 @@ declare const database: {
     getAccountCommentsReplies: (accountId: string) => Promise<{}>;
     getAccountsCommentsReplies: (accountIds: string[]) => Promise<AccountsCommentsReplies>;
     addAccountDeletedNotification: (accountId: string, replyCid: string) => Promise<void>;
+    removeAccountDeletedNotifications: (accountId: string, notificationKeys: string[]) => Promise<void>;
     isAccountNotificationDeleted: (accountId: string, replyCid: string) => Promise<boolean>;
     getAccountDeletedNotifications: (accountId: string) => Promise<AccountDeletedNotifications>;
     getAccountsDeletedNotifications: (accountIds: string[]) => Promise<AccountsDeletedNotifications>;

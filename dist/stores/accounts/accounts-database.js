@@ -578,6 +578,14 @@ const addAccountCommentUnqueued = (accountId, comment, accountCommentIndex) => _
     comment = sanitizeStoredAccountComment(comment);
     if (typeof accountCommentIndex === "number") {
         assert(accountCommentIndex < length, `addAccountComment cannot edit comment no comment in database at accountCommentIndex '${accountCommentIndex}'`);
+        // moderation notifications are only ever added, and a comment update computed before an
+        // earlier update's write ended has no copy of what that write stored, so keep the stored ones
+        const storedComment = yield accountCommentsDatabase.getItem(String(accountCommentIndex));
+        if ((storedComment === null || storedComment === void 0 ? void 0 : storedComment.moderationNotifications) &&
+            comment.cid !== undefined &&
+            storedComment.cid === comment.cid) {
+            comment = Object.assign(Object.assign({}, comment), { moderationNotifications: Object.assign(Object.assign({}, storedComment.moderationNotifications), comment.moderationNotifications) });
+        }
         yield Promise.all([
             accountCommentsDatabase.setItem(String(accountCommentIndex), comment),
             accountCommentsDatabase.setItem(storageVersionKey, commentStorageVersion),
@@ -592,6 +600,18 @@ const addAccountCommentUnqueued = (accountId, comment, accountCommentIndex) => _
     }
 });
 const addAccountComment = (accountId, comment, accountCommentIndex) => queueAccountCommentsMutation(accountId, () => addAccountCommentUnqueued(accountId, comment, accountCommentIndex));
+// marking a moderation notification read or unread changes only the comment's
+// moderationNotifications, so it is applied to the stored row in its queue turn, after the comment
+// updates written before it, instead of writing a whole comment that could be older than the row
+const updateAccountCommentModerationNotifications = (accountId, accountCommentIndex, commentCid, updateModerationNotifications) => queueAccountCommentsMutation(accountId, () => __awaiter(void 0, void 0, void 0, function* () {
+    const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
+    yield ensureAccountCommentsDatabaseLayout(accountId);
+    const comment = yield accountCommentsDatabase.getItem(String(accountCommentIndex));
+    if ((comment === null || comment === void 0 ? void 0 : comment.cid) !== commentCid || !comment.moderationNotifications) {
+        return;
+    }
+    yield accountCommentsDatabase.setItem(String(accountCommentIndex), Object.assign(Object.assign({}, comment), { moderationNotifications: updateModerationNotifications(comment.moderationNotifications) }));
+}));
 const getAccountComments = (accountId) => __awaiter(void 0, void 0, void 0, function* () {
     var _a;
     // read after the comment writes already called, like a failed publish saved without awaiting
@@ -764,6 +784,10 @@ const addAccountDeletedNotification = (accountId, replyCid) => __awaiter(void 0,
     assert(typeof replyCid === "string" && replyCid.length > 0, `addAccountDeletedNotification invalid replyCid '${replyCid}'`);
     const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(accountId);
     yield accountDeletedNotificationsDatabase.setItem(replyCid, true);
+});
+const removeAccountDeletedNotifications = (accountId, notificationKeys) => __awaiter(void 0, void 0, void 0, function* () {
+    const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(accountId);
+    yield Promise.all(notificationKeys.map((notificationKey) => accountDeletedNotificationsDatabase.removeItem(notificationKey)));
 });
 const isAccountNotificationDeleted = (accountId, replyCid) => __awaiter(void 0, void 0, void 0, function* () {
     const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(accountId);
@@ -1191,6 +1215,7 @@ const database = {
     getAccountsComments,
     getAccountComments,
     addAccountComment,
+    updateAccountCommentModerationNotifications,
     deleteAccountComment,
     addAccount,
     removeAccount,
@@ -1203,6 +1228,7 @@ const database = {
     getAccountCommentsReplies,
     getAccountsCommentsReplies,
     addAccountDeletedNotification,
+    removeAccountDeletedNotifications,
     isAccountNotificationDeleted,
     getAccountDeletedNotifications,
     getAccountsDeletedNotifications,

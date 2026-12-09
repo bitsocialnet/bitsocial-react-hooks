@@ -1,4 +1,4 @@
-import { Account, Communities, AccountComment, AccountsComments, AccountsCommentsIndexes, AccountCommentsIndex, CommentCidsToAccountsComments, Comment, AccountEdit, AccountEditsSummary, AccountVote } from "../../types.js";
+import { Account, Communities, AccountComment, AccountsComments, AccountsCommentsIndexes, AccountCommentsIndex, CommentCidsToAccountsComments, Comment, AccountEdit, AccountEditsSummary, AccountVote, ModerationNotificationType } from "../../types.js";
 export declare const getAccountCommunities: (account: Account, communities: Communities) => any;
 export declare const getCommentCidsToAccountsComments: (accountsComments: AccountsComments) => CommentCidsToAccountsComments;
 export declare const sanitizeAccountCommentForState: (comment: Comment) => any;
@@ -23,6 +23,9 @@ export declare const getInitAccountCommentsToUpdate: (accountsComments: Accounts
     accountComment: AccountComment;
     accountId: string;
 }[];
+export declare const moderationNotificationTypes: ModerationNotificationType[];
+export declare const isModerationNotificationType: (type: unknown) => type is ModerationNotificationType;
+export declare const getModerationNotificationKey: (type: ModerationNotificationType, cid: string) => string;
 export declare const getAccountCommentDepth: (comment: Comment) => number | undefined;
 export declare const getAccountCommentPostCid: (comment: Comment, ...additionalParentCandidates: (Comment | undefined)[]) => string | undefined;
 export declare const getFreshestLoadedComment: (commentCid: string, ...additionalCandidates: (Comment | undefined)[]) => Comment | undefined;

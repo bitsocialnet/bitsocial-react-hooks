@@ -1,6 +1,6 @@
-import type { Account, AccountsCommentsReplies, AccountCommentsReplies, AccountDeletedNotifications, AccountsDeletedNotifications, AccountsComments, AccountComments, Accounts, AccountsNotifications, AccountCommentReply } from "../../types.js";
-export declare const useCalculatedNotifications: (account?: Account, accountCommentsReplies?: AccountCommentsReplies, accountDeletedNotifications?: AccountDeletedNotifications) => AccountCommentReply[];
-export declare const useCalculatedAccountsNotifications: (accounts?: Accounts, accountsCommentsReplies?: AccountsCommentsReplies, accountsDeletedNotifications?: AccountsDeletedNotifications) => AccountsNotifications;
+import type { Account, AccountsCommentsReplies, AccountCommentsReplies, AccountDeletedNotifications, AccountsDeletedNotifications, AccountsComments, AccountComments, Accounts, AccountsNotifications, Notification } from "../../types.js";
+export declare const useCalculatedNotifications: (account?: Account, accountCommentsReplies?: AccountCommentsReplies, accountDeletedNotifications?: AccountDeletedNotifications, accountComments?: AccountComments) => Notification[];
+export declare const useCalculatedAccountsNotifications: (accounts?: Accounts, accountsCommentsReplies?: AccountsCommentsReplies, accountsDeletedNotifications?: AccountsDeletedNotifications, accountsComments?: AccountsComments) => AccountsNotifications;
 export declare const useAccountWithCalculatedProperties: (account?: Accounts, accountComments?: AccountComments, accountCommentsReplies?: AccountCommentsReplies, accountDeletedNotifications?: AccountDeletedNotifications) => any;
 export declare const useAccountsWithCalculatedProperties: (accounts?: Accounts, accountsComments?: AccountsComments, accountsCommentsReplies?: AccountsCommentsReplies, accountsDeletedNotifications?: AccountsDeletedNotifications) => Accounts | undefined;
 //# sourceMappingURL=utils.d.ts.map

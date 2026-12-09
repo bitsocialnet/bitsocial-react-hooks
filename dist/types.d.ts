@@ -86,7 +86,9 @@ export interface UseAccountEditsOptions extends Options {
 export interface UseAccountEditsResult extends Result {
     accountEdits: AccountEdit[];
 }
-export type NotificationTarget = Notification | string;
+export type NotificationTarget = Notification | {
+    [key: string]: any;
+} | string;
 export interface UseNotificationsOptions extends Options {
 }
 export interface UseNotificationsResult extends Result {
@@ -646,8 +648,11 @@ export type CommunityExport = {
 export type CommunityStats = {
     [key: string]: any;
 };
+export type ModerationNotificationType = "commentApproved" | "commentDisapproved" | "commentRemoved";
+export type NotificationType = "reply" | ModerationNotificationType;
 export type Notification = {
     [key: string]: any;
+    type: NotificationType;
 };
 export type Nft = {
     [key: string]: any;
@@ -679,7 +684,16 @@ export type AccountNamesToAccountIds = {
 export interface AccountComment extends Comment {
     index: number;
     accountId: string;
+    moderationNotifications?: AccountCommentModerationNotifications;
 }
+export type AccountCommentModerationNotification = {
+    timestamp: number;
+    markedAsRead: boolean;
+    reason?: string;
+};
+export type AccountCommentModerationNotifications = {
+    [type in ModerationNotificationType]?: AccountCommentModerationNotification;
+};
 export type AccountComments = AccountComment[];
 export type AccountsComments = {
     [accountId: string]: AccountComments;
@@ -711,7 +725,7 @@ export type AccountsCommentsReplies = {
     [accountId: string]: AccountCommentsReplies;
 };
 export type AccountDeletedNotifications = {
-    [replyCid: string]: true;
+    [notificationKey: string]: true;
 };
 export type AccountsDeletedNotifications = {
     [accountId: string]: AccountDeletedNotifications;

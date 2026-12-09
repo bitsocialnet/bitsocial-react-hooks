@@ -18,7 +18,7 @@ import utils from "../../lib/utils/index.js";
 import communitiesStore from "../communities/index.js";
 import { findLoadedCommentCommunity } from "../../lib/community-ref.js";
 import { backfillPublicationCommunityAddress, getCommentCommunityAddress, normalizePublicationOptionsForPkc, normalizePublicationOptionsForStore, } from "../../lib/pkc-compat.js";
-import { addShortAddressesToAccountComment, getAccountsCommentsIndexes, sanitizeStoredAccountComment, } from "./utils.js";
+import { addShortAddressesToAccountComment, getAccountsCommentsIndexes, getModerationNotificationKey, moderationNotificationTypes, sanitizeStoredAccountComment, } from "./utils.js";
 const accountEditsLoadPromises = new Map();
 // bumped when edits are merged into an account, so a load that read them before is read again
 const accountEditsLoadGenerations = new Map();
@@ -132,6 +132,60 @@ const getAccountCommentIndexByCid = (accountId, commentCid) => {
     const accountCommentIndex = (accountsComments[accountId] || []).findIndex((accountComment) => (accountComment === null || accountComment === void 0 ? void 0 : accountComment.cid) === commentCid);
     return accountCommentIndex === -1 ? undefined : accountCommentIndex;
 };
+// A comment update shows the mods reviewed the account's comment when the stored comment was pending
+// approval and the update has a boolean `approved`, or when the stored comment was not removed and
+// the update removes it. Comparing with the stored state avoids notifying again on later updates,
+// and for comments reviewed before they were stored this way.
+const getNewModerationNotifications = (storedComment, updatedComment) => {
+    if (!storedComment) {
+        return;
+    }
+    let type;
+    if (storedComment.pendingApproval === true && typeof (updatedComment === null || updatedComment === void 0 ? void 0 : updatedComment.approved) === "boolean") {
+        // pkc-js also sets `removed` on a disapproved comment, the disapproval is its only notification
+        type = updatedComment.approved ? "commentApproved" : "commentDisapproved";
+    }
+    else if (storedComment.removed !== true && (updatedComment === null || updatedComment === void 0 ? void 0 : updatedComment.removed) === true) {
+        type = "commentRemoved";
+    }
+    if (!type) {
+        return;
+    }
+    const moderationNotification = {
+        timestamp: typeof updatedComment.updatedAt === "number"
+            ? updatedComment.updatedAt
+            : Math.round(Date.now() / 1000),
+        markedAsRead: false,
+    };
+    if (typeof updatedComment.reason === "string" && updatedComment.reason) {
+        moderationNotification.reason = updatedComment.reason;
+    }
+    return { [type]: moderationNotification };
+};
+const mergeModerationNotifications = (moderationNotifications, newModerationNotifications) => moderationNotifications || newModerationNotifications
+    ? Object.assign(Object.assign({}, moderationNotifications), newModerationNotifications) : undefined;
+// a deletion marker hides the notification it was made for, not a later one of the same type for the
+// comment, e.g. a second removal after a restore, so storing a new one clears its type's marker. It
+// runs in the notifications queue, after the deletions called before it.
+const clearModerationNotificationDeletions = (accountId, commentCid, types) => queueAccountNotificationsMutation(accountId, () => __awaiter(void 0, void 0, void 0, function* () {
+    const accountDeletedNotifications = accountsStore.getState().accountsDeletedNotifications[accountId];
+    const notificationKeys = types
+        .map((type) => getModerationNotificationKey(type, commentCid))
+        .filter((notificationKey) => accountDeletedNotifications === null || accountDeletedNotifications === void 0 ? void 0 : accountDeletedNotifications[notificationKey]);
+    if (notificationKeys.length === 0) {
+        return;
+    }
+    yield accountsDatabase.removeAccountDeletedNotifications(accountId, notificationKeys);
+    accountsStore.setState(({ accountsDeletedNotifications }) => {
+        const nextAccountDeletedNotifications = Object.assign({}, accountsDeletedNotifications[accountId]);
+        for (const notificationKey of notificationKeys) {
+            delete nextAccountDeletedNotifications[notificationKey];
+        }
+        return {
+            accountsDeletedNotifications: Object.assign(Object.assign({}, accountsDeletedNotifications), { [accountId]: nextAccountDeletedNotifications }),
+        };
+    });
+}));
 // TODO: we currently subscribe to updates for every single comment
 // in the user's account history. This probably does not scale, we
 // need to eventually schedule and queue older comments to look
@@ -194,6 +248,16 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = (comment, accoun
                 getCommentCommunityAddress(commentArgument) ||
                 (storedComment === null || storedComment === void 0 ? void 0 : storedComment.communityAddress) ||
                 (storedComment === null || storedComment === void 0 ? void 0 : storedComment.communityAddress);
+        // moderation notifications only exist on the stored account comment, and the comment argument
+        // can have an older copy, so they are taken from the store when the comment is written
+        const newModerationNotifications = getNewModerationNotifications(storedComment, updatedComment);
+        const moderationNotifications = mergeModerationNotifications(storedComment === null || storedComment === void 0 ? void 0 : storedComment.moderationNotifications, newModerationNotifications);
+        if (moderationNotifications) {
+            updatedComment.moderationNotifications = moderationNotifications;
+        }
+        else {
+            delete updatedComment.moderationNotifications;
+        }
         const normalizedUpdatedComment = addShortAddressesToAccountComment(normalizePublicationOptionsForStore(updatedComment));
         const storedUpdatedComment = sanitizeStoredAccountComment(normalizedUpdatedComment);
         yield accountsDatabase.addAccountComment(account.id, storedUpdatedComment, currentIndex);
@@ -212,6 +276,13 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = (comment, accoun
             const updatedAccountComments = [...accountsComments[account.id]];
             const previousComment = updatedAccountComments[currentIndex];
             const updatedAccountComment = utils.clone(Object.assign(Object.assign({}, storedUpdatedComment), { index: currentIndex, accountId: account.id }));
+            // a notification marked read or unread while the comment was written is in the store, keep it
+            if ((previousComment === null || previousComment === void 0 ? void 0 : previousComment.cid) === updatedAccountComment.cid) {
+                const nextModerationNotifications = mergeModerationNotifications(previousComment.moderationNotifications, newModerationNotifications);
+                if (nextModerationNotifications) {
+                    updatedAccountComment.moderationNotifications = nextModerationNotifications;
+                }
+            }
             updatedAccountComments[currentIndex] = updatedAccountComment;
             const nextAccountsComments = Object.assign(Object.assign({}, accountsComments), { [account.id]: updatedAccountComments });
             return {
@@ -221,6 +292,10 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = (comment, accoun
                     })[account.id] }),
             };
         });
+        // the new notifications are in the store, so clearing their old deletion shows them
+        if (newModerationNotifications) {
+            yield clearModerationNotificationDeletions(account.id, storedUpdatedComment.cid, Object.keys(newModerationNotifications));
+        }
         // update AccountCommentsReplies with new replies if has any new replies
         const replyPageArray = Object.values(((_b = normalizedUpdatedComment.replies) === null || _b === void 0 ? void 0 : _b.pages) || {});
         const getReplyCount = (replyPage) => { var _a, _b; return (_b = (_a = replyPage === null || replyPage === void 0 ? void 0 : replyPage.comments) === null || _a === void 0 ? void 0 : _a.length) !== null && _b !== void 0 ? _b : 0; };
@@ -454,6 +529,93 @@ export const resetLazyAccountHistoryLoaders = () => {
     accountEditsLoadPromises.clear();
     accountEditsLoadGenerations.clear();
 };
+// the account's moderation notifications that are not deleted
+const getModerationNotificationTargets = (accountId, deletedNotifications) => {
+    var _a;
+    const targets = [];
+    for (const accountComment of accountsStore.getState().accountsComments[accountId] || []) {
+        for (const type of moderationNotificationTypes) {
+            const moderationNotification = (_a = accountComment === null || accountComment === void 0 ? void 0 : accountComment.moderationNotifications) === null || _a === void 0 ? void 0 : _a[type];
+            if (moderationNotification &&
+                accountComment.cid &&
+                !deletedNotifications[getModerationNotificationKey(type, accountComment.cid)]) {
+                targets.push({
+                    cid: accountComment.cid,
+                    type,
+                    markedAsRead: moderationNotification.markedAsRead,
+                });
+            }
+        }
+    }
+    return targets;
+};
+// Moderation notifications are stored on the account comments. Their read state is set in the store
+// first, so a comment update written meanwhile takes it from the store, then in the database.
+const setModerationNotificationsReadState = (account, targets, markedAsRead) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a, _b;
+    const accountComments = accountsStore.getState().accountsComments[account.id] || [];
+    const typesByIndex = new Map();
+    for (const { cid, type } of targets) {
+        const index = getAccountCommentIndexByCid(account.id, cid);
+        const moderationNotification = index === undefined ? undefined : (_b = (_a = accountComments[index]) === null || _a === void 0 ? void 0 : _a.moderationNotifications) === null || _b === void 0 ? void 0 : _b[type];
+        if (index === undefined || !moderationNotification) {
+            continue;
+        }
+        if (moderationNotification.markedAsRead === markedAsRead) {
+            continue;
+        }
+        const indexTypes = typesByIndex.get(index) || { cid, types: [] };
+        indexTypes.types.push(type);
+        typesByIndex.set(index, indexTypes);
+    }
+    if (typesByIndex.size === 0) {
+        return;
+    }
+    const setReadState = (moderationNotifications, types) => {
+        const nextModerationNotifications = Object.assign({}, moderationNotifications);
+        for (const type of types) {
+            const moderationNotification = nextModerationNotifications[type];
+            if (moderationNotification) {
+                nextModerationNotifications[type] = Object.assign(Object.assign({}, moderationNotification), { markedAsRead });
+            }
+        }
+        return nextModerationNotifications;
+    };
+    log("accountsActions.setModerationNotificationsReadState", {
+        account,
+        targets: [...typesByIndex.values()],
+        markedAsRead,
+    });
+    accountsStore.setState(({ accountsComments }) => {
+        if (!accountsComments[account.id]) {
+            return {};
+        }
+        const nextAccountComments = [...accountsComments[account.id]];
+        for (const [index, { cid, types }] of typesByIndex) {
+            const accountComment = nextAccountComments[index];
+            if ((accountComment === null || accountComment === void 0 ? void 0 : accountComment.cid) !== cid || !accountComment.moderationNotifications) {
+                continue;
+            }
+            nextAccountComments[index] = Object.assign(Object.assign({}, accountComment), { moderationNotifications: setReadState(accountComment.moderationNotifications, types) });
+        }
+        return { accountsComments: Object.assign(Object.assign({}, accountsComments), { [account.id]: nextAccountComments }) };
+    });
+    yield Promise.all([...typesByIndex].map(([index, { cid, types }]) => accountsDatabase.updateAccountCommentModerationNotifications(account.id, index, cid, (moderationNotifications) => setReadState(moderationNotifications, types))));
+});
+const addDeletedNotificationsToStore = (accountId, notificationKeys) => {
+    if (notificationKeys.length === 0) {
+        return;
+    }
+    accountsStore.setState(({ accountsDeletedNotifications }) => {
+        const nextAccountDeletedNotifications = Object.assign({}, accountsDeletedNotifications[accountId]);
+        for (const notificationKey of notificationKeys) {
+            nextAccountDeletedNotifications[notificationKey] = true;
+        }
+        return {
+            accountsDeletedNotifications: Object.assign(Object.assign({}, accountsDeletedNotifications), { [accountId]: nextAccountDeletedNotifications }),
+        };
+    });
+};
 // internal accounts action: mark all of an account's unread notifications as read
 export const markNotificationsAsRead = (account) => __awaiter(void 0, void 0, void 0, function* () {
     assert(typeof (account === null || account === void 0 ? void 0 : account.id) === "string", `accountsStore.markNotificationsAsRead invalid account argument '${account}'`);
@@ -467,6 +629,7 @@ export const markNotificationsAsRead = (account) => __awaiter(void 0, void 0, vo
         const currentDeletedNotifications = accountsDeletedNotifications[account.id] || {};
         const deletedNotifications = Object.assign(Object.assign({}, currentDeletedNotifications), persistedDeletedNotifications);
         const hasStaleDeletedReplies = Object.keys(persistedDeletedNotifications).some((cid) => !currentDeletedNotifications[cid] || cid in accountCommentsReplies);
+        yield setModerationNotificationsReadState(account, getModerationNotificationTargets(account.id, deletedNotifications), true);
         // find all unread, non-deleted replies
         const repliesToMarkAsRead = {};
         for (const replyCid in accountCommentsReplies) {
@@ -513,15 +676,27 @@ export const markNotificationsAsRead = (account) => __awaiter(void 0, void 0, vo
         }
     }), { rejectIfBlocked: true });
 });
-const setNotificationReadState = (account, notificationCid, markedAsRead, actionName) => __awaiter(void 0, void 0, void 0, function* () {
+const setNotificationReadState = (account, notificationCid, markedAsRead, actionName, notificationType) => __awaiter(void 0, void 0, void 0, function* () {
     assert(typeof (account === null || account === void 0 ? void 0 : account.id) === "string", `accountsStore.${actionName} invalid account argument '${account}'`);
     assert(typeof notificationCid === "string" && notificationCid.length > 0, `accountsStore.${actionName} invalid notificationCid argument '${notificationCid}'`);
     yield queueAccountNotificationsMutation(account.id, () => __awaiter(void 0, void 0, void 0, function* () {
-        var _a, _b;
+        var _a, _b, _c;
         const { accountsCommentsReplies, accountsDeletedNotifications } = accountsStore.getState();
-        const reply = (_a = accountsCommentsReplies[account.id]) === null || _a === void 0 ? void 0 : _a[notificationCid];
+        if (notificationType) {
+            const notificationKey = getModerationNotificationKey(notificationType, notificationCid);
+            if ((_a = accountsDeletedNotifications[account.id]) === null || _a === void 0 ? void 0 : _a[notificationKey]) {
+                return;
+            }
+            if (yield accountsDatabase.isAccountNotificationDeleted(account.id, notificationKey)) {
+                addDeletedNotificationsToStore(account.id, [notificationKey]);
+                return;
+            }
+            yield setModerationNotificationsReadState(account, [{ cid: notificationCid, type: notificationType }], markedAsRead);
+            return;
+        }
+        const reply = (_b = accountsCommentsReplies[account.id]) === null || _b === void 0 ? void 0 : _b[notificationCid];
         if (!reply ||
-            ((_b = accountsDeletedNotifications[account.id]) === null || _b === void 0 ? void 0 : _b[notificationCid]) ||
+            ((_c = accountsDeletedNotifications[account.id]) === null || _c === void 0 ? void 0 : _c[notificationCid]) ||
             reply.markedAsRead === markedAsRead) {
             return;
         }
@@ -552,19 +727,40 @@ const setNotificationReadState = (account, notificationCid, markedAsRead, action
         });
     }), { rejectIfBlocked: true });
 });
-// internal accounts action: mark a single notification as read
-export const markNotificationAsRead = (account, notificationCid) => __awaiter(void 0, void 0, void 0, function* () { return setNotificationReadState(account, notificationCid, true, "markNotificationAsRead"); });
+// internal accounts action: mark a single notification as read, a moderation notification is
+// identified by its type and the cid of the account's comment
+export const markNotificationAsRead = (account, notificationCid, notificationType) => __awaiter(void 0, void 0, void 0, function* () {
+    return setNotificationReadState(account, notificationCid, true, "markNotificationAsRead", notificationType);
+});
 // internal accounts action: mark a single notification as unread
-export const markNotificationAsUnread = (account, notificationCid) => __awaiter(void 0, void 0, void 0, function* () { return setNotificationReadState(account, notificationCid, false, "markNotificationAsUnread"); });
+export const markNotificationAsUnread = (account, notificationCid, notificationType) => __awaiter(void 0, void 0, void 0, function* () {
+    return setNotificationReadState(account, notificationCid, false, "markNotificationAsUnread", notificationType);
+});
 // internal accounts action: delete a single notification locally without affecting the protocol comment
-export const deleteNotification = (account, notificationCid) => __awaiter(void 0, void 0, void 0, function* () {
+export const deleteNotification = (account, notificationCid, notificationType) => __awaiter(void 0, void 0, void 0, function* () {
     assert(typeof (account === null || account === void 0 ? void 0 : account.id) === "string", `accountsStore.deleteNotification invalid account argument '${account}'`);
     assert(typeof notificationCid === "string" && notificationCid.length > 0, `accountsStore.deleteNotification invalid notificationCid argument '${notificationCid}'`);
     yield queueAccountNotificationsMutation(account.id, () => __awaiter(void 0, void 0, void 0, function* () {
-        var _a, _b;
+        var _a, _b, _c, _d, _e;
         const { accountsCommentsReplies, accountsDeletedNotifications } = accountsStore.getState();
-        const reply = (_a = accountsCommentsReplies[account.id]) === null || _a === void 0 ? void 0 : _a[notificationCid];
-        if (!reply || ((_b = accountsDeletedNotifications[account.id]) === null || _b === void 0 ? void 0 : _b[notificationCid])) {
+        if (notificationType) {
+            const notificationKey = getModerationNotificationKey(notificationType, notificationCid);
+            const index = getAccountCommentIndexByCid(account.id, notificationCid);
+            const accountComment = index === undefined
+                ? undefined
+                : (_a = accountsStore.getState().accountsComments[account.id]) === null || _a === void 0 ? void 0 : _a[index];
+            if (!((_b = accountComment === null || accountComment === void 0 ? void 0 : accountComment.moderationNotifications) === null || _b === void 0 ? void 0 : _b[notificationType]) ||
+                ((_c = accountsDeletedNotifications[account.id]) === null || _c === void 0 ? void 0 : _c[notificationKey])) {
+                return;
+            }
+            // the durable deletion marker hides it, the account comment keeps its history
+            yield accountsDatabase.addAccountDeletedNotification(account.id, notificationKey);
+            log("accountsActions.deleteNotification", { account, notificationCid, notificationType });
+            addDeletedNotificationsToStore(account.id, [notificationKey]);
+            return;
+        }
+        const reply = (_d = accountsCommentsReplies[account.id]) === null || _d === void 0 ? void 0 : _d[notificationCid];
+        if (!reply || ((_e = accountsDeletedNotifications[account.id]) === null || _e === void 0 ? void 0 : _e[notificationCid])) {
             return;
         }
         // Persist the durable deletion marker first (rejects on storage failure so we never hide
@@ -608,6 +804,19 @@ export const deleteAllNotifications = (account) => __awaiter(void 0, void 0, voi
             const reply = accountCommentsReplies[replyCid];
             return Boolean(reply && !currentDeletedNotifications[replyCid]);
         });
+        const moderationNotificationKeysToDelete = getModerationNotificationTargets(account.id, currentDeletedNotifications).map(({ cid, type }) => getModerationNotificationKey(type, cid));
+        if (moderationNotificationKeysToDelete.length > 0) {
+            const persistedModerationNotificationKeys = [];
+            try {
+                for (const notificationKey of moderationNotificationKeysToDelete) {
+                    yield accountsDatabase.addAccountDeletedNotification(account.id, notificationKey);
+                    persistedModerationNotificationKeys.push(notificationKey);
+                }
+            }
+            finally {
+                addDeletedNotificationsToStore(account.id, persistedModerationNotificationKeys);
+            }
+        }
         if (replyCidsToDelete.length === 0) {
             return;
         }

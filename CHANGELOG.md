@@ -1,3 +1,12 @@
+# [0.6.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.5.2...v0.6.0) (2026-12-09)
+
+
+### Features
+
+* **notifications:** notify authors when mods approve, disapprove, or remove their comments, and prepare 0.6.0 ([#220](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/220)) ([5bccf80](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/5bccf800e213a3751eca55cba6c969557dcedd9b))
+
+
+
 ## [0.5.2](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.5.1...v0.5.2) (2026-12-08)
 
 

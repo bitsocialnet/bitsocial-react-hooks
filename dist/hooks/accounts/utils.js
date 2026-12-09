@@ -11,17 +11,19 @@ import { useMemo, useState, useEffect } from "react";
 import memoize from "../../lib/memoize.js";
 import PkcJs from "../../lib/pkc-js/index.js";
 import Logger from "@pkcprotocol/pkc-logger";
+import { getModerationNotificationKey, moderationNotificationTypes, } from "../../stores/accounts/utils.js";
 const log = Logger("bitsocial-react-hooks:accounts:hooks");
-export const useCalculatedNotifications = (account, accountCommentsReplies, accountDeletedNotifications) => {
+export const useCalculatedNotifications = (account, accountCommentsReplies, accountDeletedNotifications, accountComments) => {
+    const moderationNotifications = getModerationNotifications(accountComments);
     return useMemo(() => {
         if (!account || !accountCommentsReplies) {
             return [];
         }
-        // get reply notifications only
         // TODO: at some point we should also add upvote notifications like 'your post has gotten 10 upvotes'
-        return getReplyNotificationsFromAccountCommentsReplies(accountCommentsReplies, account === null || account === void 0 ? void 0 : account.blockedAddresses, account === null || account === void 0 ? void 0 : account.blockedCids, accountDeletedNotifications);
+        return getNotifications(accountCommentsReplies, moderationNotifications, account === null || account === void 0 ? void 0 : account.blockedAddresses, account === null || account === void 0 ? void 0 : account.blockedCids, accountDeletedNotifications);
     }, [
         accountCommentsReplies,
+        moderationNotifications,
         account === null || account === void 0 ? void 0 : account.blockedAddresses,
         account === null || account === void 0 ? void 0 : account.blockedCids,
         accountDeletedNotifications,
@@ -57,7 +59,7 @@ const getAccountsBlockedCidsNoCache = (...args) => {
     return accountsBlockedCids;
 };
 const getAccountsBlockedCidsCached = memoize(getAccountsBlockedCidsNoCache, { max: 100 });
-export const useCalculatedAccountsNotifications = (accounts, accountsCommentsReplies, accountsDeletedNotifications) => {
+export const useCalculatedAccountsNotifications = (accounts, accountsCommentsReplies, accountsDeletedNotifications, accountsComments) => {
     // accountsBlockedAddresses and accountsBlockedCids must be cached to prevent rerenders
     // TODO: add accountsBlockedAddresses and accountsBlockedCids as objects in the store that can easily be === checked for equality
     let accountsBlockedAddresses;
@@ -69,23 +71,107 @@ export const useCalculatedAccountsNotifications = (accounts, accountsCommentsRep
         const accountsBlockedCidsArray = accountIds.map((accountId) => { var _a; return (_a = accounts[accountId]) === null || _a === void 0 ? void 0 : _a.blockedCids; });
         accountsBlockedCids = getAccountsBlockedCidsCached(...accountIds, ...accountsBlockedCidsArray);
     }
+    // cached, so updates to the account's other comments keep the same arrays
+    const accountsModerationNotifications = {};
+    for (const accountId in accountsCommentsReplies) {
+        accountsModerationNotifications[accountId] = getModerationNotifications(accountsComments === null || accountsComments === void 0 ? void 0 : accountsComments[accountId]);
+    }
+    const accountsModerationNotificationsCached = getAccountsModerationNotificationsCached(...Object.keys(accountsModerationNotifications), ...Object.values(accountsModerationNotifications));
     return useMemo(() => {
         const accountsNotifications = {};
         if (!accountsCommentsReplies) {
             return accountsNotifications;
         }
         for (const accountId in accountsCommentsReplies) {
-            // get reply notifications only
             // TODO: at some point we should also add upvote notifications like 'your post has gotten 10 upvotes'
-            accountsNotifications[accountId] = getReplyNotificationsFromAccountCommentsReplies(accountsCommentsReplies[accountId], accountsBlockedAddresses[accountId], accountsBlockedCids[accountId], accountsDeletedNotifications === null || accountsDeletedNotifications === void 0 ? void 0 : accountsDeletedNotifications[accountId]);
+            accountsNotifications[accountId] = getNotifications(accountsCommentsReplies[accountId], accountsModerationNotificationsCached[accountId] || [], accountsBlockedAddresses[accountId], accountsBlockedCids[accountId], accountsDeletedNotifications === null || accountsDeletedNotifications === void 0 ? void 0 : accountsDeletedNotifications[accountId]);
         }
         return accountsNotifications;
     }, [
         accountsCommentsReplies,
+        accountsModerationNotificationsCached,
         accountsBlockedAddresses,
         accountsBlockedCids,
         accountsDeletedNotifications,
     ]);
+};
+// accountsModerationNotifications must be cached to prevent rerenders
+const getAccountsModerationNotificationsNoCache = (...args) => {
+    const accountsModerationNotifications = {};
+    const separator = Math.ceil(args.length / 2);
+    for (let i = 0; i < separator; i++) {
+        accountsModerationNotifications[args[i]] = args[i + separator];
+    }
+    return accountsModerationNotifications;
+};
+const getAccountsModerationNotificationsCached = memoize(getAccountsModerationNotificationsNoCache, { max: 100 });
+const getNotifications = (accountCommentsReplies, moderationNotifications, accountBlockedAddresses, accountBlockedCids, accountDeletedNotifications) => {
+    const notifications = getReplyNotificationsFromAccountCommentsReplies(accountCommentsReplies, accountBlockedAddresses, accountBlockedCids, accountDeletedNotifications);
+    for (const moderationNotification of moderationNotifications) {
+        if ((accountDeletedNotifications === null || accountDeletedNotifications === void 0 ? void 0 : accountDeletedNotifications[getModerationNotificationKey(moderationNotification.type, moderationNotification.cid)]) ||
+            (accountBlockedAddresses === null || accountBlockedAddresses === void 0 ? void 0 : accountBlockedAddresses[moderationNotification.communityAddress]) ||
+            (accountBlockedCids === null || accountBlockedCids === void 0 ? void 0 : accountBlockedCids[moderationNotification.cid]) ||
+            (accountBlockedCids === null || accountBlockedCids === void 0 ? void 0 : accountBlockedCids[moderationNotification.postCid])) {
+            continue;
+        }
+        notifications.push(moderationNotification);
+    }
+    return notifications.sort((a, b) => b.timestamp - a.timestamp);
+};
+// the store replaces an account comment when the comment or its moderation notifications change, so
+// they are rebuilt from that object only, and `comment` is always the account's current comment
+const accountCommentModerationNotificationsCache = new WeakMap();
+const getAccountCommentModerationNotifications = (accountComment) => {
+    let moderationNotifications = accountCommentModerationNotificationsCache.get(accountComment);
+    if (!moderationNotifications) {
+        moderationNotifications = [];
+        for (const type of moderationNotificationTypes) {
+            const moderationNotification = accountComment.moderationNotifications[type];
+            if (!moderationNotification) {
+                continue;
+            }
+            moderationNotifications.push({
+                type: type,
+                cid: accountComment.cid,
+                postCid: accountComment.postCid,
+                parentCid: accountComment.parentCid,
+                communityAddress: accountComment.communityAddress,
+                shortCommunityAddress: accountComment.shortCommunityAddress,
+                reason: moderationNotification.reason,
+                timestamp: moderationNotification.timestamp,
+                markedAsRead: moderationNotification.markedAsRead,
+                comment: accountComment,
+            });
+        }
+        accountCommentModerationNotificationsCache.set(accountComment, moderationNotifications);
+    }
+    return moderationNotifications;
+};
+// the account's other comments change on every vote or reply update, so the previous array is kept
+// while it has the same notification objects, which keeps the notifications array stable
+const previousModerationNotifications = new Map();
+const emptyModerationNotifications = [];
+const getModerationNotifications = (accountComments) => {
+    var _a;
+    const moderationNotifications = [];
+    let accountId = "";
+    for (const accountComment of accountComments || []) {
+        if (!(accountComment === null || accountComment === void 0 ? void 0 : accountComment.moderationNotifications) || !accountComment.cid) {
+            continue;
+        }
+        accountId = (_a = accountComment.accountId) !== null && _a !== void 0 ? _a : accountId;
+        moderationNotifications.push(...getAccountCommentModerationNotifications(accountComment));
+    }
+    if (moderationNotifications.length === 0) {
+        return emptyModerationNotifications;
+    }
+    const previous = previousModerationNotifications.get(accountId);
+    if ((previous === null || previous === void 0 ? void 0 : previous.length) === moderationNotifications.length &&
+        previous.every((moderationNotification, i) => moderationNotification === moderationNotifications[i])) {
+        return previous;
+    }
+    previousModerationNotifications.set(accountId, moderationNotifications);
+    return moderationNotifications;
 };
 const getReplyNotificationsFromAccountCommentsReplies = (accountCommentsReplies, accountBlockedAddresses, accountBlockedCids, accountDeletedNotifications) => {
     var _a;
@@ -105,13 +191,13 @@ const getReplyNotificationsFromAccountCommentsReplies = (accountCommentsReplies,
             (accountBlockedCids === null || accountBlockedCids === void 0 ? void 0 : accountBlockedCids[reply.postCid])) {
             continue;
         }
-        replyNotifications.push(reply);
+        replyNotifications.push(Object.assign(Object.assign({}, reply), { type: "reply" }));
     }
-    return replyNotifications.sort((a, b) => b.timestamp - a.timestamp);
+    return replyNotifications;
 };
 // add calculated properties to accounts, like karma and unreadNotificationCount
 const useAccountCalculatedProperties = (account, accountComments, accountCommentsReplies, accountDeletedNotifications) => {
-    const notifications = useCalculatedNotifications(account, accountCommentsReplies, accountDeletedNotifications);
+    const notifications = useCalculatedNotifications(account, accountCommentsReplies, accountDeletedNotifications, accountComments);
     return useMemo(() => {
         return getAccountCalculatedProperties(accountComments, notifications);
     }, [accountComments, notifications]);
@@ -132,7 +218,7 @@ export const useAccountWithCalculatedProperties = (account, accountComments, acc
 };
 // add calculated properties to accounts, like karma and unreadNotificationCount
 export const useAccountsWithCalculatedProperties = (accounts, accountsComments, accountsCommentsReplies, accountsDeletedNotifications) => {
-    const accountsNotifications = useCalculatedAccountsNotifications(accounts, accountsCommentsReplies, accountsDeletedNotifications);
+    const accountsNotifications = useCalculatedAccountsNotifications(accounts, accountsCommentsReplies, accountsDeletedNotifications, accountsComments);
     const accountsShortAuthorAddresses = useAccountsAuthorShortAddresses(accounts);
     return useMemo(() => {
         if (!accounts) {

@@ -25,7 +25,9 @@ export declare function useAccountCommunities(options?: UseAccountCommunitiesOpt
 /**
  * Returns an account's notifications in an array along with actions to mark notifications read or
  * unread and remove them locally from the account's inbox. Unread notifications have
- * `markedAsRead: false`.
+ * `markedAsRead: false`. Each notification has a `type`: 'reply' (the reply comment), or
+ * 'commentApproved', 'commentDisapproved' or 'commentRemoved' when mods review one of the account's
+ * comments (the account comment is in `comment`, the mod's reason in `reason`).
  *
  * @param accountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, return
  * the active account's notifications.

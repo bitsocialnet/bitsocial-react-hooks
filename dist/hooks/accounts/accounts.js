@@ -16,7 +16,7 @@ const log = Logger("bitsocial-react-hooks:accounts:hooks");
 import assert from "../../lib/assert.js";
 import { useListCommunities, useCommunities } from "../communities.js";
 import { useAccountsWithCalculatedProperties, useAccountWithCalculatedProperties, useCalculatedNotifications, } from "./utils.js";
-import { COMMENT_MODERATION_AUTHOR_SUMMARY_KEY, getAccountEditPropertySummary, addShortCommunityAddressToAccountPublication, } from "../../stores/accounts/utils.js";
+import { COMMENT_MODERATION_AUTHOR_SUMMARY_KEY, getAccountEditPropertySummary, addShortCommunityAddressToAccountPublication, isModerationNotificationType, } from "../../stores/accounts/utils.js";
 import { addCommentModeration } from "../../lib/utils/comment-moderation.js";
 import { isCommentBySigner, useAuthorTagCheckStore } from "../../lib/author-tag-check.js";
 import useInterval from "../utils/use-interval.js";
@@ -212,23 +212,30 @@ const isUiEvent = (value) => {
         typeof candidate.nativeEvent === "object" &&
         candidate.nativeEvent !== null);
 };
-const assertNotificationCid = (notification, actionName) => {
+// a notification cid string is a reply notification's cid, a moderation notification must be
+// passed as the notification object because it has the cid of the account's own comment
+const assertNotificationTarget = (notification, actionName) => {
     if (typeof notification === "string") {
         assert(notification.length > 0, `useNotifications.${actionName} notification argument is an empty string`);
-        return notification;
+        return { notificationCid: notification };
     }
     if (notification &&
         typeof notification === "object" &&
         typeof notification.cid === "string" &&
         notification.cid.length > 0) {
-        return notification.cid;
+        const { cid, type } = notification;
+        return isModerationNotificationType(type)
+            ? { notificationCid: cid, notificationType: type }
+            : { notificationCid: cid };
     }
     throw Error(`useNotifications.${actionName} invalid notification argument '${notification}', expected a notification object with a cid or a notification cid string`);
 };
 /**
  * Returns an account's notifications in an array along with actions to mark notifications read or
  * unread and remove them locally from the account's inbox. Unread notifications have
- * `markedAsRead: false`.
+ * `markedAsRead: false`. Each notification has a `type`: 'reply' (the reply comment), or
+ * 'commentApproved', 'commentDisapproved' or 'commentRemoved' when mods review one of the account's
+ * comments (the account comment is in `comment`, the mod's reason in `reason`).
  *
  * @param accountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, return
  * the active account's notifications.
@@ -241,8 +248,9 @@ export function useNotifications(options) {
     const account = useAccountsStore((state) => state.accounts[accountId || ""]);
     const accountCommentsReplies = useAccountsStore((state) => state.accountsCommentsReplies[accountId || ""]);
     const accountDeletedNotifications = useAccountsStore((state) => state.accountsDeletedNotifications[accountId || ""]);
+    const accountComments = useAccountsStore((state) => state.accountsComments[accountId || ""]);
     const accountsActionsInternal = useAccountsStore((state) => state.accountsActionsInternal);
-    const notifications = useCalculatedNotifications(account, accountCommentsReplies, accountDeletedNotifications);
+    const notifications = useCalculatedNotifications(account, accountCommentsReplies, accountDeletedNotifications, accountComments);
     const errorAccountKey = accountId ? `id:${accountId}` : `name:${accountName || ""}`;
     const [errorsByAccountKey, setErrorsByAccountKey] = useState({});
     const errors = errorsByAccountKey[errorAccountKey] || EMPTY_NOTIFICATION_ERRORS;
@@ -259,8 +267,8 @@ export function useNotifications(options) {
                 yield accountsActionsInternal.markNotificationsAsRead(account);
             }
             else {
-                const notificationCid = assertNotificationCid(notification, "markAsRead");
-                yield accountsActionsInternal.markNotificationAsRead(account, notificationCid);
+                const { notificationCid, notificationType } = assertNotificationTarget(notification, "markAsRead");
+                yield accountsActionsInternal.markNotificationAsRead(account, notificationCid, notificationType);
             }
         }
         catch (e) {
@@ -274,8 +282,8 @@ export function useNotifications(options) {
             if (!account) {
                 throw Error("useNotifications cannot mark as unread, account not initialized yet");
             }
-            const notificationCid = assertNotificationCid(notification, "markAsUnread");
-            yield accountsActionsInternal.markNotificationAsUnread(account, notificationCid);
+            const { notificationCid, notificationType } = assertNotificationTarget(notification, "markAsUnread");
+            yield accountsActionsInternal.markNotificationAsUnread(account, notificationCid, notificationType);
         }
         catch (e) {
             recordError(actionAccountKey, e);
@@ -288,8 +296,8 @@ export function useNotifications(options) {
             if (!account) {
                 throw Error("useNotifications cannot delete notification, account not initialized yet");
             }
-            const notificationCid = assertNotificationCid(notification, "deleteNotification");
-            yield accountsActionsInternal.deleteNotification(account, notificationCid);
+            const { notificationCid, notificationType } = assertNotificationTarget(notification, "deleteNotification");
+            yield accountsActionsInternal.deleteNotification(account, notificationCid, notificationType);
         }
         catch (e) {
             recordError(actionAccountKey, e);
