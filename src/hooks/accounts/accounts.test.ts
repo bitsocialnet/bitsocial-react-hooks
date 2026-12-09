@@ -3557,6 +3557,88 @@ describe("accounts", () => {
         deleteSpy.mockRestore();
       }
     });
+
+    test("moderation notifications when mods approve and later remove a pending comment", async () => {
+      await waitFor(() => updatingComments.length > 0);
+      const comment = updatingComments[0];
+      const accountId = rendered.result.current.account.id;
+      const getStoredComment = () => accountsStore.getState().accountsComments[accountId][0];
+
+      // the community sent the comment to its mod queue
+      act(() => {
+        comment.pendingApproval = true;
+        comment.emit("update", comment);
+      });
+      await waitFor(() => getStoredComment().pendingApproval === true);
+      expect(rendered.result.current.notifications).toEqual([]);
+
+      // a mod approved it
+      act(() => {
+        comment.pendingApproval = false;
+        comment.approved = true;
+        comment.updatedAt = 100;
+        comment.emit("update", comment);
+      });
+      await waitFor(() => rendered.result.current.notifications.length === 1);
+      const approvedNotification = rendered.result.current.notifications[0];
+      expect(approvedNotification.type).toBe("commentApproved");
+      expect(approvedNotification.cid).toBe(comment.cid);
+      expect(approvedNotification.communityAddress).toBe("community address 1");
+      expect(approvedNotification.timestamp).toBe(100);
+      expect(approvedNotification.markedAsRead).toBe(false);
+      expect(approvedNotification.comment.title).toBe("title 1");
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(1);
+      expect(rendered.result.current.accounts.accounts[0].unreadNotificationCount).toBe(1);
+
+      // later updates to the comment show in the notification's comment, without a new notification
+      act(() => {
+        comment.replyCount = 3;
+        comment.updatedAt = 150;
+        comment.emit("update", comment);
+      });
+      await waitFor(() => getStoredComment().replyCount === 3);
+      await waitFor(() => rendered.result.current.notifications[0].comment.replyCount === 3);
+      expect(rendered.result.current.notifications[0].comment.replyCount).toBe(3);
+      expect(rendered.result.current.notifications.length).toBe(1);
+      expect(rendered.result.current.notifications[0].timestamp).toBe(100);
+
+      // a mod removed it later
+      act(() => {
+        comment.removed = true;
+        comment.reason = "rule 2";
+        comment.updatedAt = 200;
+        comment.emit("update", comment);
+      });
+      await waitFor(() => rendered.result.current.notifications.length === 2);
+      const removedNotification = rendered.result.current.notifications[0];
+      expect(removedNotification.type).toBe("commentRemoved");
+      expect(removedNotification.reason).toBe("rule 2");
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(2);
+
+      // per-notification actions take the notification object
+      await act(async () => {
+        await rendered.result.current.markAsRead(removedNotification);
+      });
+      await waitFor(() => rendered.result.current.notifications[0].markedAsRead === true);
+      expect(rendered.result.current.notifications[1].markedAsRead).toBe(false);
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(1);
+
+      await act(async () => {
+        await rendered.result.current.deleteNotification(approvedNotification);
+      });
+      await waitFor(() => rendered.result.current.notifications.length === 1);
+      expect(rendered.result.current.notifications[0].type).toBe("commentRemoved");
+      expect(rendered.result.current.account.unreadNotificationCount).toBe(0);
+      expect(rendered.result.current.errors).toEqual([]);
+
+      // reset stores to force using the db
+      await testUtils.resetStores();
+      const rendered2 = renderHook<any, any>(() => useNotifications());
+      const waitFor2 = testUtils.createWaitFor(rendered2);
+      await waitFor2(() => rendered2.result.current.notifications.length === 1);
+      expect(rendered2.result.current.notifications[0].type).toBe("commentRemoved");
+      expect(rendered2.result.current.notifications[0].markedAsRead).toBe(true);
+    });
   });
 
   // roles tests depend on race conditions as part of the test

@@ -12,6 +12,7 @@ import {
   Account,
   Comment,
   AccountsComments,
+  AccountCommentModerationNotifications,
   AccountCommentReply,
   AccountsCommentsReplies,
   AccountDeletedNotifications,
@@ -753,6 +754,22 @@ const addAccountCommentUnqueued = async (
       accountCommentIndex < length,
       `addAccountComment cannot edit comment no comment in database at accountCommentIndex '${accountCommentIndex}'`,
     );
+    // moderation notifications are only ever added, and a comment update computed before an
+    // earlier update's write ended has no copy of what that write stored, so keep the stored ones
+    const storedComment: any = await accountCommentsDatabase.getItem(String(accountCommentIndex));
+    if (
+      storedComment?.moderationNotifications &&
+      comment.cid !== undefined &&
+      storedComment.cid === comment.cid
+    ) {
+      comment = {
+        ...comment,
+        moderationNotifications: {
+          ...storedComment.moderationNotifications,
+          ...comment.moderationNotifications,
+        },
+      };
+    }
     await Promise.all([
       accountCommentsDatabase.setItem(String(accountCommentIndex), comment),
       accountCommentsDatabase.setItem(storageVersionKey, commentStorageVersion),
@@ -774,6 +791,30 @@ const addAccountComment = (
   queueAccountCommentsMutation(accountId, () =>
     addAccountCommentUnqueued(accountId, comment, accountCommentIndex),
   );
+
+// marking a moderation notification read or unread changes only the comment's
+// moderationNotifications, so it is applied to the stored row in its queue turn, after the comment
+// updates written before it, instead of writing a whole comment that could be older than the row
+const updateAccountCommentModerationNotifications = (
+  accountId: string,
+  accountCommentIndex: number,
+  commentCid: string,
+  updateModerationNotifications: (
+    moderationNotifications: AccountCommentModerationNotifications,
+  ) => AccountCommentModerationNotifications,
+) =>
+  queueAccountCommentsMutation(accountId, async () => {
+    const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
+    await ensureAccountCommentsDatabaseLayout(accountId);
+    const comment: any = await accountCommentsDatabase.getItem(String(accountCommentIndex));
+    if (comment?.cid !== commentCid || !comment.moderationNotifications) {
+      return;
+    }
+    await accountCommentsDatabase.setItem(String(accountCommentIndex), {
+      ...comment,
+      moderationNotifications: updateModerationNotifications(comment.moderationNotifications),
+    });
+  });
 
 const getAccountComments = async (accountId: string) => {
   // read after the comment writes already called, like a failed publish saved without awaiting
@@ -995,6 +1036,15 @@ const addAccountDeletedNotification = async (accountId: string, replyCid: string
   );
   const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(accountId);
   await accountDeletedNotificationsDatabase.setItem(replyCid, true);
+};
+
+const removeAccountDeletedNotifications = async (accountId: string, notificationKeys: string[]) => {
+  const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(accountId);
+  await Promise.all(
+    notificationKeys.map((notificationKey) =>
+      accountDeletedNotificationsDatabase.removeItem(notificationKey),
+    ),
+  );
 };
 
 const isAccountNotificationDeleted = async (accountId: string, replyCid: string) => {
@@ -1573,6 +1623,7 @@ const database = {
   getAccountsComments,
   getAccountComments,
   addAccountComment,
+  updateAccountCommentModerationNotifications,
   deleteAccountComment,
   addAccount,
   removeAccount,
@@ -1585,6 +1636,7 @@ const database = {
   getAccountCommentsReplies,
   getAccountsCommentsReplies,
   addAccountDeletedNotification,
+  removeAccountDeletedNotifications,
   isAccountNotificationDeleted,
   getAccountDeletedNotifications,
   getAccountsDeletedNotifications,

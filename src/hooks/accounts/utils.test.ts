@@ -116,6 +116,148 @@ describe("accounts utils", () => {
     });
   });
 
+  describe("moderation notifications", () => {
+    const account = {
+      id: "id1",
+      blockedAddresses: { "blocked.bso": true },
+      blockedCids: {},
+    } as any;
+    const accountCommentsReplies = {
+      reply1: { cid: "reply1", communityAddress: "ok.bso", timestamp: 20, markedAsRead: true },
+    } as any;
+    const accountComments = [
+      {
+        cid: "post1",
+        index: 0,
+        accountId: "id1",
+        title: "approved post",
+        communityAddress: "ok.bso",
+        timestamp: 1,
+        moderationNotifications: {
+          commentApproved: { timestamp: 30, markedAsRead: false },
+          commentRemoved: { timestamp: 35, markedAsRead: false, reason: "rule 1" },
+        },
+      },
+      {
+        cid: "reply2",
+        index: 1,
+        accountId: "id1",
+        postCid: "post2",
+        parentCid: "post2",
+        communityAddress: "ok.bso",
+        timestamp: 2,
+        moderationNotifications: {
+          commentDisapproved: { timestamp: 10, markedAsRead: false, reason: "spam" },
+        },
+      },
+      {
+        cid: "post3",
+        index: 2,
+        accountId: "id1",
+        communityAddress: "blocked.bso",
+        timestamp: 3,
+        moderationNotifications: { commentApproved: { timestamp: 40, markedAsRead: false } },
+      },
+      { cid: "post4", index: 3, accountId: "id1", communityAddress: "ok.bso", timestamp: 4 },
+    ] as any;
+
+    test("merges reply and moderation notifications newest first, without blocked or deleted ones", () => {
+      const { result, rerender } = renderHook(
+        ({ accountComments, accountDeletedNotifications }: any) =>
+          useCalculatedNotifications(
+            account,
+            accountCommentsReplies,
+            accountDeletedNotifications,
+            accountComments,
+          ),
+        { initialProps: { accountComments, accountDeletedNotifications: undefined } },
+      );
+      expect(result.current.map((notification) => [notification.type, notification.cid])).toEqual([
+        ["commentRemoved", "post1"],
+        ["commentApproved", "post1"],
+        ["reply", "reply1"],
+        ["commentDisapproved", "reply2"],
+      ]);
+      expect(result.current[0].comment.title).toBe("approved post");
+      expect(result.current[0].reason).toBe("rule 1");
+      expect(result.current[0].markedAsRead).toBe(false);
+      expect(result.current[3].reason).toBe("spam");
+      expect(result.current[3].postCid).toBe("post2");
+      expect(result.current[3].parentCid).toBe("post2");
+
+      // updates to the account's other comments keep the same array
+      const notifications = result.current;
+      const updatedOtherComment = [...accountComments];
+      updatedOtherComment[3] = { ...accountComments[3], upvoteCount: 1 };
+      rerender({ accountComments: updatedOtherComment, accountDeletedNotifications: undefined });
+      expect(result.current).toBe(notifications);
+
+      // an update to a moderated comment shows in its notifications' comment
+      const updatedModeratedComment = [...updatedOtherComment];
+      updatedModeratedComment[0] = { ...accountComments[0], upvoteCount: 5, removed: false };
+      rerender({
+        accountComments: updatedModeratedComment,
+        accountDeletedNotifications: undefined,
+      });
+      expect(result.current).not.toBe(notifications);
+      const post1Notifications = result.current.filter(
+        (notification) => notification.cid === "post1",
+      );
+      expect(post1Notifications.map((notification) => notification.comment.upvoteCount)).toEqual([
+        5, 5,
+      ]);
+      expect(post1Notifications[0].comment.removed).toBe(false);
+      expect(result.current[3]).toBe(notifications[3]);
+
+      // the reply with the same cid as a moderation notification is not hidden by its deletion
+      rerender({
+        accountComments,
+        accountDeletedNotifications: { "commentApproved:post1": true },
+      });
+      expect(result.current.map((notification) => [notification.type, notification.cid])).toEqual([
+        ["commentRemoved", "post1"],
+        ["reply", "reply1"],
+        ["commentDisapproved", "reply2"],
+      ]);
+    });
+
+    test("useCalculatedAccountsNotifications includes moderation notifications from accountsComments", () => {
+      const accounts = { id1: account } as any;
+      const accountsCommentsReplies = { id1: accountCommentsReplies } as any;
+      const { result, rerender } = renderHook(
+        ({ accountsComments }: any) =>
+          useCalculatedAccountsNotifications(
+            accounts,
+            accountsCommentsReplies,
+            undefined,
+            accountsComments,
+          ),
+        { initialProps: { accountsComments: { id1: accountComments } } },
+      );
+      expect(result.current.id1.map((notification) => notification.type)).toEqual([
+        "commentRemoved",
+        "commentApproved",
+        "reply",
+        "commentDisapproved",
+      ]);
+      const accountsNotifications = result.current;
+      rerender({ accountsComments: { id1: [...accountComments] } });
+      expect(result.current).toBe(accountsNotifications);
+    });
+
+    test("unreadNotificationCount counts unread moderation notifications", () => {
+      const { result } = renderHook(() =>
+        useAccountWithCalculatedProperties(
+          account,
+          accountComments,
+          accountCommentsReplies,
+          undefined,
+        ),
+      );
+      expect(result.current?.unreadNotificationCount).toBe(3);
+    });
+  });
+
   describe("useCalculatedAccountsNotifications", () => {
     test("returns empty when accountsCommentsReplies undefined", () => {
       const { result } = renderHook(() =>

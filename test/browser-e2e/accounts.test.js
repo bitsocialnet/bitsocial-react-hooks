@@ -129,7 +129,16 @@ for (const pkcOptionsType in pkcOptionsTypes) {
             const communities = toCommunities(communityAddress ? [communityAddress] : undefined);
             const modQueue = useFeed({ communities, modQueue: ["pendingApproval"] });
             const feed = useFeed({ communities });
-            return { account, accountCommunities, community, modQueue, feed, ...accountsActions };
+            const { notifications } = useNotifications();
+            return {
+              account,
+              accountCommunities,
+              community,
+              modQueue,
+              feed,
+              notifications,
+              ...accountsActions,
+            };
           });
           rendered.detach();
           waitFor = testUtils.createWaitFor(rendered, { timeout });
@@ -429,6 +438,138 @@ for (const pkcOptionsType in pkcOptionsTypes) {
             publishCommentOptions.content,
           );
           console.log(`after useFeed()`);
+
+          // the author is notified that the mods approved their comment
+          const isApprovalNotification = (notification) =>
+            notification.type === "commentApproved" &&
+            notification.cid === pendingApprovalCommentCid;
+          await waitFor(() => rendered.result.current.notifications.some(isApprovalNotification));
+          const approvalNotification =
+            rendered.result.current.notifications.find(isApprovalNotification);
+          expect(approvalNotification.markedAsRead).to.equal(false);
+          expect(approvalNotification.communityAddress).to.equal(community.address);
+          expect(approvalNotification.comment.content).to.equal(publishCommentOptions.content);
+          expect(
+            rendered.result.current.notifications.some(
+              (notification) => notification.type === "commentRemoved",
+            ),
+          ).to.equal(false);
+        });
+
+        it("notifies the author when mods disapprove their pending comment", async () => {
+          const pkcOptions = { ...pkcOptionsTypes[pkcOptionsType] };
+          let community;
+          await act(async () => {
+            community = await rendered.result.current.createCommunity({
+              title: "disapproval community",
+              settings: {
+                challenges: [
+                  {
+                    name: "text-math",
+                    pendingApproval: true,
+                    exclude: [{ roles: ["moderator"] }],
+                  },
+                ],
+              },
+            });
+            await community.start();
+            await new Promise((r) => setTimeout(r, 1000));
+          });
+          rendered.rerender(community.address);
+          await waitFor(() => rendered.result.current.community.address === community.address);
+          const defaultAccountName = rendered.result.current.account.name;
+          await act(async () => {
+            await community.edit({
+              roles: { [rendered.result.current.account.author.address]: { role: "moderator" } },
+            });
+          });
+
+          // moderators skip the pending approval challenge, so another account publishes
+          const posterName = "Disapproved poster";
+          await act(async () => {
+            await rendered.result.current.createAccount(posterName);
+            await rendered.result.current.setActiveAccount(posterName);
+          });
+          await waitFor(() => rendered.result.current.account.name === posterName);
+          await act(async () => {
+            await rendered.result.current.setAccount({
+              ...rendered.result.current.account,
+              pkcOptions,
+            });
+          });
+
+          let challenge, challengeComment, challengeVerification;
+          await act(async () => {
+            await rendered.result.current.publishComment({
+              communityAddress: community.address,
+              title: "disapproved title",
+              content: "disapproved content",
+              onChallenge: (_challenge, _comment) => {
+                challenge = _challenge;
+                challengeComment = _comment;
+              },
+              onChallengeVerification: (_challengeVerification) => {
+                challengeVerification = _challengeVerification;
+              },
+            });
+          });
+          await waitFor(() => !!challenge);
+          const [[challengeIndex, pendingChallenge]] = Object.entries(challenge.challenges);
+          challengeComment.publishChallengeAnswers({
+            [challengeIndex]: String(eval(pendingChallenge.challenge)),
+          });
+          await waitFor(() => !!challengeVerification);
+          expect(challengeVerification.challengeSuccess).to.equal(true);
+          expect(challengeVerification.commentUpdate.pendingApproval).to.equal(true);
+          const commentCid = challengeVerification.commentUpdate.cid;
+
+          await act(async () => {
+            await rendered.result.current.setActiveAccount(defaultAccountName);
+          });
+          await waitFor(() => rendered.result.current.account.name === defaultAccountName);
+
+          // a bare { approved: false } purges the comment and the author never gets an update,
+          // any other field keeps it as removed, which lets the author be notified
+          let moderationChallenge, moderationVerification;
+          await act(async () => {
+            await rendered.result.current.publishCommentModeration({
+              communityAddress: community.address,
+              commentCid,
+              commentModeration: { approved: false, reason: "off topic" },
+              onChallenge: (_challenge) => {
+                moderationChallenge = _challenge;
+              },
+              onChallengeVerification: (_challengeVerification) => {
+                moderationVerification = _challengeVerification;
+              },
+            });
+          });
+          await waitFor(() => !!moderationVerification);
+          expect(moderationChallenge).to.equal(undefined);
+          expect(moderationVerification.challengeSuccess).to.equal(true);
+
+          const posterNotifications = renderHook(() =>
+            useNotifications({ accountName: posterName }),
+          );
+          const waitForPosterNotifications = testUtils.createWaitFor(posterNotifications, {
+            timeout,
+          });
+          const isDisapprovalNotification = (notification) =>
+            notification.type === "commentDisapproved" && notification.cid === commentCid;
+          await waitForPosterNotifications(() =>
+            posterNotifications.result.current.notifications.some(isDisapprovalNotification),
+          );
+          const disapprovalNotification =
+            posterNotifications.result.current.notifications.find(isDisapprovalNotification);
+          expect(disapprovalNotification?.reason).to.equal("off topic");
+          expect(disapprovalNotification?.markedAsRead).to.equal(false);
+          // removed: true comes with every disapproval, it is not a separate removal
+          expect(
+            posterNotifications.result.current.notifications.some(
+              (notification) => notification.type === "commentRemoved",
+            ),
+          ).to.equal(false);
+          posterNotifications.unmount();
         });
 
         it("generic comment moderation updates even if the moderation hook unmounts immediately", async () => {
@@ -582,6 +723,27 @@ for (const pkcOptionsType in pkcOptionsTypes) {
           await waitForRefreshedComment(() => refreshedComment.result.current?.cid === commentCid);
           await waitForRefreshedComment(() => refreshedComment.result.current?.removed === true);
           refreshedComment.unmount();
+
+          // the poster, not the active account, is notified that the mods removed their post
+          const posterNotifications = renderHook(() => useNotifications({ accountName: "Poster" }));
+          const waitForPosterNotifications = testUtils.createWaitFor(posterNotifications, {
+            timeout,
+          });
+          const isRemovalNotification = (notification) =>
+            notification.type === "commentRemoved" && notification.cid === commentCid;
+          await waitForPosterNotifications(() =>
+            posterNotifications.result.current.notifications.some(isRemovalNotification),
+          );
+          expect(
+            posterNotifications.result.current.notifications.find(isRemovalNotification)
+              ?.markedAsRead,
+          ).to.equal(false);
+          expect(
+            rendered.result.current.notifications.some(
+              (notification) => notification.type === "commentRemoved",
+            ),
+          ).to.equal(false);
+          posterNotifications.unmount();
 
           const moderationRendered = renderHook((options) => usePublishCommentModeration(options));
           const waitForModeration = testUtils.createWaitFor(moderationRendered, { timeout });
@@ -863,8 +1025,13 @@ for (const pkcOptionsType in pkcOptionsTypes) {
         });
 
         it(`publish reply (${pkcOptionsType})`, { retry: 2 }, async () => {
-          // make sure there's no notifications
-          expect(rendered.result.current.notifications.notifications.length).to.equal(0);
+          // the account already has a moderation notification from the pending approval test
+          const getReplyNotifications = () =>
+            rendered.result.current.notifications.notifications.filter(
+              (notification) => notification.type === "reply",
+            );
+          // make sure there's no reply notifications
+          expect(getReplyNotifications().length).to.equal(0);
 
           const onChallenge = (challenge, comment) => {
             console.log("onChallenge");
@@ -931,8 +1098,8 @@ for (const pkcOptionsType in pkcOptionsTypes) {
           console.log("after useReplies");
 
           // wait for useNotifications
-          await waitFor(() => rendered.result.current.notifications.notifications.length > 0);
-          expect(rendered.result.current.notifications.notifications.length).to.equal(1);
+          await waitFor(() => getReplyNotifications().length > 0);
+          expect(getReplyNotifications().length).to.equal(1);
           console.log("after useNotifications");
         });
       });

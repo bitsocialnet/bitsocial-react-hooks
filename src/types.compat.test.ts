@@ -140,6 +140,16 @@ test("useNotifications supports bulk markAsRead, event handlers, and individual 
     void result.deleteNotification(customNotification);
     void result.deleteAllNotifications();
 
+    // returned notifications have a type to tell replies from moderation notifications
+    const notificationType: "reply" | "commentApproved" | "commentDisapproved" | "commentRemoved" =
+      notification.type;
+    void notificationType;
+    for (const returnedNotification of result.notifications) {
+      if (returnedNotification.type !== "reply") {
+        void result.markAsRead(returnedNotification);
+      }
+    }
+
     // @ts-expect-error markAsUnread requires a notification or cid
     void result.markAsUnread();
     // @ts-expect-error deleteNotification requires a notification or cid

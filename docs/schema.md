@@ -45,6 +45,7 @@ AccountComment extends Comment {
   index: number // the index of the comment in the AccountComments array and database
   accountId: string
   upvoteCountMarkedAsRead: number // upvote count the last time the user read it, needed for upvote notifications
+  moderationNotifications?: {[type in 'commentApproved' | 'commentDisapproved' | 'commentRemoved']?: {timestamp: number, markedAsRead: boolean, reason?: string}} // created when a comment update shows mods approved, disapproved or removed the comment
 }
 AccountCommentReply extends Comment {
   markedAsRead: boolean // has the user read this reply, needed for reply notifications
@@ -97,7 +98,7 @@ Challenge {
     [commentCid: string]: AccountCommentReply // keep replies to own account comments in a separate last recently used database because they should be cached for a different amount of time than regular comments and account comments
   }
   AccountsDeletedNotifications (each database named accountDeletedNotifications-[accountId]) {
-    [commentCid: string]: true // durable local deletion markers kept outside the bounded reply LRU so deleted notifications stay hidden across reloads and refreshes without deleting protocol comments
+    [notificationKey: string]: true // durable local deletion markers kept outside the bounded reply LRU so deleted notifications stay hidden across reloads and refreshes without deleting protocol comments, keyed by reply cid or `${type}:${cid}` for moderation notifications
   }
   AccountsVotes (each database named accountVotes-[accountId]) {
     [commentCid: string]: AccountVote

@@ -1379,7 +1379,7 @@ const isMyOwnComment = account?.author.address === comment?.author.address;
 
 #### Get account notifications
 
-`useNotifications` returns the account's notifications (newest first) along with read/unread and local removal actions. Call `markAsRead()` with no argument to mark every unread notification as read, or pass a notification object (or its `cid`) to `markAsRead`, `markAsUnread`, or `deleteNotification` to act on one notification. `deleteNotification` and `deleteAllNotifications` only remove notifications locally from the account's inbox and persist durable per-account deletion markers outside the bounded reply cache so deleted notifications stay hidden across reloads, LRU rotations, and comment refreshes; they never delete protocol comments.
+`useNotifications` returns the account's notifications (newest first) along with read/unread and local removal actions. Each notification has a `type`: `reply` is a reply to one of the account's comments (the notification is the reply comment). `commentApproved` and `commentDisapproved` mean mods reviewed one of the account's comments that was pending approval, and `commentRemoved` means mods removed one; these have the account's comment in `comment`, its `cid`, `postCid`, `parentCid` and `communityAddress`, the mod's `reason` if any, and the `timestamp` of the comment update that showed it. A comment disapproved with only `approved: false` and no other moderation field is purged by the community, so its author never receives a disapproval. Call `markAsRead()` with no argument to mark every unread notification as read, or pass a notification object to `markAsRead`, `markAsUnread`, or `deleteNotification` to act on one notification. A reply notification can also be passed as its `cid`; a moderation notification must be passed as the object, because its `cid` is the account's own comment. `deleteNotification` and `deleteAllNotifications` only remove notifications locally from the account's inbox and persist durable per-account deletion markers outside the bounded reply cache so deleted notifications stay hidden across reloads, LRU rotations, and comment refreshes; they never delete protocol comments. A deleted moderation notification hides only that one: a later one of the same type for the same comment, such as a second removal after a restore, is shown.
 
 ```jsx
 const {
@@ -1390,13 +1390,18 @@ const {
   deleteAllNotifications,
 } = useNotifications();
 for (const notification of notifications) {
-  console.log(notification);
+  if (notification.type === "reply") {
+    console.log(notification.content);
+  } else {
+    // "commentApproved", "commentDisapproved" or "commentRemoved"
+    console.log(notification.type, notification.comment.title, notification.reason);
+  }
 }
 
-// mark one notification as read or unread, or delete it locally (accepts a notification object or its cid)
+// mark one notification as read or unread, or delete it locally (accepts a notification object, or a reply's cid)
 if (notifications[0]) {
   await markAsRead(notifications[0]);
-  await markAsUnread(notifications[0].cid);
+  await markAsUnread(notifications[0]);
   await deleteNotification(notifications[0]);
 }
 
