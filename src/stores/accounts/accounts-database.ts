@@ -1038,6 +1038,15 @@ const addAccountDeletedNotification = async (accountId: string, replyCid: string
   await accountDeletedNotificationsDatabase.setItem(replyCid, true);
 };
 
+const removeAccountDeletedNotifications = async (accountId: string, notificationKeys: string[]) => {
+  const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(accountId);
+  await Promise.all(
+    notificationKeys.map((notificationKey) =>
+      accountDeletedNotificationsDatabase.removeItem(notificationKey),
+    ),
+  );
+};
+
 const isAccountNotificationDeleted = async (accountId: string, replyCid: string) => {
   const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(accountId);
   return (await accountDeletedNotificationsDatabase.getItem(replyCid)) === true;
@@ -1627,6 +1636,7 @@ const database = {
   getAccountCommentsReplies,
   getAccountsCommentsReplies,
   addAccountDeletedNotification,
+  removeAccountDeletedNotifications,
   isAccountNotificationDeleted,
   getAccountDeletedNotifications,
   getAccountsDeletedNotifications,

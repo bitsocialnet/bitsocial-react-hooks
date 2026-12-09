@@ -225,6 +225,38 @@ const mergeModerationNotifications = (
     ? { ...moderationNotifications, ...newModerationNotifications }
     : undefined;
 
+// a deletion marker hides the notification it was made for, not a later one of the same type for the
+// comment, e.g. a second removal after a restore, so storing a new one clears its type's marker. It
+// runs in the notifications queue, after the deletions called before it.
+const clearModerationNotificationDeletions = (
+  accountId: string,
+  commentCid: string,
+  types: ModerationNotificationType[],
+) =>
+  queueAccountNotificationsMutation(accountId, async () => {
+    const accountDeletedNotifications =
+      accountsStore.getState().accountsDeletedNotifications[accountId];
+    const notificationKeys = types
+      .map((type) => getModerationNotificationKey(type, commentCid))
+      .filter((notificationKey) => accountDeletedNotifications?.[notificationKey]);
+    if (notificationKeys.length === 0) {
+      return;
+    }
+    await accountsDatabase.removeAccountDeletedNotifications(accountId, notificationKeys);
+    accountsStore.setState(({ accountsDeletedNotifications }) => {
+      const nextAccountDeletedNotifications = { ...accountsDeletedNotifications[accountId] };
+      for (const notificationKey of notificationKeys) {
+        delete nextAccountDeletedNotifications[notificationKey];
+      }
+      return {
+        accountsDeletedNotifications: {
+          ...accountsDeletedNotifications,
+          [accountId]: nextAccountDeletedNotifications,
+        },
+      };
+    });
+  });
+
 // TODO: we currently subscribe to updates for every single comment
 // in the user's account history. This probably does not scale, we
 // need to eventually schedule and queue older comments to look
@@ -371,6 +403,15 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
         },
       };
     });
+
+    // the new notifications are in the store, so clearing their old deletion shows them
+    if (newModerationNotifications) {
+      await clearModerationNotificationDeletions(
+        account.id,
+        storedUpdatedComment.cid,
+        Object.keys(newModerationNotifications) as ModerationNotificationType[],
+      );
+    }
 
     // update AccountCommentsReplies with new replies if has any new replies
     const replyPageArray: any[] = Object.values(normalizedUpdatedComment.replies?.pages || {});

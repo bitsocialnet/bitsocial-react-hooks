@@ -2313,6 +2313,31 @@ describe("accounts-actions-internal", () => {
       );
     });
 
+    test("a removal after a restore shows even when the first removal's notification was deleted", async () => {
+      const { account, comment } = await startUpdatingStoredComment("cid-removed-again", {});
+      const notificationKey = "commentRemoved:cid-removed-again";
+      await emitUpdate(comment, { removed: true, reason: "rule 1", updatedAt: 60 });
+      await accountsActionsInternal.deleteNotification(
+        account,
+        "cid-removed-again",
+        "commentRemoved",
+      );
+      expect(accountsStore.getState().accountsDeletedNotifications[account.id]).toEqual({
+        [notificationKey]: true,
+      });
+
+      await emitUpdate(comment, { removed: false, reason: undefined, updatedAt: 70 });
+      await emitUpdate(comment, { removed: true, reason: "rule 2", updatedAt: 80 });
+
+      expect(await getModerationNotifications(account.id)).toEqual({
+        commentRemoved: { timestamp: 80, markedAsRead: false, reason: "rule 2" },
+      });
+      expect(accountsStore.getState().accountsDeletedNotifications[account.id]).toEqual({});
+      expect(await accountsDatabase.isAccountNotificationDeleted(account.id, notificationKey)).toBe(
+        false,
+      );
+    });
+
     test("markNotificationsAsRead and deleteAllNotifications include moderation notifications", async () => {
       const { account } = await addStoredComment("cid-all", {
         moderationNotifications: {
