@@ -2061,4 +2061,262 @@ describe("accounts-actions-internal", () => {
       expect(acc?.communities?.["old-sub.bso"]).toBeUndefined();
     });
   });
+
+  describe("moderation notifications", () => {
+    beforeEach(async () => {
+      await testUtils.resetDatabasesAndStores();
+    });
+
+    const waitForUpdates = () => new Promise((r) => setTimeout(r, 150));
+
+    const addStoredComment = async (cid: string, storedProps: any) => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const storedComment = {
+        cid,
+        index: 0,
+        accountId: account.id,
+        timestamp: 1,
+        title: "my post",
+        communityAddress: "sub.bso",
+        author: { address: account.author.address },
+        ...storedProps,
+      };
+      await accountsDatabase.addAccountComment(account.id, storedComment as any);
+      accountsStore.setState((s) => ({
+        accountsComments: { ...s.accountsComments, [account.id]: [storedComment as any] },
+        commentCidsToAccountsComments: {
+          [cid]: { accountId: account.id, accountCommentIndex: 0 },
+        },
+      }));
+      return { account, storedComment };
+    };
+
+    const startUpdatingStoredComment = async (cid: string, storedProps: any) => {
+      const { account, storedComment } = await addStoredComment(cid, storedProps);
+      const comment = new Comment({
+        cid,
+        author: { address: account.author.address },
+        communityAddress: "sub.bso",
+      });
+      await accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(
+        comment,
+        account,
+        0,
+      );
+      return { account, comment, storedComment };
+    };
+
+    const emitUpdate = async (comment: any, props: any) => {
+      await act(async () => {
+        // set on the live comment, the mock emits its own update events with the same instance
+        Object.assign(comment, props);
+        comment.emit("update", comment);
+      });
+      await waitForUpdates();
+    };
+
+    const getModerationNotifications = async (accountId: string) => {
+      const storeNotifications =
+        accountsStore.getState().accountsComments[accountId][0].moderationNotifications;
+      const databaseNotifications = (await accountsDatabase.getAccountComments(accountId))[0]
+        .moderationNotifications;
+      expect(databaseNotifications).toEqual(storeNotifications);
+      return storeNotifications;
+    };
+
+    test("approved pending comment: stores an unread commentApproved notification", async () => {
+      const { account, comment } = await startUpdatingStoredComment("cid-approved", {
+        pendingApproval: true,
+      });
+      await emitUpdate(comment, { pendingApproval: false, approved: true, updatedAt: 50 });
+
+      expect(await getModerationNotifications(account.id)).toEqual({
+        commentApproved: { timestamp: 50, markedAsRead: false },
+      });
+    });
+
+    test("disapproved pending comment: stores only commentDisapproved with the reason, not commentRemoved", async () => {
+      const { account, comment } = await startUpdatingStoredComment("cid-disapproved", {
+        pendingApproval: true,
+      });
+      // pkc-js sets removed on a disapproved comment it keeps
+      await emitUpdate(comment, {
+        pendingApproval: false,
+        approved: false,
+        removed: true,
+        reason: "spam",
+        updatedAt: 50,
+      });
+
+      expect(await getModerationNotifications(account.id)).toEqual({
+        commentDisapproved: { timestamp: 50, markedAsRead: false, reason: "spam" },
+      });
+    });
+
+    test("removed comment: stores commentRemoved with the reason, and a restore keeps it", async () => {
+      const { account, comment } = await startUpdatingStoredComment("cid-removed", {});
+      await emitUpdate(comment, { removed: true, reason: "off topic", updatedAt: 60 });
+      const expected = {
+        commentRemoved: { timestamp: 60, markedAsRead: false, reason: "off topic" },
+      };
+      expect(await getModerationNotifications(account.id)).toEqual(expected);
+
+      await emitUpdate(comment, { removed: false, reason: undefined, updatedAt: 70 });
+      expect(accountsStore.getState().accountsComments[account.id][0].removed).toBe(false);
+      expect(await getModerationNotifications(account.id)).toEqual(expected);
+    });
+
+    test("approval or removal already stored before the update: no notification", async () => {
+      const approved = await startUpdatingStoredComment("cid-old-approval", {
+        pendingApproval: false,
+        approved: true,
+        removed: true,
+      });
+      await emitUpdate(approved.comment, { approved: true, removed: true, updatedAt: 50 });
+
+      const storedComment = accountsStore.getState().accountsComments[approved.account.id][0];
+      expect(storedComment.approved).toBe(true);
+      expect(storedComment.moderationNotifications).toBeUndefined();
+    });
+
+    test("later updates keep the stored notifications over the comment argument's older copy", async () => {
+      const { account, storedComment } = await addStoredComment("cid-kept", {
+        pendingApproval: false,
+        approved: true,
+        moderationNotifications: { commentApproved: { timestamp: 50, markedAsRead: true } },
+      });
+      // the comment argument was copied before the notification was read
+      const comment = new Comment({
+        ...storedComment,
+        moderationNotifications: { commentApproved: { timestamp: 50, markedAsRead: false } },
+      });
+      await accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(
+        comment,
+        account,
+        0,
+      );
+      await emitUpdate(comment, { approved: true, replyCount: 5, updatedAt: 60 });
+
+      expect(accountsStore.getState().accountsComments[account.id][0].replyCount).toBe(5);
+      expect(await getModerationNotifications(account.id)).toEqual({
+        commentApproved: { timestamp: 50, markedAsRead: true },
+      });
+    });
+
+    test.each([
+      ["arriving while marking as read", true],
+      ["being written when marking as read", false],
+    ])("update %s keeps the read state in store and database", async (_, markAsReadFirst) => {
+      const { account, comment } = await startUpdatingStoredComment("cid-race", {
+        pendingApproval: false,
+        approved: true,
+        moderationNotifications: { commentApproved: { timestamp: 50, markedAsRead: false } },
+      });
+      await act(async () => {
+        const emit = () => {
+          Object.assign(comment, { approved: true, replyCount: 7, updatedAt: 60 });
+          comment.emit("update", comment);
+        };
+        if (!markAsReadFirst) {
+          emit();
+        }
+        const markAsReadPromise = accountsActionsInternal.markNotificationAsRead(
+          account,
+          "cid-race",
+          "commentApproved",
+        );
+        if (markAsReadFirst) {
+          emit();
+        }
+        await markAsReadPromise;
+      });
+      await waitForUpdates();
+
+      expect(await getModerationNotifications(account.id)).toEqual({
+        commentApproved: { timestamp: 50, markedAsRead: true },
+      });
+      const databaseComment = (await accountsDatabase.getAccountComments(account.id))[0];
+      expect(databaseComment.replyCount).toBe(7);
+    });
+
+    test("markNotificationAsRead and markNotificationAsUnread change only the target type", async () => {
+      const { account } = await addStoredComment("cid-read", {
+        moderationNotifications: {
+          commentApproved: { timestamp: 50, markedAsRead: false },
+          commentRemoved: { timestamp: 60, markedAsRead: false },
+        },
+      });
+
+      await accountsActionsInternal.markNotificationAsRead(account, "cid-read", "commentRemoved");
+      expect(await getModerationNotifications(account.id)).toEqual({
+        commentApproved: { timestamp: 50, markedAsRead: false },
+        commentRemoved: { timestamp: 60, markedAsRead: true },
+      });
+
+      await accountsActionsInternal.markNotificationAsUnread(account, "cid-read", "commentRemoved");
+      expect(await getModerationNotifications(account.id)).toEqual({
+        commentApproved: { timestamp: 50, markedAsRead: false },
+        commentRemoved: { timestamp: 60, markedAsRead: false },
+      });
+
+      // a reply notification cid without a type does not touch moderation notifications
+      await accountsActionsInternal.markNotificationAsRead(account, "cid-read");
+      expect((await getModerationNotifications(account.id)).commentApproved.markedAsRead).toBe(
+        false,
+      );
+    });
+
+    test("deleteNotification persists a marker under the type key and keeps the comment's history", async () => {
+      const { account } = await addStoredComment("cid-delete", {
+        moderationNotifications: { commentRemoved: { timestamp: 60, markedAsRead: false } },
+      });
+
+      await accountsActionsInternal.deleteNotification(account, "cid-delete", "commentRemoved");
+
+      expect(accountsStore.getState().accountsDeletedNotifications[account.id]).toEqual({
+        "commentRemoved:cid-delete": true,
+      });
+      expect(
+        await accountsDatabase.isAccountNotificationDeleted(
+          account.id,
+          "commentRemoved:cid-delete",
+        ),
+      ).toBe(true);
+      expect(await accountsDatabase.isAccountNotificationDeleted(account.id, "cid-delete")).toBe(
+        false,
+      );
+      expect((await getModerationNotifications(account.id)).commentRemoved).toBeTruthy();
+
+      // a deleted notification can't be marked read
+      await accountsActionsInternal.markNotificationAsRead(account, "cid-delete", "commentRemoved");
+      expect((await getModerationNotifications(account.id)).commentRemoved.markedAsRead).toBe(
+        false,
+      );
+    });
+
+    test("markNotificationsAsRead and deleteAllNotifications include moderation notifications", async () => {
+      const { account } = await addStoredComment("cid-all", {
+        moderationNotifications: {
+          commentApproved: { timestamp: 50, markedAsRead: false },
+          commentRemoved: { timestamp: 60, markedAsRead: false },
+        },
+      });
+
+      await accountsActionsInternal.markNotificationsAsRead(account);
+      expect(await getModerationNotifications(account.id)).toEqual({
+        commentApproved: { timestamp: 50, markedAsRead: true },
+        commentRemoved: { timestamp: 60, markedAsRead: true },
+      });
+
+      await accountsActionsInternal.deleteAllNotifications(account);
+      expect(accountsStore.getState().accountsDeletedNotifications[account.id]).toEqual({
+        "commentApproved:cid-all": true,
+        "commentRemoved:cid-all": true,
+      });
+      expect(await accountsDatabase.getAccountDeletedNotifications(account.id)).toEqual({
+        "commentApproved:cid-all": true,
+        "commentRemoved:cid-all": true,
+      });
+    });
+  });
 });

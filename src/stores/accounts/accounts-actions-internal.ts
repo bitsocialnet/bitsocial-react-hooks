@@ -8,12 +8,14 @@ import isEqual from "../../lib/is-equal";
 const log = Logger("bitsocial-react-hooks:accounts:stores");
 import {
   Account,
+  AccountCommentModerationNotifications,
   AccountCommentReply,
   AccountDeletedNotifications,
   Comment,
   AccountsComments,
   AccountCommentsReplies,
   Community,
+  ModerationNotificationType,
 } from "../../types";
 import utils from "../../lib/utils";
 import communitiesStore from "../communities";
@@ -27,6 +29,8 @@ import {
 import {
   addShortAddressesToAccountComment,
   getAccountsCommentsIndexes,
+  getModerationNotificationKey,
+  moderationNotificationTypes,
   sanitizeStoredAccountComment,
 } from "./utils";
 
@@ -178,6 +182,49 @@ const getAccountCommentIndexByCid = (accountId: string, commentCid: string | und
   return accountCommentIndex === -1 ? undefined : accountCommentIndex;
 };
 
+// A comment update shows the mods reviewed the account's comment when the stored comment was pending
+// approval and the update has a boolean `approved`, or when the stored comment was not removed and
+// the update removes it. Comparing with the stored state avoids notifying again on later updates,
+// and for comments reviewed before they were stored this way.
+const getNewModerationNotifications = (
+  storedComment: Comment | undefined,
+  updatedComment: Comment,
+): AccountCommentModerationNotifications | undefined => {
+  if (!storedComment) {
+    return;
+  }
+  let type: ModerationNotificationType | undefined;
+  if (storedComment.pendingApproval === true && typeof updatedComment?.approved === "boolean") {
+    // pkc-js also sets `removed` on a disapproved comment, the disapproval is its only notification
+    type = updatedComment.approved ? "commentApproved" : "commentDisapproved";
+  } else if (storedComment.removed !== true && updatedComment?.removed === true) {
+    type = "commentRemoved";
+  }
+  if (!type) {
+    return;
+  }
+  const moderationNotification: AccountCommentModerationNotifications[ModerationNotificationType] =
+    {
+      timestamp:
+        typeof updatedComment.updatedAt === "number"
+          ? updatedComment.updatedAt
+          : Math.round(Date.now() / 1000),
+      markedAsRead: false,
+    };
+  if (typeof updatedComment.reason === "string" && updatedComment.reason) {
+    moderationNotification.reason = updatedComment.reason;
+  }
+  return { [type]: moderationNotification };
+};
+
+const mergeModerationNotifications = (
+  moderationNotifications?: AccountCommentModerationNotifications,
+  newModerationNotifications?: AccountCommentModerationNotifications,
+) =>
+  moderationNotifications || newModerationNotifications
+    ? { ...moderationNotifications, ...newModerationNotifications }
+    : undefined;
+
 // TODO: we currently subscribe to updates for every single comment
 // in the user's account history. This probably does not scale, we
 // need to eventually schedule and queue older comments to look
@@ -258,6 +305,18 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
       getCommentCommunityAddress(commentArgument) ||
       storedComment?.communityAddress ||
       storedComment?.communityAddress;
+    // moderation notifications only exist on the stored account comment, and the comment argument
+    // can have an older copy, so they are taken from the store when the comment is written
+    const newModerationNotifications = getNewModerationNotifications(storedComment, updatedComment);
+    const moderationNotifications = mergeModerationNotifications(
+      storedComment?.moderationNotifications,
+      newModerationNotifications,
+    );
+    if (moderationNotifications) {
+      updatedComment.moderationNotifications = moderationNotifications;
+    } else {
+      delete updatedComment.moderationNotifications;
+    }
     const normalizedUpdatedComment = addShortAddressesToAccountComment(
       normalizePublicationOptionsForStore(updatedComment) as Comment,
     ) as Comment;
@@ -287,6 +346,16 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
         index: currentIndex,
         accountId: account.id,
       });
+      // a notification marked read or unread while the comment was written is in the store, keep it
+      if (previousComment?.cid === updatedAccountComment.cid) {
+        const nextModerationNotifications = mergeModerationNotifications(
+          previousComment.moderationNotifications,
+          newModerationNotifications,
+        );
+        if (nextModerationNotifications) {
+          updatedAccountComment.moderationNotifications = nextModerationNotifications;
+        }
+      }
       updatedAccountComments[currentIndex] = updatedAccountComment;
       const nextAccountsComments = {
         ...accountsComments,
@@ -634,6 +703,126 @@ export const resetLazyAccountHistoryLoaders = () => {
   accountEditsLoadGenerations.clear();
 };
 
+type ModerationNotificationTarget = { cid: string; type: ModerationNotificationType };
+
+// the account's moderation notifications that are not deleted
+const getModerationNotificationTargets = (
+  accountId: string,
+  deletedNotifications: AccountDeletedNotifications,
+) => {
+  const targets: (ModerationNotificationTarget & { markedAsRead: boolean })[] = [];
+  for (const accountComment of accountsStore.getState().accountsComments[accountId] || []) {
+    for (const type of moderationNotificationTypes) {
+      const moderationNotification = accountComment?.moderationNotifications?.[type];
+      if (
+        moderationNotification &&
+        accountComment.cid &&
+        !deletedNotifications[getModerationNotificationKey(type, accountComment.cid)]
+      ) {
+        targets.push({
+          cid: accountComment.cid,
+          type,
+          markedAsRead: moderationNotification.markedAsRead,
+        });
+      }
+    }
+  }
+  return targets;
+};
+
+// Moderation notifications are stored on the account comments. Their read state is set in the store
+// first, so a comment update written meanwhile takes it from the store, then in the database.
+const setModerationNotificationsReadState = async (
+  account: Account,
+  targets: ModerationNotificationTarget[],
+  markedAsRead: boolean,
+) => {
+  const accountComments = accountsStore.getState().accountsComments[account.id] || [];
+  const typesByIndex = new Map<number, { cid: string; types: ModerationNotificationType[] }>();
+  for (const { cid, type } of targets) {
+    const index = getAccountCommentIndexByCid(account.id, cid);
+    const moderationNotification =
+      index === undefined ? undefined : accountComments[index]?.moderationNotifications?.[type];
+    if (index === undefined || !moderationNotification) {
+      continue;
+    }
+    if (moderationNotification.markedAsRead === markedAsRead) {
+      continue;
+    }
+    const indexTypes = typesByIndex.get(index) || { cid, types: [] };
+    indexTypes.types.push(type);
+    typesByIndex.set(index, indexTypes);
+  }
+  if (typesByIndex.size === 0) {
+    return;
+  }
+
+  const setReadState = (
+    moderationNotifications: AccountCommentModerationNotifications,
+    types: ModerationNotificationType[],
+  ) => {
+    const nextModerationNotifications = { ...moderationNotifications };
+    for (const type of types) {
+      const moderationNotification = nextModerationNotifications[type];
+      if (moderationNotification) {
+        nextModerationNotifications[type] = { ...moderationNotification, markedAsRead };
+      }
+    }
+    return nextModerationNotifications;
+  };
+
+  log("accountsActions.setModerationNotificationsReadState", {
+    account,
+    targets: [...typesByIndex.values()],
+    markedAsRead,
+  });
+  accountsStore.setState(({ accountsComments }) => {
+    if (!accountsComments[account.id]) {
+      return {};
+    }
+    const nextAccountComments = [...accountsComments[account.id]];
+    for (const [index, { cid, types }] of typesByIndex) {
+      const accountComment = nextAccountComments[index];
+      if (accountComment?.cid !== cid || !accountComment.moderationNotifications) {
+        continue;
+      }
+      nextAccountComments[index] = {
+        ...accountComment,
+        moderationNotifications: setReadState(accountComment.moderationNotifications, types),
+      };
+    }
+    return { accountsComments: { ...accountsComments, [account.id]: nextAccountComments } };
+  });
+  await Promise.all(
+    [...typesByIndex].map(([index, { cid, types }]) =>
+      accountsDatabase.updateAccountCommentModerationNotifications(
+        account.id,
+        index,
+        cid,
+        (moderationNotifications) => setReadState(moderationNotifications, types),
+      ),
+    ),
+  );
+};
+
+const addDeletedNotificationsToStore = (accountId: string, notificationKeys: string[]) => {
+  if (notificationKeys.length === 0) {
+    return;
+  }
+  accountsStore.setState(({ accountsDeletedNotifications }) => {
+    const nextAccountDeletedNotifications = { ...accountsDeletedNotifications[accountId] };
+    for (const notificationKey of notificationKeys) {
+      nextAccountDeletedNotifications[notificationKey] = true;
+    }
+    return {
+      accountsDeletedNotifications: {
+        ...accountsDeletedNotifications,
+        [accountId]: nextAccountDeletedNotifications,
+      },
+    };
+  });
+};
+
 // internal accounts action: mark all of an account's unread notifications as read
 export const markNotificationsAsRead = async (account: Account) => {
   assert(
@@ -660,6 +849,12 @@ export const markNotificationsAsRead = async (account: Account) => {
       };
       const hasStaleDeletedReplies = Object.keys(persistedDeletedNotifications).some(
         (cid) => !currentDeletedNotifications[cid] || cid in accountCommentsReplies,
+      );
+
+      await setModerationNotificationsReadState(
+        account,
+        getModerationNotificationTargets(account.id, deletedNotifications),
+        true,
       );
 
       // find all unread, non-deleted replies
@@ -734,6 +929,7 @@ const setNotificationReadState = async (
   notificationCid: string,
   markedAsRead: boolean,
   actionName: "markNotificationAsRead" | "markNotificationAsUnread",
+  notificationType?: ModerationNotificationType,
 ) => {
   assert(
     typeof account?.id === "string",
@@ -748,6 +944,22 @@ const setNotificationReadState = async (
     account.id,
     async () => {
       const { accountsCommentsReplies, accountsDeletedNotifications } = accountsStore.getState();
+      if (notificationType) {
+        const notificationKey = getModerationNotificationKey(notificationType, notificationCid);
+        if (accountsDeletedNotifications[account.id]?.[notificationKey]) {
+          return;
+        }
+        if (await accountsDatabase.isAccountNotificationDeleted(account.id, notificationKey)) {
+          addDeletedNotificationsToStore(account.id, [notificationKey]);
+          return;
+        }
+        await setModerationNotificationsReadState(
+          account,
+          [{ cid: notificationCid, type: notificationType }],
+          markedAsRead,
+        );
+        return;
+      }
       const reply = accountsCommentsReplies[account.id]?.[notificationCid];
       if (
         !reply ||
@@ -807,16 +1019,41 @@ const setNotificationReadState = async (
   );
 };
 
-// internal accounts action: mark a single notification as read
-export const markNotificationAsRead = async (account: Account, notificationCid: string) =>
-  setNotificationReadState(account, notificationCid, true, "markNotificationAsRead");
+// internal accounts action: mark a single notification as read, a moderation notification is
+// identified by its type and the cid of the account's comment
+export const markNotificationAsRead = async (
+  account: Account,
+  notificationCid: string,
+  notificationType?: ModerationNotificationType,
+) =>
+  setNotificationReadState(
+    account,
+    notificationCid,
+    true,
+    "markNotificationAsRead",
+    notificationType,
+  );
 
 // internal accounts action: mark a single notification as unread
-export const markNotificationAsUnread = async (account: Account, notificationCid: string) =>
-  setNotificationReadState(account, notificationCid, false, "markNotificationAsUnread");
+export const markNotificationAsUnread = async (
+  account: Account,
+  notificationCid: string,
+  notificationType?: ModerationNotificationType,
+) =>
+  setNotificationReadState(
+    account,
+    notificationCid,
+    false,
+    "markNotificationAsUnread",
+    notificationType,
+  );
 
 // internal accounts action: delete a single notification locally without affecting the protocol comment
-export const deleteNotification = async (account: Account, notificationCid: string) => {
+export const deleteNotification = async (
+  account: Account,
+  notificationCid: string,
+  notificationType?: ModerationNotificationType,
+) => {
   assert(
     typeof account?.id === "string",
     `accountsStore.deleteNotification invalid account argument '${account}'`,
@@ -830,6 +1067,25 @@ export const deleteNotification = async (account: Account, notificationCid: stri
     account.id,
     async () => {
       const { accountsCommentsReplies, accountsDeletedNotifications } = accountsStore.getState();
+      if (notificationType) {
+        const notificationKey = getModerationNotificationKey(notificationType, notificationCid);
+        const index = getAccountCommentIndexByCid(account.id, notificationCid);
+        const accountComment =
+          index === undefined
+            ? undefined
+            : accountsStore.getState().accountsComments[account.id]?.[index];
+        if (
+          !accountComment?.moderationNotifications?.[notificationType] ||
+          accountsDeletedNotifications[account.id]?.[notificationKey]
+        ) {
+          return;
+        }
+        // the durable deletion marker hides it, the account comment keeps its history
+        await accountsDatabase.addAccountDeletedNotification(account.id, notificationKey);
+        log("accountsActions.deleteNotification", { account, notificationCid, notificationType });
+        addDeletedNotificationsToStore(account.id, [notificationKey]);
+        return;
+      }
       const reply = accountsCommentsReplies[account.id]?.[notificationCid];
       if (!reply || accountsDeletedNotifications[account.id]?.[notificationCid]) {
         return;
@@ -895,6 +1151,21 @@ export const deleteAllNotifications = async (account: Account) => {
         const reply = accountCommentsReplies[replyCid];
         return Boolean(reply && !currentDeletedNotifications[replyCid]);
       });
+      const moderationNotificationKeysToDelete = getModerationNotificationTargets(
+        account.id,
+        currentDeletedNotifications,
+      ).map(({ cid, type }) => getModerationNotificationKey(type, cid));
+      if (moderationNotificationKeysToDelete.length > 0) {
+        const persistedModerationNotificationKeys: string[] = [];
+        try {
+          for (const notificationKey of moderationNotificationKeysToDelete) {
+            await accountsDatabase.addAccountDeletedNotification(account.id, notificationKey);
+            persistedModerationNotificationKeys.push(notificationKey);
+          }
+        } finally {
+          addDeletedNotificationsToStore(account.id, persistedModerationNotificationKeys);
+        }
+      }
       if (replyCidsToDelete.length === 0) {
         return;
       }

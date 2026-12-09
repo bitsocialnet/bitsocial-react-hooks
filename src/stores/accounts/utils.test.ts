@@ -659,6 +659,17 @@ describe("accountsStore utils", () => {
       expect(result[0].accountComment.timestamp).toBe(1000);
       expect(result[9].accountComment.timestamp).toBe(991);
     });
+    test("keeps older comments pending approval beyond the cap", () => {
+      const comments = Array.from({ length: 15 }, (_, i) => ({
+        cid: `c${i}`,
+        timestamp: 1000 - i,
+        index: i,
+        pendingApproval: i === 12 ? true : undefined,
+      }));
+      const result = utils.getInitAccountCommentsToUpdate({ acc1: comments } as any);
+      expect(result.length).toBe(11);
+      expect(result[10].accountComment.cid).toBe("c12");
+    });
   });
 
   describe("getAccountCommentDepth", () => {

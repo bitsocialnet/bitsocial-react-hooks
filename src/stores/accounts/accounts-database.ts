@@ -12,6 +12,7 @@ import {
   Account,
   Comment,
   AccountsComments,
+  AccountCommentModerationNotifications,
   AccountCommentReply,
   AccountsCommentsReplies,
   AccountDeletedNotifications,
@@ -774,6 +775,30 @@ const addAccountComment = (
   queueAccountCommentsMutation(accountId, () =>
     addAccountCommentUnqueued(accountId, comment, accountCommentIndex),
   );
+
+// marking a moderation notification read or unread changes only the comment's
+// moderationNotifications, so it is applied to the stored row in its queue turn, after the comment
+// updates written before it, instead of writing a whole comment that could be older than the row
+const updateAccountCommentModerationNotifications = (
+  accountId: string,
+  accountCommentIndex: number,
+  commentCid: string,
+  updateModerationNotifications: (
+    moderationNotifications: AccountCommentModerationNotifications,
+  ) => AccountCommentModerationNotifications,
+) =>
+  queueAccountCommentsMutation(accountId, async () => {
+    const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
+    await ensureAccountCommentsDatabaseLayout(accountId);
+    const comment: any = await accountCommentsDatabase.getItem(String(accountCommentIndex));
+    if (comment?.cid !== commentCid || !comment.moderationNotifications) {
+      return;
+    }
+    await accountCommentsDatabase.setItem(String(accountCommentIndex), {
+      ...comment,
+      moderationNotifications: updateModerationNotifications(comment.moderationNotifications),
+    });
+  });
 
 const getAccountComments = async (accountId: string) => {
   // read after the comment writes already called, like a failed publish saved without awaiting
@@ -1573,6 +1598,7 @@ const database = {
   getAccountsComments,
   getAccountComments,
   addAccountComment,
+  updateAccountCommentModerationNotifications,
   deleteAccountComment,
   addAccount,
   removeAccount,

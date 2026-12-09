@@ -11,6 +11,7 @@ import {
   AccountEdit,
   AccountEditsSummary,
   AccountVote,
+  ModerationNotificationType,
 } from "../../types";
 import assert from "../../lib/assert";
 import Logger from "@pkcprotocol/pkc-logger";
@@ -477,15 +478,34 @@ export const getInitAccountCommentsToUpdate = (accountsComments: AccountsComment
   // update newer comments first, more likely to have notifications
   accountCommentsToUpdate.sort((a, b) => b.accountComment.timestamp - a.accountComment.timestamp);
 
-  // updating too many comments during init slows down fetching comments/subs
+  // updating too many comments during init slows down fetching comments/subs, but comments
+  // pending mod approval are always updated so the author gets notified when mods review them
   if (accountCommentsToUpdate.length > 10) {
+    const olderPendingApprovalComments = accountCommentsToUpdate
+      .slice(10)
+      .filter(({ accountComment }) => accountComment.pendingApproval === true);
     accountCommentsToUpdate.length = 10;
+    accountCommentsToUpdate.push(...olderPendingApprovalComments);
   }
 
   // TODO: add some algo to fetch all notifications (even old), but not on init
   // during downtimes when we're not fetching anything else
   return accountCommentsToUpdate;
 };
+
+export const moderationNotificationTypes: ModerationNotificationType[] = [
+  "commentApproved",
+  "commentDisapproved",
+  "commentRemoved",
+];
+
+export const isModerationNotificationType = (type: unknown): type is ModerationNotificationType =>
+  moderationNotificationTypes.includes(type as ModerationNotificationType);
+
+// a moderation notification has the cid of the account's own comment, which a reply notification
+// can also have, so it is stored and deleted under its own key
+export const getModerationNotificationKey = (type: ModerationNotificationType, cid: string) =>
+  `${type}:${cid}`;
 
 export const getAccountCommentDepth = (comment: Comment) => {
   if (!comment.parentCid) {

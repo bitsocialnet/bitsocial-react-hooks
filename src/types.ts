@@ -108,7 +108,8 @@ export interface UseAccountEditsResult extends Result {
 }
 
 // useNotifications(options): result
-export type NotificationTarget = Notification | string;
+// a notification object, or a reply notification's cid. Objects without a `type` are replies.
+export type NotificationTarget = Notification | { [key: string]: any } | string;
 export interface UseNotificationsOptions extends Options {}
 export interface UseNotificationsResult extends Result {
   notifications: Notification[];
@@ -830,7 +831,14 @@ export type CommunityExport = {
   [key: string]: unknown;
 };
 export type CommunityStats = { [key: string]: any };
-export type Notification = { [key: string]: any };
+// reply notifications are the reply comment with type "reply". Moderation notifications tell the
+// author that mods approved, disapproved or removed one of their comments, which is in `comment`
+export type ModerationNotificationType =
+  | "commentApproved"
+  | "commentDisapproved"
+  | "commentRemoved";
+export type NotificationType = "reply" | ModerationNotificationType;
+export type Notification = { [key: string]: any; type: NotificationType };
 export type Nft = { [key: string]: any };
 export type Author = { [key: string]: any };
 export type Wallet = { [key: string]: any };
@@ -849,7 +857,17 @@ export type AccountNamesToAccountIds = { [accountName: string]: string };
 export interface AccountComment extends Comment {
   index: number;
   accountId: string;
+  moderationNotifications?: AccountCommentModerationNotifications;
 }
+// created when a comment update shows mods approved, disapproved or removed the account's comment
+export type AccountCommentModerationNotification = {
+  timestamp: number;
+  markedAsRead: boolean;
+  reason?: string;
+};
+export type AccountCommentModerationNotifications = {
+  [type in ModerationNotificationType]?: AccountCommentModerationNotification;
+};
 export type AccountComments = AccountComment[];
 export type AccountsComments = { [accountId: string]: AccountComments };
 export type AccountCommentsIndex = {
@@ -865,7 +883,8 @@ export interface AccountCommentReply extends Comment {
 }
 export type AccountCommentsReplies = { [replyCid: string]: AccountCommentReply };
 export type AccountsCommentsReplies = { [accountId: string]: AccountCommentsReplies };
-export type AccountDeletedNotifications = { [replyCid: string]: true };
+// keyed by reply cid, or by `${type}:${cid}` for moderation notifications
+export type AccountDeletedNotifications = { [notificationKey: string]: true };
 export type AccountsDeletedNotifications = { [accountId: string]: AccountDeletedNotifications };
 export type AccountsNotifications = { [accountId: string]: Notification[] };
 export type Role = {
