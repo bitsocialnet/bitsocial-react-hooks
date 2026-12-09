@@ -185,13 +185,29 @@ describe("accounts utils", () => {
       expect(result.current[3].postCid).toBe("post2");
       expect(result.current[3].parentCid).toBe("post2");
 
-      // account comment updates that don't change moderation notifications keep the same array
+      // updates to the account's other comments keep the same array
       const notifications = result.current;
+      const updatedOtherComment = [...accountComments];
+      updatedOtherComment[3] = { ...accountComments[3], upvoteCount: 1 };
+      rerender({ accountComments: updatedOtherComment, accountDeletedNotifications: undefined });
+      expect(result.current).toBe(notifications);
+
+      // an update to a moderated comment shows in its notifications' comment
+      const updatedModeratedComment = [...updatedOtherComment];
+      updatedModeratedComment[0] = { ...accountComments[0], upvoteCount: 5, removed: false };
       rerender({
-        accountComments: accountComments.map((comment: any) => ({ ...comment, upvoteCount: 1 })),
+        accountComments: updatedModeratedComment,
         accountDeletedNotifications: undefined,
       });
-      expect(result.current).toBe(notifications);
+      expect(result.current).not.toBe(notifications);
+      const post1Notifications = result.current.filter(
+        (notification) => notification.cid === "post1",
+      );
+      expect(post1Notifications.map((notification) => notification.comment.upvoteCount)).toEqual([
+        5, 5,
+      ]);
+      expect(post1Notifications[0].comment.removed).toBe(false);
+      expect(result.current[3]).toBe(notifications[3]);
 
       // the reply with the same cid as a moderation notification is not hidden by its deletion
       rerender({

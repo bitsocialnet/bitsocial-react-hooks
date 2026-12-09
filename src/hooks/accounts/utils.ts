@@ -107,7 +107,7 @@ export const useCalculatedAccountsNotifications = (
     );
     accountsBlockedCids = getAccountsBlockedCidsCached(...accountIds, ...accountsBlockedCidsArray);
   }
-  // cached by content, so account comment updates that don't change them keep the same arrays
+  // cached, so updates to the account's other comments keep the same arrays
   const accountsModerationNotifications: { [accountId: string]: Notification[] } = {};
   for (const accountId in accountsCommentsReplies) {
     accountsModerationNotifications[accountId] = getModerationNotifications(
@@ -190,31 +190,16 @@ const getNotifications = (
   return notifications.sort((a, b) => b.timestamp - a.timestamp);
 };
 
-// account comments change on every vote or reply update but their moderation notifications rarely,
-// so the moderation notifications are cached by their content to keep the notifications array stable
-const getModerationNotificationsKey = (accountComments?: AccountComments) => {
-  let key = "";
-  for (const accountComment of accountComments || []) {
-    const moderationNotifications = accountComment?.moderationNotifications;
-    if (!moderationNotifications) {
-      continue;
-    }
+// the store replaces an account comment when the comment or its moderation notifications change, so
+// they are rebuilt from that object only, and `comment` is always the account's current comment
+const accountCommentModerationNotificationsCache = new WeakMap<object, Notification[]>();
+const getAccountCommentModerationNotifications = (accountComment: any): Notification[] => {
+  let moderationNotifications = accountCommentModerationNotificationsCache.get(accountComment);
+  if (!moderationNotifications) {
+    moderationNotifications = [];
     for (const type of moderationNotificationTypes) {
-      const moderationNotification = moderationNotifications[type];
-      if (moderationNotification) {
-        key += `${accountComment.accountId}/${accountComment.index}/${accountComment.cid}/${type}/${moderationNotification.timestamp}/${moderationNotification.markedAsRead}/${moderationNotification.reason}\n`;
-      }
-    }
-  }
-  return key;
-};
-
-const getModerationNotificationsNoCache = (accountComments?: AccountComments) => {
-  const moderationNotifications: Notification[] = [];
-  for (const accountComment of accountComments || []) {
-    for (const type of moderationNotificationTypes) {
-      const moderationNotification = accountComment?.moderationNotifications?.[type];
-      if (!moderationNotification || !accountComment.cid) {
+      const moderationNotification = accountComment.moderationNotifications[type];
+      if (!moderationNotification) {
         continue;
       }
       moderationNotifications.push({
@@ -230,22 +215,38 @@ const getModerationNotificationsNoCache = (accountComments?: AccountComments) =>
         comment: accountComment,
       });
     }
+    accountCommentModerationNotificationsCache.set(accountComment, moderationNotifications);
   }
   return moderationNotifications;
 };
 
-const moderationNotificationsCache = new Map<string, Notification[]>();
+// the account's other comments change on every vote or reply update, so the previous array is kept
+// while it has the same notification objects, which keeps the notifications array stable
+const previousModerationNotifications = new Map<string, Notification[]>();
+const emptyModerationNotifications: Notification[] = [];
 const getModerationNotifications = (accountComments?: AccountComments): Notification[] => {
-  const key = getModerationNotificationsKey(accountComments);
-  let moderationNotifications = moderationNotificationsCache.get(key);
-  if (!moderationNotifications) {
-    moderationNotifications = getModerationNotificationsNoCache(accountComments);
-    moderationNotificationsCache.set(key, moderationNotifications);
-    // keep the 100 most recent, Map iterates in insertion order
-    if (moderationNotificationsCache.size > 100) {
-      moderationNotificationsCache.delete(moderationNotificationsCache.keys().next().value!);
+  const moderationNotifications: Notification[] = [];
+  let accountId = "";
+  for (const accountComment of accountComments || []) {
+    if (!accountComment?.moderationNotifications || !accountComment.cid) {
+      continue;
     }
+    accountId = accountComment.accountId ?? accountId;
+    moderationNotifications.push(...getAccountCommentModerationNotifications(accountComment));
   }
+  if (moderationNotifications.length === 0) {
+    return emptyModerationNotifications;
+  }
+  const previous = previousModerationNotifications.get(accountId);
+  if (
+    previous?.length === moderationNotifications.length &&
+    previous.every(
+      (moderationNotification, i) => moderationNotification === moderationNotifications[i],
+    )
+  ) {
+    return previous;
+  }
+  previousModerationNotifications.set(accountId, moderationNotifications);
   return moderationNotifications;
 };
 

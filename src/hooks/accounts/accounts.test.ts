@@ -3590,15 +3590,17 @@ describe("accounts", () => {
       expect(rendered.result.current.account.unreadNotificationCount).toBe(1);
       expect(rendered.result.current.accounts.accounts[0].unreadNotificationCount).toBe(1);
 
-      // later updates keep the same notifications array
-      const notifications = rendered.result.current.notifications;
+      // later updates to the comment show in the notification's comment, without a new notification
       act(() => {
         comment.replyCount = 3;
         comment.updatedAt = 150;
         comment.emit("update", comment);
       });
       await waitFor(() => getStoredComment().replyCount === 3);
-      expect(rendered.result.current.notifications).toBe(notifications);
+      await waitFor(() => rendered.result.current.notifications[0].comment.replyCount === 3);
+      expect(rendered.result.current.notifications[0].comment.replyCount).toBe(3);
+      expect(rendered.result.current.notifications.length).toBe(1);
+      expect(rendered.result.current.notifications[0].timestamp).toBe(100);
 
       // a mod removed it later
       act(() => {
