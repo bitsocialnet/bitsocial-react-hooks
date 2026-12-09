@@ -1,6 +1,7 @@
 import assert from "./assert";
 import type { Comment, Crosspost } from "../types";
 import utils from "./utils";
+import { fromString as uint8ArrayFromString } from "uint8arrays/from-string";
 import PkcJs from "./pkc-js";
 import { getPkcAddressFromPublicKey } from "./pkc-address";
 import { getCommunityNameFromWire, getCommunityPublicKeyFromWire } from "./community-address";
@@ -44,7 +45,10 @@ export const getEmbeddedCommentRuntimeFields = (record: Record<string, any> | un
   const signaturePublicKey = record.signature?.publicKey;
   if (typeof signaturePublicKey === "string") {
     try {
-      authorPublicKey = getPkcAddressFromPublicKey(signaturePublicKey);
+      // An Ed25519 public key is 32 bytes; any other length would still encode to an address.
+      if (uint8ArrayFromString(signaturePublicKey, "base64").length === 32) {
+        authorPublicKey = getPkcAddressFromPublicKey(signaturePublicKey);
+      }
     } catch {}
   }
   const wireAuthor = record.author && typeof record.author === "object" ? record.author : {};

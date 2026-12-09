@@ -311,6 +311,18 @@ describe("comments", () => {
         expect(named.result.current.author.address).toBe("alice.bso");
         expect(named.result.current.author.publicKey).toBe(authorAddress);
         expect(named.result.current.communityAddress).toBe("memes.bso");
+
+        // a signing key that is not 32 bytes gives no key address, and a signed name is still used
+        const badKeyCrosspost = {
+          cid: "crossposted-bad-key-comment-cid",
+          comment: { ...namedCrosspost.comment, signature: { publicKey: "AQ" } },
+        };
+        const badKey = renderHook(() =>
+          useCrosspost({ crosspost: badKeyCrosspost, autoUpdate: false }),
+        );
+        expect(badKey.result.current.author.address).toBe("alice.bso");
+        expect(badKey.result.current.author.publicKey).toBeUndefined();
+        badKey.unmount();
         named.unmount();
       } finally {
         rendered.unmount();
