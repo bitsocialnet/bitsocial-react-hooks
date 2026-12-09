@@ -340,7 +340,10 @@ const { publishComment } = usePublishComment({
 await publishComment();
 ```
 
-Render the author-signed embedded record immediately with `useCrosspost`. The referenced
+Render the author-signed embedded record immediately with `useCrosspost`. Until the referenced
+comment loads, the result carries the fields pkc-js derives from that record: `author.address`,
+`author.publicKey` and `author.shortAddress` from the signing key (or the author's signed name),
+and `communityAddress` and `shortCommunityAddress` from the community it names. The referenced
 community is only confirmed after its signed `CommentUpdate` has loaded, exposed as
 `isCommunityVerified`:
 

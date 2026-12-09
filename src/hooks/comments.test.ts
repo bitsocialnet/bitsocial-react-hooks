@@ -18,6 +18,8 @@ import PkcJsMock, { PKC, Comment, Pages, simulateLoadingTime } from "../lib/pkc-
 import repliesPagesStore from "../stores/replies-pages";
 import { validateCommentWithPkc } from "../lib/validate-comment";
 import localForageLru from "../lib/localforage-lru";
+import { getPkcAddressFromPublicKey } from "../lib/pkc-address";
+import PkcJs from "../lib/pkc-js";
 
 // the checks themselves are tested in lib/validate-comment.test.ts, which needs a node environment
 vi.mock("../lib/validate-comment", async (importOriginal) => ({
@@ -265,6 +267,64 @@ describe("comments", () => {
         await waitFor(() => rendered.result.current.isCommunityVerified === true);
       } finally {
         createCommentSpy.mockRestore();
+        rendered.unmount();
+      }
+    });
+
+    test("useCrosspost derives the author and community addresses from the embedded record before it loads", async () => {
+      const publicKey = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+      const authorAddress = getPkcAddressFromPublicKey(publicKey);
+      const crosspost = {
+        cid: "crossposted-comment-address-cid",
+        comment: {
+          content: "embedded crosspost content",
+          timestamp: Math.floor(Date.now() / 1000),
+          author: { displayName: "Alice" },
+          communityPublicKey: "12D3KooWEmbeddedCommunityPublicKey",
+          signature: { publicKey },
+        },
+      };
+      const rendered = renderHook(() => useCrosspost({ crosspost, autoUpdate: false }));
+      try {
+        const { author, communityAddress, shortCommunityAddress } = rendered.result.current;
+        expect(author.displayName).toBe("Alice");
+        expect(author.address).toBe(authorAddress);
+        expect(author.publicKey).toBe(authorAddress);
+        expect(author.shortAddress).toBe(PkcJs.PKC.getShortAddress({ address: authorAddress }));
+        expect(communityAddress).toBe("12D3KooWEmbeddedCommunityPublicKey");
+        expect(shortCommunityAddress).toBe(
+          PkcJs.PKC.getShortAddress({ address: "12D3KooWEmbeddedCommunityPublicKey" }),
+        );
+
+        // a name signed by the author and a community name are the addresses
+        const namedCrosspost = {
+          cid: "crossposted-named-comment-cid",
+          comment: {
+            ...crosspost.comment,
+            author: { name: "alice.bso" },
+            communityName: "memes.bso",
+          },
+        };
+        const named = renderHook(() =>
+          useCrosspost({ crosspost: namedCrosspost, autoUpdate: false }),
+        );
+        expect(named.result.current.author.address).toBe("alice.bso");
+        expect(named.result.current.author.publicKey).toBe(authorAddress);
+        expect(named.result.current.communityAddress).toBe("memes.bso");
+
+        // a signing key that is not 32 bytes gives no key address, and a signed name is still used
+        const badKeyCrosspost = {
+          cid: "crossposted-bad-key-comment-cid",
+          comment: { ...namedCrosspost.comment, signature: { publicKey: "AQ" } },
+        };
+        const badKey = renderHook(() =>
+          useCrosspost({ crosspost: badKeyCrosspost, autoUpdate: false }),
+        );
+        expect(badKey.result.current.author.address).toBe("alice.bso");
+        expect(badKey.result.current.author.publicKey).toBeUndefined();
+        badKey.unmount();
+        named.unmount();
+      } finally {
         rendered.unmount();
       }
     });
