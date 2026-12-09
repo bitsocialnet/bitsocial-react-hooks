@@ -17,6 +17,7 @@ import useCommentsStore from "../stores/comments/index.js";
 import useAccountsStore from "../stores/accounts/index.js";
 import utils, { commentIsValid } from "../lib/utils/index.js";
 import { getOfflinePkc, validateCommentWithPkc } from "../lib/validate-comment.js";
+import { getEmbeddedCommentRuntimeFields } from "../lib/crosspost.js";
 import { addCommentModeration, addCommentModerationToComments, } from "../lib/utils/comment-moderation.js";
 import useCommunitiesPagesStore from "../stores/communities-pages/index.js";
 import useRepliesPagesStore from "../stores/replies-pages/index.js";
@@ -347,10 +348,21 @@ export function useCrosspost(options) {
         commentCid: crosspost === null || crosspost === void 0 ? void 0 : crosspost.cid,
         initialComment,
     });
+    const embeddedRuntimeFields = useMemo(() => getEmbeddedCommentRuntimeFields(crosspost === null || crosspost === void 0 ? void 0 : crosspost.comment), [crosspost]);
     return useMemo(() => {
-        var _a;
-        return (Object.assign(Object.assign({}, comment), { isCommunityVerified: Boolean((_a = comment.raw) === null || _a === void 0 ? void 0 : _a.commentUpdate) }));
-    }, [comment]);
+        var _a, _b;
+        const result = Object.assign(Object.assign({}, comment), { isCommunityVerified: Boolean((_a = comment.raw) === null || _a === void 0 ? void 0 : _a.commentUpdate) });
+        // Until the comment store loads the comment, it is the embedded signed record, which has no
+        // author address or community address: add the ones pkc-js would derive from it.
+        if ((embeddedRuntimeFields === null || embeddedRuntimeFields === void 0 ? void 0 : embeddedRuntimeFields.author) && !((_b = comment.author) === null || _b === void 0 ? void 0 : _b.publicKey)) {
+            result.author = Object.assign(Object.assign({}, comment.author), embeddedRuntimeFields.author);
+        }
+        if ((embeddedRuntimeFields === null || embeddedRuntimeFields === void 0 ? void 0 : embeddedRuntimeFields.communityAddress) && !comment.communityAddress) {
+            result.communityAddress = embeddedRuntimeFields.communityAddress;
+            result.shortCommunityAddress = embeddedRuntimeFields.shortCommunityAddress;
+        }
+        return result;
+    }, [comment, embeddedRuntimeFields]);
 }
 /**
  * @param commentCids - The IPFS CIDs of the comments to get

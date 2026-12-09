@@ -1,3 +1,12 @@
+## [0.6.1](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.6.0...v0.6.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **crosspost:** derive author and community addresses from the embedded record, and prepare 0.6.1 ([#222](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/222)) ([3765e38](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/3765e38499cf9a9792fd57448d7f6a6f85e8ff4c)), closes [#221](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/221)
+
+
+
 # [0.6.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.5.2...v0.6.0) (2026-12-09)
 
 
