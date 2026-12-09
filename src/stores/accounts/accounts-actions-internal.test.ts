@@ -2166,6 +2166,25 @@ describe("accounts-actions-internal", () => {
       expect(await getModerationNotifications(account.id)).toEqual(expected);
     });
 
+    test("a restore read before the removal is written keeps commentRemoved in the database", async () => {
+      const { account, comment } = await startUpdatingStoredComment("cid-removed-restored", {});
+      // no later update from the mock, which would rewrite the row from the store
+      (comment as any).updating = false;
+      await act(async () => {
+        Object.assign(comment, { removed: true, reason: "off topic", updatedAt: 60 });
+        comment.emit("update", comment);
+        // the restore reads the store before the removal's write ends and the store has the removal
+        Object.assign(comment, { removed: false, reason: undefined, updatedAt: 70 });
+        comment.emit("update", comment);
+      });
+      await waitForUpdates();
+
+      expect(accountsStore.getState().accountsComments[account.id][0].removed).toBe(false);
+      expect(await getModerationNotifications(account.id)).toEqual({
+        commentRemoved: { timestamp: 60, markedAsRead: false, reason: "off topic" },
+      });
+    });
+
     test("approval or removal already stored before the update: no notification", async () => {
       const approved = await startUpdatingStoredComment("cid-old-approval", {
         pendingApproval: false,

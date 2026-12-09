@@ -754,6 +754,22 @@ const addAccountCommentUnqueued = async (
       accountCommentIndex < length,
       `addAccountComment cannot edit comment no comment in database at accountCommentIndex '${accountCommentIndex}'`,
     );
+    // moderation notifications are only ever added, and a comment update computed before an
+    // earlier update's write ended has no copy of what that write stored, so keep the stored ones
+    const storedComment: any = await accountCommentsDatabase.getItem(String(accountCommentIndex));
+    if (
+      storedComment?.moderationNotifications &&
+      comment.cid !== undefined &&
+      storedComment.cid === comment.cid
+    ) {
+      comment = {
+        ...comment,
+        moderationNotifications: {
+          ...storedComment.moderationNotifications,
+          ...comment.moderationNotifications,
+        },
+      };
+    }
     await Promise.all([
       accountCommentsDatabase.setItem(String(accountCommentIndex), comment),
       accountCommentsDatabase.setItem(storageVersionKey, commentStorageVersion),
