@@ -1,6 +1,9 @@
 import assert from "./assert";
 import type { Comment, Crosspost } from "../types";
 import utils from "./utils";
+import PkcJs from "./pkc-js";
+import { getPkcAddressFromPublicKey } from "./pkc-address";
+import { getCommunityNameFromWire, getCommunityPublicKeyFromWire } from "./community-address";
 
 /** Build the immutable wire payload required by pkc-js when publishing a crosspost. */
 export const createCrosspost = (comment: Comment): Crosspost => {
@@ -16,5 +19,57 @@ export const createCrosspost = (comment: Comment): Crosspost => {
   return {
     cid: comment.cid,
     comment: utils.clone(comment.raw.comment),
+  };
+};
+
+const getShortAddress = (address: string): string => {
+  try {
+    return PkcJs.PKC.getShortAddress({ address }) || address;
+  } catch {
+    return address;
+  }
+};
+
+/**
+ * The fields pkc-js derives when it loads a comment, computed from the signed record a crosspost embeds:
+ * the author's name, address, public key address and short address, and the community address. The
+ * record carries only wire fields, so until the comment store loads the comment, these are missing.
+ * Mirrors pkc-js buildRuntimeAuthor and buildRuntimeCommunityFields. The record is untrusted, so a
+ * field that cannot be derived is left out.
+ */
+export const getEmbeddedCommentRuntimeFields = (record: Record<string, any> | undefined) => {
+  if (!record || typeof record !== "object") return undefined;
+
+  let authorPublicKey: string | undefined;
+  const signaturePublicKey = record.signature?.publicKey;
+  if (typeof signaturePublicKey === "string") {
+    try {
+      authorPublicKey = getPkcAddressFromPublicKey(signaturePublicKey);
+    } catch {}
+  }
+  const wireAuthor = record.author && typeof record.author === "object" ? record.author : {};
+  // Old signed records put a name in author.address; newer ones use author.name.
+  const authorName =
+    typeof wireAuthor.name === "string"
+      ? wireAuthor.name
+      : typeof wireAuthor.address === "string" && wireAuthor.address.includes(".")
+        ? wireAuthor.address
+        : undefined;
+  const authorAddress = authorName || authorPublicKey;
+  const author = authorAddress
+    ? {
+        ...(authorName ? { name: authorName } : undefined),
+        address: authorAddress,
+        ...(authorPublicKey ? { publicKey: authorPublicKey } : undefined),
+        shortAddress: getShortAddress(authorAddress),
+      }
+    : undefined;
+
+  const communityAddress =
+    getCommunityNameFromWire(record) || getCommunityPublicKeyFromWire(record);
+  return {
+    author,
+    communityAddress,
+    shortCommunityAddress: communityAddress ? getShortAddress(communityAddress) : undefined,
   };
 };

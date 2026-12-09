@@ -21,6 +21,7 @@ import useCommentsStore from "../stores/comments";
 import useAccountsStore from "../stores/accounts";
 import utils, { commentIsValid } from "../lib/utils";
 import { getOfflinePkc, validateCommentWithPkc } from "../lib/validate-comment";
+import { getEmbeddedCommentRuntimeFields } from "../lib/crosspost";
 import {
   addCommentModeration,
   addCommentModerationToComments,
@@ -477,14 +478,27 @@ export function useCrosspost(options?: UseCrosspostOptions): UseCrosspostResult 
     commentCid: crosspost?.cid,
     initialComment,
   });
+  const embeddedRuntimeFields = useMemo(
+    () => getEmbeddedCommentRuntimeFields(crosspost?.comment),
+    [crosspost],
+  );
 
-  return useMemo(
-    () => ({
+  return useMemo(() => {
+    const result: UseCrosspostResult = {
       ...comment,
       isCommunityVerified: Boolean(comment.raw?.commentUpdate),
-    }),
-    [comment],
-  );
+    };
+    // Until the comment store loads the comment, it is the embedded signed record, which has no
+    // author address or community address: add the ones pkc-js would derive from it.
+    if (embeddedRuntimeFields?.author && !comment.author?.publicKey) {
+      result.author = { ...comment.author, ...embeddedRuntimeFields.author };
+    }
+    if (embeddedRuntimeFields?.communityAddress && !comment.communityAddress) {
+      result.communityAddress = embeddedRuntimeFields.communityAddress;
+      result.shortCommunityAddress = embeddedRuntimeFields.shortCommunityAddress;
+    }
+    return result;
+  }, [comment, embeddedRuntimeFields]);
 }
 
 /**
