@@ -1,3 +1,7 @@
+// the wordfilter/v1 contract's own loop and limits (Unicode simple case folding, 32 passes, 250,000
+// replacements, 80,000 output length), imported rather than copied so the hooks cannot drift from it
+import { applyWordfilters, MAX_RULES } from "@bitsocial/wordfilter-challenge";
+
 const RULES_KEY = "wordfilter/v1/rules";
 const FIELD_NAMES_KEY = "wordfilter/v1/fieldNames";
 // every wordfilter/v1 path starts with the publication type and is resolved against
@@ -19,7 +23,6 @@ const SUPPORTED_FIELD_NAMES = new Set([
   "communityEdit.communityEdit.title",
   "communityEdit.communityEdit.description",
 ]);
-const MAX_PASSES = 8;
 const unsafePathParts = new Set(["__proto__", "constructor", "prototype"]);
 
 type WordfilterRule = { src: string; dst: string };
@@ -60,21 +63,6 @@ const parseRules = (value: unknown): WordfilterRule[] | undefined => {
   }
 };
 
-const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
-const applyRules = (value: string, rules: WordfilterRule[]) => {
-  let current = value;
-  for (let pass = 0; pass < MAX_PASSES; pass++) {
-    let next = current;
-    for (const { src, dst } of rules) {
-      next = next.replace(new RegExp(escapeRegExp(src), "gi"), () => dst);
-    }
-    if (next === current) return current;
-    current = next;
-  }
-  throw new Error("wordfilter rules did not stabilise");
-};
-
 const getOwnStringAtPath = (value: Record<string, any>, path: string) => {
   const parts = path.split(".");
   if (!parts.length || parts.some((part) => !part || unsafePathParts.has(part))) return;
@@ -112,7 +100,7 @@ export const applyCommunityWordfilters = <T extends Record<string, any>>(
   publication: T,
   challenges?: Challenge[],
 ): T => {
-  const rulesByField = new Map<string, WordfilterRule[]>();
+  const configs: { rules: WordfilterRule[]; fieldNames: string[] }[] = [];
   for (const challenge of challenges || []) {
     const rules = parseRules(challenge?.publicOptions?.[RULES_KEY]);
     if (!rules) continue;
@@ -122,6 +110,15 @@ export const applyCommunityWordfilters = <T extends Record<string, any>>(
         ? DEFAULT_FIELD_NAMES
         : parseStringArray(configuredFieldNames);
     if (!fieldNames) continue;
+    configs.push({ rules, fieldNames });
+  }
+  // wordfilter/v1 caps the rules across all of a community's challenges, since they are merged here.
+  // Over the cap the whole configuration is malformed: skip all of it and let the community reject
+  // the publication with its own error
+  if (configs.reduce((total, { rules }) => total + rules.length, 0) > MAX_RULES) return publication;
+
+  const rulesByField = new Map<string, WordfilterRule[]>();
+  for (const { rules, fieldNames } of configs) {
     for (const fieldName of fieldNames) {
       if (!SUPPORTED_FIELD_NAMES.has(fieldName)) continue;
       // merge every challenge's rules per field so one apply call sees their interactions
@@ -133,7 +130,7 @@ export const applyCommunityWordfilters = <T extends Record<string, any>>(
   for (const [fieldName, rules] of rulesByField) {
     const value = getOwnStringAtPath(output, fieldName);
     if (value === undefined) continue;
-    const replacement = applyRules(value, rules);
+    const replacement = applyWordfilters(value, rules);
     if (replacement !== value) output = setOwnPath(output, fieldName, replacement);
   }
   return output[publicationType] as T;

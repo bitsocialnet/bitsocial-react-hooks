@@ -142,12 +142,50 @@ describe("applyCommunityWordfilters", () => {
     ).toBe(publication);
   });
 
-  test("throws when merged rules do not stabilize within the pass cap", () => {
+  test("matches under Unicode simple case folding, like the community does", () => {
+    // the Kelvin sign folds to k: the community rejects it under a kat rule, so the client must replace it
+    expect(
+      applyCommunityWordfilters("comment", { content: "Kat" }, [
+        challenge([{ src: "kat", dst: "dog" }]),
+      ]).content,
+    ).toBe("dog");
+  });
+
+  test("settles within the contract's 32 passes and throws past them", () => {
+    // each pass removes one b, and one more pass confirms the text is stable
+    const rules = [challenge([{ src: "ab", dst: "a" }])];
+    expect(
+      applyCommunityWordfilters("comment", { content: "a" + "b".repeat(31) }, rules).content,
+    ).toBe("a");
+    expect(() =>
+      applyCommunityWordfilters("comment", { content: "a" + "b".repeat(32) }, rules),
+    ).toThrow("wordfilter rules did not stabilise");
+  });
+
+  test("throws when merged rules grow the text past the output cap", () => {
     expect(() =>
       applyCommunityWordfilters("comment", { content: "foo" }, [
         challenge([{ src: "foo", dst: "bar" }]),
         challenge([{ src: "bar", dst: "foofoo" }]),
       ]),
-    ).toThrow("wordfilter rules did not stabilise");
+    ).toThrow("wordfilter output exceeded the maximum length");
+  });
+
+  test("skips the whole configuration when the community publishes over 256 rules in total", () => {
+    const rules = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) => ({ src: `w${from + index}`, dst: "x" }));
+    const publication = { content: "w0" };
+    expect(
+      applyCommunityWordfilters("comment", publication, [
+        challenge(rules(0, 200)),
+        challenge(rules(200, 56)),
+      ]).content,
+    ).toBe("x");
+    expect(
+      applyCommunityWordfilters("comment", publication, [
+        challenge(rules(0, 200)),
+        challenge(rules(200, 57)),
+      ]),
+    ).toBe(publication);
   });
 });

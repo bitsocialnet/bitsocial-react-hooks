@@ -775,12 +775,8 @@ describe("accounts-actions", () => {
             challenges: [
               {
                 publicOptions: {
-                  "wordfilter/v1/rules": JSON.stringify([{ src: "foo", dst: "bar" }]),
-                },
-              },
-              {
-                publicOptions: {
-                  "wordfilter/v1/rules": JSON.stringify([{ src: "bar", dst: "foofoo" }]),
+                  // removes one b per pass, so 40 b's need more than the contract's 32 passes
+                  "wordfilter/v1/rules": JSON.stringify([{ src: "ab", dst: "a" }]),
                 },
               },
             ],
@@ -794,7 +790,7 @@ describe("accounts-actions", () => {
       await expect(
         accountsActions.publishComment({
           communityAddress: "sub.bso",
-          content: "foo",
+          content: "a" + "b".repeat(40),
           onChallenge: () => {},
           onChallengeVerification: () => {},
         }),
