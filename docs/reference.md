@@ -46,6 +46,7 @@ AI contributor guidance starts in [AGENTS.md](../AGENTS.md). Edit shared skills 
   - [Comments Hooks](#comments-hooks)
   - [Communities Hooks](#communities-hooks)
   - [Authors Hooks](#authors-hooks)
+  - [Legacy NFT avatar APIs](#legacy-nft-avatar-apis)
   - [Feeds Hooks](#feeds-hooks)
   - [Actions Hooks](#actions-hooks)
   - [States Hooks](#states-hooks)
@@ -195,9 +196,22 @@ useAuthor({authorAddress: string, commentCid: string}): {author: Author | undefi
 useAuthorAddress({comment: Comment}): {authorAddress: string | undefined, shortAuthorAddress: string | undefined, authorAddressChanged: boolean}
 useAuthorComments({authorAddress: string, commentCid: string, filter?: CommentsFilter}): {authorComments: Comment[], hasMore: boolean, loadMore: Promise<void>}
 useResolvedAuthorAddress({author?: Author, cache?: boolean}): {resolvedAddress: string | undefined, nameResolver: NameResolverInfo | undefined} // supports .bso names; use {cache: false} when checking the user's own author address
-useAuthorAvatar({author?: Author}): {imageUrl: string | undefined}
-setAuthorAvatarsWhitelistedTokenAddresses(tokenAddresses: string[])
 ```
+
+##### Legacy NFT avatar APIs
+
+NFT avatar support is deprecated. `useAuthorAvatar` and `setAuthorAvatarsWhitelistedTokenAddresses` remain available as named exports and on the default export for compatibility, with their existing behavior.
+
+For profile avatars, read `suggested.avatarUrl` from a verified [BSIP-14 author community](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-14.md#finding-a-profile) whose `suggested.uiType` is `"author"`. A profile lives at the author's signer key: from a comment, use its signer key; from an author name, resolve the name through the author-name resolver first, then load the community by the resulting key. Do not load an author name as a community name.
+
+Look up profiles on demand, for example when an author page opens, and cache verdicts per author key. For a comment-based route, check `pseudonymityMode` before deriving or resolving the author key and skip profile discovery when the field is present: that signer is a community-held alias. Reuse known cached profiles for inline avatars instead of probing every author in a feed. Follow BSIP-14's [Finding a profile](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-14.md#finding-a-profile) rules for negative caching and pseudonymous comments. Clients choose how to render the avatar URL; this package adds no replacement avatar hook.
+
+```
+useAuthorAvatar({author?: Author}): {imageUrl: string | undefined} // deprecated
+setAuthorAvatarsWhitelistedTokenAddresses(tokenAddresses: string[]) // deprecated
+```
+
+The helpers exposed through the existing `@bitsocial/bitsocial-react-hooks/dist/hooks/authors/author-avatars.js` compatibility deep import (`useNftMetadataUrl`, `useNftImageUrl`, `useVerifiedAuthorAvatarSignature`, `useAuthorAvatarIsWhitelisted`, `getNftMessageToSign`, and `verifyAuthorAvatarSignature`) are also deprecated. `UseAuthorAvatarOptions` and `UseAuthorAvatarResult` remain exported as deprecated types. Existing NFT ownership verification, token allowlisting, metadata/image fetching, loading states, and errors are unchanged.
 
 #### Feeds Hooks
 
@@ -515,6 +529,24 @@ await frozenComments.refresh();
 
 #### Get author avatar
 
+On an author page, load the [BSIP-14 profile](#legacy-nft-avatar-apis) by the author's signer key and read its suggested avatar URL:
+
+```jsx
+// comment is the verified comment, or undefined on a name-only author route.
+const canFindProfile = comment?.pseudonymityMode === undefined;
+// Only when canFindProfile is true, derive authorSignerKey from the comment's
+// signature or resolve the author name through the author-name resolver.
+const profile = useCommunity({
+  community:
+    canFindProfile && authorSignerKey ? { publicKey: authorSignerKey } : undefined,
+});
+// Top-level suggested can include optimistic edits; raw holds the verified record.
+const suggested = profile.raw?.communityIpfs?.suggested;
+const imageUrl = suggested?.uiType === "author" ? suggested.avatarUrl : undefined;
+```
+
+Keep discovery on demand and reuse a known cached profile for avatars in feeds. The legacy NFT recipe below is retained for existing clients of the [deprecated APIs](#legacy-nft-avatar-apis):
+
 ```jsx
 const comment = useComment({ commentCid });
 
@@ -549,7 +581,6 @@ if (state === "fetching-metadata") {
 // NOTE: you must have a comment cid from the author to load his profile page
 // e.g. the page url would be /#/u/<authorAddress>/c/<commentCid>
 const authorResult = useAuthor({ commentCid, authorAddress });
-const { imageUrl } = useAuthorAvatar({ author: authorResult.author });
 const { authorComments, lastCommentCid, hasMore, loadMore } = useAuthorComments({
   commentCid,
   authorAddress,
