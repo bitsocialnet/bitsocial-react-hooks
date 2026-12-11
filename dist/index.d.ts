@@ -43,9 +43,11 @@ declare const hooks: {
     useResolvedCommunityAddress: typeof useResolvedCommunityAddress;
     useAuthor: typeof useAuthor;
     useAuthorComments: typeof useAuthorComments;
+    /** @deprecated Use suggested.avatarUrl from the author's BSIP-14 author community. */
     useAuthorAvatar: typeof useAuthorAvatar;
     useResolvedAuthorAddress: typeof useResolvedAuthorAddress;
     useAuthorAddress: typeof useAuthorAddress;
+    /** @deprecated Use suggested.avatarUrl from the author's BSIP-14 author community. */
     setAuthorAvatarsWhitelistedTokenAddresses: (tokenAddresses: string[]) => void;
     resetAuthorAddressCacheForTesting: typeof resetAuthorAddressCacheForTesting;
     useFeed: typeof useFeed;

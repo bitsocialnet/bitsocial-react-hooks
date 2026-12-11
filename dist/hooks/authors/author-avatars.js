@@ -21,6 +21,7 @@ const getCurrentResult = (result, inputs) => (result === null || result === void
     ? result
     : undefined;
 /**
+ * @deprecated Use suggested.avatarUrl from the author's BSIP-14 author community.
  * @param nft - The NFT object to resolve the URL of.
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
@@ -75,6 +76,7 @@ export function useNftMetadataUrl(nft, accountName) {
     return { metadataUrl: nftMetadataUrl, error };
 }
 /**
+ * @deprecated Use suggested.avatarUrl from the author's BSIP-14 author community.
  * @param nftMetadataUrl - The NFT URL to resolve the image URL of.
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
@@ -116,6 +118,7 @@ export function useNftImageUrl(nftMetadataUrl, accountName) {
     return { imageUrl, error };
 }
 // NOTE: useVerifiedAuthorAvatarSignature tests are skipped, if changes are made they must be tested manually
+/** @deprecated Use suggested.avatarUrl from the author's BSIP-14 author community. */
 export function useVerifiedAuthorAvatarSignature(author, accountName) {
     const account = useAccount({ accountName });
     const chainProviders = getChainProviders(account);
@@ -177,9 +180,11 @@ const useAuthorAvatarsWhitelistedTokenAddressesStore = createStore((setState, ge
         setState({ authorAvatarsWhitelistedTokenAddresses });
     },
 }));
+/** @deprecated Use suggested.avatarUrl from the author's BSIP-14 author community. */
 export const setAuthorAvatarsWhitelistedTokenAddresses = useAuthorAvatarsWhitelistedTokenAddressesStore.getState()
     .setAuthorAvatarsWhitelistedTokenAddresses;
 setAuthorAvatarsWhitelistedTokenAddresses(defaultWhitelistedTokenAddresses); // init default
+/** @deprecated Use suggested.avatarUrl from the author's BSIP-14 author community. */
 export function useAuthorAvatarIsWhitelisted(nft) {
     // TODO: make a list that a dao can vote it, get the list from pkc.getDefaults()
     // TODO: make community owners able to whitelist their own nfts in their communities
@@ -190,12 +195,14 @@ export function useAuthorAvatarIsWhitelisted(nft) {
     const isWhitelisted = (nft === null || nft === void 0 ? void 0 : nft.address) && Boolean(authorAvatarsWhitelistedTokenAddresses[(_a = nft === null || nft === void 0 ? void 0 : nft.address) === null || _a === void 0 ? void 0 : _a.toLowerCase()]);
     return isWhitelisted;
 }
+/** @deprecated Use suggested.avatarUrl from the author's BSIP-14 author community. */
 export const getNftMessageToSign = (authorAddress, timestamp, tokenAddress, tokenId) => {
     // use plain JSON so the user can read what he's signing
     // property names must always be in this order for signature to match so don't use JSON.stringify
     return `{"domainSeparator":"pkc-author-avatar","authorAddress":"${authorAddress}","timestamp":${timestamp},"tokenAddress":"${tokenAddress}","tokenId":"${tokenId}"}`;
 };
 // NOTE: verifyAuthorAvatarSignature tests are skipped, if changes are made they must be tested manually
+/** @deprecated Use suggested.avatarUrl from the author's BSIP-14 author community. */
 export const verifyAuthorAvatarSignature = (nft, authorAddress, chainProviders) => __awaiter(void 0, void 0, void 0, function* () {
     var _a, _b, _c, _d, _e;
     assert(nft && typeof nft === "object", `verifyAuthorAvatarSignature invalid nft argument '${nft}'`);

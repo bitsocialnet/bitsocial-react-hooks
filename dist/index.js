@@ -89,9 +89,11 @@ const hooks = {
     // authors
     useAuthor,
     useAuthorComments,
+    /** @deprecated Use suggested.avatarUrl from the author's BSIP-14 author community. */
     useAuthorAvatar,
     useResolvedAuthorAddress,
     useAuthorAddress,
+    /** @deprecated Use suggested.avatarUrl from the author's BSIP-14 author community. */
     setAuthorAvatarsWhitelistedTokenAddresses,
     resetAuthorAddressCacheForTesting,
     // feeds

@@ -313,9 +313,11 @@ export interface UseResolvedAuthorAddressResult extends Result {
     chainProvider: ChainProvider | undefined;
     nameResolver: NameResolverInfo | undefined;
 }
+/** @deprecated Use suggested.avatarUrl from the author's BSIP-14 author community. */
 export interface UseAuthorAvatarOptions extends Options {
     author?: Author;
 }
+/** @deprecated Use suggested.avatarUrl from the author's BSIP-14 author community. */
 export interface UseAuthorAvatarResult extends Result {
     imageUrl: string | undefined;
     metadataUrl: string | undefined;
