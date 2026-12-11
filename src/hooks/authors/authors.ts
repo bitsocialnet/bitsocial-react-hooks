@@ -225,6 +225,9 @@ export function useAuthor(options?: UseAuthorOptions): UseAuthorResult {
 }
 
 /**
+ * @deprecated Use suggested.avatarUrl from the verified BSIP-14 author community at the author's signer key.
+ * Load profiles on demand and reuse cached profiles for inline avatars.
+ * @see https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-14.md#finding-a-profile
  * @param author - The Author object to resolve the avatar image URL of.
  * @param acountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, use
  * the active account.
