@@ -204,7 +204,7 @@ NFT avatar support is deprecated. `useAuthorAvatar` and `setAuthorAvatarsWhiteli
 
 For profile avatars, read `suggested.avatarUrl` from a verified [BSIP-14 author community](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-14.md#finding-a-profile) whose `suggested.uiType` is `"author"`. A profile lives at the author's signer key: from a comment, use its signer key; from an author name, resolve the name through the author-name resolver first, then load the community by the resulting key. Do not load an author name as a community name.
 
-Look up profiles on demand, for example when an author page opens, and cache verdicts per author key. Reuse known cached profiles for inline avatars instead of probing every author in a feed. Follow BSIP-14's [Finding a profile](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-14.md#finding-a-profile) rules for negative caching and pseudonymous comments. Clients choose how to render the avatar URL; this package adds no replacement avatar hook.
+Look up profiles on demand, for example when an author page opens, and cache verdicts per author key. For a comment-based route, check `pseudonymityMode` before deriving or resolving the author key and skip profile discovery when the field is present: that signer is a community-held alias. Reuse known cached profiles for inline avatars instead of probing every author in a feed. Follow BSIP-14's [Finding a profile](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-14.md#finding-a-profile) rules for negative caching and pseudonymous comments. Clients choose how to render the avatar URL; this package adds no replacement avatar hook.
 
 ```
 useAuthorAvatar({author?: Author}): {imageUrl: string | undefined} // deprecated
@@ -532,11 +532,17 @@ await frozenComments.refresh();
 On an author page, load the [BSIP-14 profile](#legacy-nft-avatar-apis) by the author's signer key and read its suggested avatar URL:
 
 ```jsx
-// authorSignerKey is the author's key address, derived from a verified comment's
-// signature or resolved through the author-name resolver before opening this page.
-const profile = useCommunity({ community: { publicKey: authorSignerKey } });
-const imageUrl =
-  profile.suggested?.uiType === "author" ? profile.suggested.avatarUrl : undefined;
+// comment is the verified comment, or undefined on a name-only author route.
+const canFindProfile = comment?.pseudonymityMode === undefined;
+// Only when canFindProfile is true, derive authorSignerKey from the comment's
+// signature or resolve the author name through the author-name resolver.
+const profile = useCommunity({
+  community:
+    canFindProfile && authorSignerKey ? { publicKey: authorSignerKey } : undefined,
+});
+// Top-level suggested can include optimistic edits; raw holds the verified record.
+const suggested = profile.raw?.communityIpfs?.suggested;
+const imageUrl = suggested?.uiType === "author" ? suggested.avatarUrl : undefined;
 ```
 
 Keep discovery on demand and reuse a known cached profile for avatars in feeds. The legacy NFT recipe below is retained for existing clients of the [deprecated APIs](#legacy-nft-avatar-apis):
