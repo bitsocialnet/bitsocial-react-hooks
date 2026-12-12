@@ -539,7 +539,11 @@ const rememberAccountSnapshot = (account: Account) => {
 };
 const getAccountSnapshot = (account: Account) => accountSnapshots.get(account) || account;
 
-type AddAccountOptions = { returnHydratedAccount?: boolean; previousAccount?: Account };
+type AddAccountOptions = {
+  returnHydratedAccount?: boolean;
+  previousAccount?: Account;
+  rotationSource?: Account;
+};
 
 const addAccountUnqueued = async (account: Account, options?: AddAccountOptions) => {
   validator.validateAccountsDatabaseAddAccountArguments(account);
@@ -598,6 +602,16 @@ const addAccountUnqueued = async (account: Account, options?: AddAccountOptions)
       (storedAccount) => {
         if (!previousAccount) return accountToPutInDatabase;
         assert(storedAccount?.id, `account '${account.id}' was removed while setting the account`);
+        // Another tab can change the wallet while this tab is signing. Check the
+        // author in the same transaction that will replace that entire field.
+        const source = options?.rotationSource;
+        if (
+          source &&
+          (storedAccount!.ethWalletDerivation !== "legacy" ||
+            storedAccount!.signer?.privateKey !== source.signer?.privateKey ||
+            !isEqual(storedAccount!.author, source.author))
+        )
+          throw Error("Account changed during wallet rotation");
         const result = applyAccountChanges(storedAccount!, previousAccount, accountToPutInDatabase);
         if (storedAccount!.signerSeedExposed) result.signerSeedExposed = true;
         return trackListChanges(storedAccount!, result);

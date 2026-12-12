@@ -897,7 +897,9 @@ export const setActiveAccount = async (accountName: string) => {
 type AccountSaveQueue = { pending: Promise<void>; lastSaved?: Account };
 const setAccountMutations = new Map<string, AccountSaveQueue>();
 
-export const setAccount = async (account: Account) => {
+export const setAccount = (account: Account) => saveAccount(account);
+
+const saveAccount = async (account: Account, rotationSource?: Account) => {
   const { accounts } = accountsStore.getState();
   validator.validateAccountsActionsSetAccountArguments(account);
   assert(
@@ -949,7 +951,7 @@ export const setAccount = async (account: Account) => {
       }
 
       // use this function to serialize and update all databases
-      await accountsDatabase.addAccount(account, { previousAccount });
+      await accountsDatabase.addAccount(account, { previousAccount, rotationSource });
       queue.lastSaved = account;
       const newAccountNamesToAccountIds =
         await accountsDatabase.accountsMetadataDatabase.getItem<any>("accountNamesToAccountIds");
@@ -1000,12 +1002,15 @@ export const rotateAccountEthWallet = async (accountName?: string) => {
   assert(eth, "Could not derive the new ETH wallet");
   if (accountsStore.getState().accounts[id!] !== account)
     throw Error("Account changed during wallet rotation");
-  await setAccount({
-    ...account,
-    ethWalletDerivation: "hkdf-v1",
-    signerSeedExposed: true,
-    author: { ...account.author, wallets: { ...account.author.wallets, eth } },
-  });
+  await saveAccount(
+    {
+      ...account,
+      ethWalletDerivation: "hkdf-v1",
+      signerSeedExposed: true,
+      author: { ...account.author, wallets: { ...account.author.wallets, eth } },
+    },
+    accountsDatabase.getAccountSnapshot(account),
+  );
   return eth;
 };
 
@@ -1031,6 +1036,17 @@ export const setAccountsOrder = async (newOrderedAccountNames: string[]) => {
   accountsStore.setState({ accountIds });
 };
 
+// PKC exports unpadded base64, but a backup can spell the same signer with padding.
+const signerKeyForComparison = (key: string) => {
+  try {
+    const bytes = atob(key);
+    if (bytes.length === 32) return btoa(bytes);
+  } catch {
+    // Preserve exact matching for old, non-base64 identifiers.
+  }
+  return key;
+};
+
 // The account on this device with the backup's signing key, if any. Accounts that an older
 // version imported as copies share a key; the first in the accounts order is used.
 const getAccountWithSameSigner = (
@@ -1042,8 +1058,10 @@ const getAccountWithSameSigner = (
   if (!importedPrivateKey || typeof importedPrivateKey !== "string") {
     return;
   }
+  const importedKey = signerKeyForComparison(importedPrivateKey);
   for (const accountId of accountIds?.length ? accountIds : Object.keys(accounts)) {
-    if (accounts[accountId]?.signer?.privateKey === importedPrivateKey) {
+    const key = accounts[accountId]?.signer?.privateKey;
+    if (typeof key === "string" && signerKeyForComparison(key) === importedKey) {
       return accounts[accountId];
     }
   }

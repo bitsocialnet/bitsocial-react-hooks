@@ -13,6 +13,7 @@ import {
   setActiveAccount,
 } from "./accounts-actions";
 import accountsStore from "./accounts-store";
+import accountsDatabase from "./accounts-database";
 
 const signer = {
   type: "ed25519",
@@ -138,6 +139,32 @@ describe("account ETH wallets", () => {
     expect(saved.signerSeedExposed).toBe(true);
     expect(saved.ethWalletDerivation).toBe("hkdf-v1");
     expect(saved.author.wallets.eth).toEqual(fresh.author.wallets.eth);
+  });
+
+  test("padded and unpadded backups of the same seed share the exposure flag", async () => {
+    const fresh = await createFreshAccount();
+    const backup = JSON.parse(await v7Backup());
+    backup.account.signer.privateKey += "=";
+    const merged = await importAccount(JSON.stringify(backup));
+    expect(merged.id).toBe(fresh.id);
+    expect(merged.signerSeedExposed).toBe(true);
+    const saved = JSON.parse(await exportAccount(fresh.name)).account;
+    expect(saved.signerSeedExposed).toBe(true);
+    expect(saved.author.wallets.eth.address).toBe(hkdfAddress);
+  });
+
+  test("rotation refuses to overwrite a wallet saved by another tab", async () => {
+    const legacy = await importAccount(await v7Backup());
+    const external = JSON.parse(await v7Backup(new Uint8Array(32).fill(2))).account.author.wallets
+      .eth;
+    const db = accountsDatabase.accountsDatabase;
+    const stored = await db.getItem<any>(legacy.id);
+    stored.author.wallets.eth = external;
+    await db.setItem(legacy.id, stored);
+    await expect(rotateAccountEthWallet(legacy.name)).rejects.toThrow(
+      /changed during wallet rotation/,
+    );
+    expect(await db.getItem(legacy.id)).toEqual(stored);
   });
 
   test("rotation refuses to overwrite an external wallet on the active account", async () => {
