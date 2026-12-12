@@ -7,6 +7,7 @@ import {
   getSortTypeFromComment,
   getUpdatedFeeds,
 } from "./utils";
+import { getNotificationReplies } from "./notification-replies";
 import accountsStore from "../accounts";
 import { commentIsValid } from "../../lib/utils";
 
@@ -1499,6 +1500,27 @@ describe("replies utils", () => {
   });
 
   describe("getUpdatedFeeds", () => {
+    test("dismissing another notification does not roll back an updated page reply", async () => {
+      const feeds = { feed: { accountId: mockAccountId, commentCid: "post", sortType: "new" } };
+      const accounts = { [mockAccountId]: { pkc: { validateComment: async () => true } } };
+      const inbox = { cid: "notice", parentCid: "post", communityAddress: "sub", timestamp: 10 };
+      const notifications = await getNotificationReplies(feeds, {}, {
+        accounts,
+        accountsCommentsReplies: { [mockAccountId]: { notice: inbox } },
+      } as any);
+      const notice = notifications.get(mockAccountId)!.get("post")![0];
+      const page = { ...inbox, cid: "page", updatedAt: 11 };
+      const updated = { ...page, updatedAt: 12 };
+      const result = await getUpdatedFeeds(
+        feeds,
+        { feed: [updated] },
+        { feed: [notice, updated] },
+        { feed: [page] },
+        accounts,
+      );
+      expect(result.feed).toEqual([updated]);
+    });
+
     test("sets newUpdatedFeeds when feed not in updatedFeeds but in loadedFeeds", async () => {
       const feedName = "new-feed";
       const feedsOptions = {

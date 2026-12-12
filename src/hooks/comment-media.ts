@@ -1,3 +1,4 @@
+import { base32upper } from "multiformats/bases/base32";
 import { CID } from "multiformats/cid";
 import { useMemo } from "react";
 import type { Comment, CommentMedia, UseCommentMediaOptions } from "../types";
@@ -15,7 +16,7 @@ function parseMediaUrl(value: unknown) {
     if (!url.hostname || url.username || url.password) return;
     if (url.protocol === "ipfs:") {
       if (url.port) return;
-      CID.parse(url.hostname);
+      CID.parse(url.hostname, url.hostname.startsWith("B") ? base32upper.decoder : undefined);
     }
     const path = decodeURIComponent(url.pathname).toLowerCase();
     return { url: url.href, path, svg: /\.svgz?$/.test(path) };

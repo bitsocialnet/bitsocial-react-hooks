@@ -15,6 +15,11 @@ test.each([
   ["https://media.example/file.mp4", "audio", "audio"],
   ["https://media.example/file.jpg", "video", "video"],
   ["https://media.example/file.SvG", "img", "webpage"],
+  [
+    "ipfs://BAFYBEIHPJHKEUIQ3K6NQA3FKGEIGERI7IEBTRSUYUEY5Y6VY36N345XMBI/clip.mp4",
+    undefined,
+    "video",
+  ],
   ["ipfs://QmeSjSinHpPnmXmspMjwiXyN6zS4E9zccariGR3jxcaWtq/clip.mp4", undefined, "video"],
 ])("classifies %s using its path and native %s hint", (link, linkHtmlTagName, mediaType) => {
   expect(getCommentMedia({ link, linkHtmlTagName, thumbnailUrl })).toEqual({

@@ -558,6 +558,7 @@ export const getUpdatedFeeds = async (
 
       const previousUpdatedReply = previousUpdatedFeed[i];
       if (
+        previousUpdatedReply?.cid === loadedReply.cid &&
         previousUpdatedReply !== loadedReply &&
         (isNotificationReply(previousUpdatedReply) || isNotificationReply(loadedReply))
       ) {
