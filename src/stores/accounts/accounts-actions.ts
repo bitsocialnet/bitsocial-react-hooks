@@ -2516,7 +2516,7 @@ export const publishVote = async (publishVoteOptions: PublishVoteOptions, accoun
       createFromSigned: (signed) => account.pkc.createVote(signed),
       canReplay: (timeout) => {
         if (!isVotePublishSessionActive()) return false;
-        if (voteSequence > votePublishSession.latestVerified) return true;
+        if (voteSequence === votePublishSession.sequence) return true;
         // The host replaces a vote on arrival, regardless of its timestamp. End the
         // older attempt with its original timeout rather than overwrite a newer vote.
         void errorReporter.reportPublishRejection(timeout);

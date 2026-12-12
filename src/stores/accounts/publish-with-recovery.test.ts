@@ -209,40 +209,45 @@ describe("recover a signed publication after the community stayed silent", () =>
     expect(attempts).toHaveLength(2);
   });
 
-  test.each(["before creation", "during creation"])(
-    "a newer verified vote prevents an older replay %s",
-    async (timing) => {
-      let release!: () => void;
-      const gate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      const beforeReplay = vi.fn(() => gate);
-      const attempts = captureAttempts("createVote", beforeReplay);
-      const older = callbacks();
-      const newer = callbacks();
-      await publishActions[1].run(older);
-      await publishActions[1].run({ ...newer, vote: -1 });
-      await vi.waitFor(() => expect(attempts).toHaveLength(2));
-      const timeout = noResponse();
-      if (timing === "during creation") {
-        fail(attempts[0].publication, timeout);
-        await vi.waitFor(() => expect(beforeReplay).toHaveBeenCalledOnce());
-      }
+  test.each([
+    ["pending", "before creation"],
+    ["pending", "during creation"],
+    ["verified", "before creation"],
+    ["verified", "during creation"],
+  ])("a newer %s vote prevents an older replay %s", async (status, timing) => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const beforeReplay = vi.fn(() => gate);
+    const attempts = captureAttempts("createVote", beforeReplay);
+    const older = callbacks();
+    const newer = callbacks();
+    await publishActions[1].run(older);
+    await vi.waitFor(() => expect(attempts).toHaveLength(1));
+    const timeout = noResponse();
+    if (timing === "during creation") {
+      fail(attempts[0].publication, timeout);
+      await vi.waitFor(() => expect(beforeReplay).toHaveBeenCalledOnce());
+    }
 
+    await publishActions[1].run({ ...newer, vote: -1 });
+    await vi.waitFor(() => expect(attempts).toHaveLength(2));
+    if (status === "verified") {
       attempts[1].publication.emit("challengeverification", { challengeSuccess: true });
-      if (timing === "before creation") fail(attempts[0].publication, timeout);
-      release();
-      await vi.waitFor(() =>
-        expect(older.onError).toHaveBeenCalledExactlyOnceWith(timeout, attempts[0].publication, {
-          final: true,
-        }),
-      );
-      expect(beforeReplay).toHaveBeenCalledTimes(timing === "before creation" ? 0 : 1);
-      expect(attempts).toHaveLength(2);
-      expect(newer.onError).not.toHaveBeenCalled();
-      expect(accountsStore.getState().accountsVotes[currentAccount().id][commentCid].vote).toBe(-1);
-    },
-  );
+    }
+    if (timing === "before creation") fail(attempts[0].publication, timeout);
+    release();
+    await vi.waitFor(() =>
+      expect(older.onError).toHaveBeenCalledExactlyOnceWith(timeout, attempts[0].publication, {
+        final: true,
+      }),
+    );
+    expect(beforeReplay).toHaveBeenCalledTimes(timing === "before creation" ? 0 : 1);
+    expect(attempts).toHaveLength(2);
+    expect(newer.onError).not.toHaveBeenCalled();
+    expect(accountsStore.getState().accountsVotes[currentAccount().id][commentCid].vote).toBe(-1);
+  });
 
   test("a challenge-free RPC replay releases early success once verification arrives", async () => {
     const attempts = captureAttempts("createComment");
