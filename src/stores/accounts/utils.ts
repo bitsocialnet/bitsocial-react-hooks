@@ -27,26 +27,27 @@ import { getCommentVoteCountsVersion } from "../../lib/utils/optimistic-vote-cou
 // A role keyed by a domain belongs to its resolved signer. Only look it up when
 // the account claims that exact name and the community lists it.
 const roleRank: Record<Role["role"], number> = { moderator: 1, admin: 2, owner: 3 };
-export const getAccountRole = async (
-  account: Account,
-  community: Communities[string],
-  resolveName: () => Promise<boolean | undefined>,
-  previousRole?: Role,
-): Promise<Role | undefined> => {
+const getRoleCandidates = (account: Account, community: Communities[string]) => {
   const { name, publicKey } = account.author;
   const keyRole: Role | undefined = publicKey ? community.roles?.[publicKey] : undefined;
   const nameRole: Role | undefined = name ? community.roles?.[name] : undefined;
-  if (nameRole && (!keyRole || roleRank[nameRole.role] > roleRank[keyRole.role])) {
-    const verified = await resolveName();
-    if (verified) return nameRole;
-    // Only live updates to the same account identity can retain a listed role during
-    // an outage. Never grant a role from a backup or the account's previous name.
-    if (verified === undefined && previousRole?.role === nameRole.role) return previousRole;
-  }
+  const preferName = nameRole && (!keyRole || roleRank[nameRole.role] > roleRank[keyRole.role]);
+  return { keyRole, nameRole: preferName ? nameRole : undefined };
+};
+
+export const resolveAccountRole = async (account: Account, community: Communities[string]) => {
+  const { keyRole, nameRole } = getRoleCandidates(account, community);
+  if (!nameRole) return keyRole;
+  const verified = await verifyAccountRoleName(account);
+  if (verified) return nameRole;
+  // Only live updates to the same account identity can retain a listed role during
+  // an outage. Never grant a role from a backup or the account's previous name.
+  const previousRole = account.communities[community.address]?.role;
+  if (verified === undefined && previousRole?.role === nameRole.role) return previousRole;
   return keyRole;
 };
 
-export const verifyAccountRoleName = async (account: Account) => {
+const verifyAccountRoleName = async (account: Account) => {
   try {
     const resolved = await resolveAuthorNameWithProtocol(account.pkc, {
       name: account.author.name,
@@ -66,7 +67,12 @@ export const verifyAccountRoleName = async (account: Account) => {
   }
 };
 
-export const getAccountCommunities = async (account: Account, communities: Communities) => {
+export const getAccountCommunities = async (
+  account: Account,
+  source: Communities | (() => Communities),
+) => {
+  const readCommunities = typeof source === "function" ? source : () => source;
+  const communities = readCommunities();
   assert(
     typeof account.author?.publicKey === "string",
     `accountsStore utils getAccountCommunities invalid account.author.publicKey '${account.author?.publicKey}'`,
@@ -76,14 +82,16 @@ export const getAccountCommunities = async (account: Account, communities: Commu
     `accountsStore utils getAccountCommunities invalid communities '${communities}'`,
   );
   const accountCommunities = { ...account.communities };
-  let verification: Promise<boolean | undefined> | undefined;
-  for (const [address, community] of Object.entries(communities)) {
+  const verified = Object.values(communities).some(
+    (community) => community && getRoleCandidates(account, community).nameRole,
+  )
+    ? await verifyAccountRoleName(account)
+    : false;
+  // A role can be revoked while the name lookup is in flight.
+  for (const [address, community] of Object.entries(readCommunities())) {
     if (!community) continue;
-    const role = await getAccountRole(
-      account,
-      community,
-      () => (verification ??= verifyAccountRoleName(account)),
-    );
+    const { keyRole, nameRole } = getRoleCandidates(account, community);
+    const role = verified && nameRole ? nameRole : keyRole;
     const key = community.address || address;
     if (role) accountCommunities[key] = { ...accountCommunities[key], role };
     else if (community.roles) delete accountCommunities[key];

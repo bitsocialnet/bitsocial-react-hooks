@@ -10,6 +10,7 @@ import isEqual from "../../lib/is-equal";
 const log = Logger({ namespace: "bitsocial-react-hooks:accounts:stores" });
 import {
   Account,
+  AccountComment,
   AccountCommentModerationNotifications,
   AccountCommentReply,
   AccountDeletedNotifications,
@@ -31,8 +32,7 @@ import {
 import {
   addShortAddressesToAccountComment,
   getAccountsCommentsIndexes,
-  getAccountRole,
-  verifyAccountRoleName,
+  resolveAccountRole,
   getModerationNotificationKey,
   moderationNotificationTypes,
   sanitizeStoredAccountComment,
@@ -592,64 +592,85 @@ export const addCidToAccountComment = async (comment: Comment) => {
   if (!accountCommentsWithoutCids) {
     return;
   }
-  for (const accountComment of accountCommentsWithoutCids) {
-    // Match the signing key and the pending publication's timestamp.
-    if (accountComment.timestamp && accountComment.timestamp === comment.timestamp) {
-      const commentWithCid = utils.merge(accountComment, comment);
-      await accountsDatabase.addAccountComment(
-        accountComment.accountId,
-        commentWithCid,
-        accountComment.index,
-      );
-      log("accountsActions.addCidToAccountComment", {
-        commentCid: comment.cid,
-        accountCommentIndex: accountComment.index,
-      });
-      accountsStore.setState(
-        ({ accountsComments, accountsCommentsIndexes, commentCidsToAccountsComments }) => {
-          const updatedAccountComments = [...accountsComments[accountComment.accountId]];
-          updatedAccountComments[accountComment.index] = commentWithCid;
-          const newAccountsComments = {
-            ...accountsComments,
+  // Signing timestamps only have second precision and local accounts can share an
+  // alternate signer. Never write a CID to the first of several ambiguous pending rows.
+  const original = comment.raw?.comment ?? comment.original ?? comment;
+  const identifiers = [
+    comment.communityAddress,
+    original.communityName,
+    original.communityPublicKey,
+  ].filter(Boolean);
+  const matches = accountCommentsWithoutCids.filter((pending: AccountComment) => {
+    if (!pending.timestamp || pending.timestamp !== comment.timestamp) return false;
+    if (pending.signature?.signature && comment.signature?.signature) {
+      return pending.signature.signature === comment.signature.signature;
+    }
+    // Pending comments can predate signing. Compare the fields present in the
+    // original publication, since edits may have changed the rendered comment.
+    if (
+      pending.communityAddress &&
+      identifiers.length &&
+      !identifiers.includes(pending.communityAddress)
+    )
+      return false;
+    return ["content", "title", "link", "parentCid"].every(
+      (field) => original[field] === undefined || pending[field] === original[field],
+    );
+  });
+  if (matches.length !== 1) return;
+  const [accountComment] = matches;
+  const commentWithCid = utils.merge(accountComment, comment);
+  await accountsDatabase.addAccountComment(
+    accountComment.accountId,
+    commentWithCid,
+    accountComment.index,
+  );
+  log("accountsActions.addCidToAccountComment", {
+    commentCid: comment.cid,
+    accountCommentIndex: accountComment.index,
+  });
+  accountsStore.setState(
+    ({ accountsComments, accountsCommentsIndexes, commentCidsToAccountsComments }) => {
+      const updatedAccountComments = [...accountsComments[accountComment.accountId]];
+      updatedAccountComments[accountComment.index] = commentWithCid;
+      const newAccountsComments = {
+        ...accountsComments,
+        [accountComment.accountId]: updatedAccountComments,
+      };
+      return {
+        accountsComments: newAccountsComments,
+        accountsCommentsIndexes: {
+          ...accountsCommentsIndexes,
+          [accountComment.accountId]: getAccountsCommentsIndexes({
             [accountComment.accountId]: updatedAccountComments,
-          };
-          return {
-            accountsComments: newAccountsComments,
-            accountsCommentsIndexes: {
-              ...accountsCommentsIndexes,
-              [accountComment.accountId]: getAccountsCommentsIndexes({
-                [accountComment.accountId]: updatedAccountComments,
-              } as AccountsComments)[accountComment.accountId],
-            },
-            commentCidsToAccountsComments: {
-              ...commentCidsToAccountsComments,
-              [comment.cid]: {
-                accountId: accountComment.accountId,
-                accountCommentIndex: accountComment.index,
-              },
-            },
-          };
+          } as AccountsComments)[accountComment.accountId],
         },
-      );
-
-      startUpdatingAccountCommentOnCommentUpdateEvents(
-        comment,
-        accounts[accountComment.accountId],
-        accountComment.index,
-      ).catch((error: unknown) =>
-        log.error(
-          "accountsActions.addCidToAccountComment startUpdatingAccountCommentOnCommentUpdateEvents error",
-          {
-            commentCid: comment.cid,
+        commentCidsToAccountsComments: {
+          ...commentCidsToAccountsComments,
+          [comment.cid]: {
             accountId: accountComment.accountId,
             accountCommentIndex: accountComment.index,
-            errorCode: getLogErrorCode(error),
           },
-        ),
-      );
-      break;
-    }
-  }
+        },
+      };
+    },
+  );
+
+  startUpdatingAccountCommentOnCommentUpdateEvents(
+    comment,
+    accounts[accountComment.accountId],
+    accountComment.index,
+  ).catch((error: unknown) =>
+    log.error(
+      "accountsActions.addCidToAccountComment startUpdatingAccountCommentOnCommentUpdateEvents error",
+      {
+        commentCid: comment.cid,
+        accountId: accountComment.accountId,
+        accountCommentIndex: accountComment.index,
+        errorCode: getLogErrorCode(error),
+      },
+    ),
+  );
 };
 
 // cache the last result of this function
@@ -1298,12 +1319,7 @@ export const addCommunityRoleToAccountsCommunities = async (community: Community
   const roles = await Promise.all(
     Object.values(accounts).map(async (account) => ({
       account,
-      role: await getAccountRole(
-        account,
-        community,
-        () => verifyAccountRoleName(account),
-        account.communities[address]?.role,
-      ),
+      role: await resolveAccountRole(account, community),
     })),
   );
   if (pendingRoleUpdates.get(address) !== token) return;

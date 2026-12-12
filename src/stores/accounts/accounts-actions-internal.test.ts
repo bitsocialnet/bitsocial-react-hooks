@@ -1,3 +1,4 @@
+import * as authorIdentity from "../../lib/author-identity";
 import { act } from "@testing-library/react";
 import testUtils from "../../lib/test-utils";
 import * as accountsActionsInternal from "./accounts-actions-internal";
@@ -1310,6 +1311,31 @@ describe("accounts-actions-internal", () => {
       await accountsActionsInternal.addCidToAccountComment(comment as any);
     });
 
+    test("does not attach a CID to an ambiguous signer and timestamp across accounts", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const author = { publicKey: "shared-signer" };
+      const pending = { timestamp: 42, index: 0, author };
+      accountsStore.setState({
+        accounts: { [account.id]: account, other: { ...account, id: "other" } },
+        accountsComments: {
+          [account.id]: [{ ...pending, accountId: account.id }],
+          other: [{ ...pending, accountId: "other" }],
+        },
+      });
+      const write = vi.spyOn(accountsDatabase, "addAccountComment").mockResolvedValue(undefined);
+      try {
+        await accountsActionsInternal.addCidToAccountComment({
+          author,
+          timestamp: 42,
+          cid: "ambiguous",
+        });
+        expect(write).not.toHaveBeenCalled();
+        expect(accountsStore.getState().commentCidsToAccountsComments.ambiguous).toBeUndefined();
+      } finally {
+        write.mockRestore();
+      }
+    });
+
     test("cache: same accountsComments returns cached", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       const ts = Math.floor(Date.now() / 1000);
@@ -1329,11 +1355,19 @@ describe("accounts-actions-internal", () => {
 
       const commentNoMatch = {
         cid: "c1",
-        author: { address: "other-addr" },
+        author: { publicKey: "other-key", address: "other-addr" },
         timestamp: ts,
       };
-      await accountsActionsInternal.addCidToAccountComment(commentNoMatch as any);
-      await accountsActionsInternal.addCidToAccountComment(commentNoMatch as any);
+      const getKey = vi.spyOn(authorIdentity, "getStoredAuthorKey");
+      try {
+        await accountsActionsInternal.addCidToAccountComment(commentNoMatch);
+        expect(getKey).toHaveBeenCalled();
+        getKey.mockClear();
+        await accountsActionsInternal.addCidToAccountComment(commentNoMatch);
+        expect(getKey).not.toHaveBeenCalled();
+      } finally {
+        getKey.mockRestore();
+      }
 
       const comments = accountsStore.getState().accountsComments[account.id] || [];
       expect(comments[0]?.cid).toBeUndefined();

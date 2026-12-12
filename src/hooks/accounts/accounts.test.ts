@@ -2417,30 +2417,28 @@ describe("accounts", () => {
       // wait for account comments to render
       await waitFor(() => rendered.result.current.accountComments?.length > 0);
 
-      // get feed page with our timestamp and author address in it
-      const accountCommentTimestamp = rendered.result.current.accountComments[0].timestamp;
-      const accountCommentAuthor = rendered.result.current.accountComments[0].author;
-      const accountCommentCommunityAddress =
-        rendered.result.current.accountComments[0].communityAddress;
+      // The first two publications can share a signer, timestamp and community.
+      // Return the second post, so matching the first row by timestamp cannot pass.
+      const post = rendered.result.current.accountComments[1];
       Pages.prototype.getPage = async () => ({
         comments: [
           {
             cid: "cid from feed",
-            timestamp: accountCommentTimestamp,
-            author: accountCommentAuthor,
-            communityAddress: accountCommentCommunityAddress,
+            timestamp: post.timestamp,
+            author: post.author,
+            communityAddress: post.communityAddress,
+            content: post.content,
+            title: post.title,
           },
         ],
         nextCid: undefined,
       });
-      rendered.rerender({ communityAddresses: [accountCommentCommunityAddress] });
+      rendered.rerender({ communityAddresses: [post.communityAddress] });
 
-      // wait for feed to load
       await waitFor(() => rendered.result.current.feed?.length > 0);
-
-      // wait for cid from feed to have been added to account comments
-      await waitFor(() => rendered.result.current.accountComments[0].cid === "cid from feed");
-      expect(rendered.result.current.accountComments[0].cid).toBe("cid from feed");
+      await waitFor(() => rendered.result.current.accountComments[1].cid === "cid from feed");
+      expect(rendered.result.current.accountComments[1].cid).toBe("cid from feed");
+      expect(rendered.result.current.accountComments[0].cid).toBeUndefined();
 
       // restore mock
       Pages.prototype.getPage = getPage;

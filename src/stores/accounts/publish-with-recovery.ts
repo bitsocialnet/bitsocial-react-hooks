@@ -23,11 +23,11 @@ type PublishAttempt = {
   isReplay: boolean;
   createFromSigned: (signed: any) => Promise<any>;
   onReplay: (publication: any) => void;
-  canReplay?: () => boolean;
+  canReplay?: (timeout: unknown) => boolean;
   onVerification: (verification: ChallengeVerification, alreadyPublished?: boolean) => void;
   onError: (error: any) => void;
   onRejection: (error: any) => void;
-  onPublishingStateChange: (state: string) => void;
+  onPublishingStateChange: (state: string, alreadyPublished?: boolean) => void;
 };
 
 // Each pkc-js instance runs one exchange. Only the signed wire record from the
@@ -37,6 +37,7 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
   let ended = false;
   let duplicate = false;
   let unconfirmed = attempt.isReplay;
+  let suppressedSuccess = false;
   const reasons: readonly string[] = duplicateReasons[attempt.type];
   const confirmDuplicate = (evidence: unknown) => {
     duplicate = true;
@@ -47,7 +48,7 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
       { challengeSuccess: true, alreadyPublished: true, duplicateEvidence: evidence },
       true,
     );
-    attempt.onPublishingStateChange("succeeded");
+    attempt.onPublishingStateChange("succeeded", true);
   };
 
   const report = async (error: any, rejected: boolean) => {
@@ -66,16 +67,16 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
       signed?.signature
     ) {
       replaced = true;
-      if (attempt.canReplay && !attempt.canReplay()) return;
+      if (attempt.canReplay && !attempt.canReplay(error)) return;
       attempt.onPublishingStateChange("unconfirmed");
       try {
         const replay = await attempt.createFromSigned(signed);
-        if (attempt.canReplay && !attempt.canReplay()) return;
+        if (attempt.canReplay && !attempt.canReplay(error)) return;
         // e.g. answers and proof CIDs are part of the request, outside the signed record.
         replay.challengeRequest = publication.challengeRequest;
         attempt.onReplay(replay);
       } catch (replayError) {
-        if (!attempt.canReplay || attempt.canReplay()) {
+        if (!attempt.canReplay || attempt.canReplay(error)) {
           attempt.onPublishingStateChange("failed");
           attempt.onRejection(replayError);
         }
@@ -102,6 +103,11 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
       confirmDuplicate(verification);
     } else {
       attempt.onVerification(verification);
+      // RPC can deliver the only "succeeded" event while pkc-js is still verifying
+      // the comment. Release it only after that verification succeeds.
+      if (suppressedSuccess && verification.challengeSuccess) {
+        attempt.onPublishingStateChange("succeeded");
+      }
     }
   });
   if (attempt.isReplay) {
@@ -111,7 +117,12 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
     });
   }
   publication.on("publishingstatechange", (state: string) => {
-    if (!replaced && !duplicate && !unconfirmed) attempt.onPublishingStateChange(state);
+    if (replaced || duplicate) return;
+    if (unconfirmed) {
+      if (state === "succeeded") suppressedSuccess = true;
+      return;
+    }
+    attempt.onPublishingStateChange(state);
   });
   publication.on("error", (error: any) => report(error, false));
   try {

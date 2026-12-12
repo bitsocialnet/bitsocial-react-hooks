@@ -34,7 +34,7 @@ export const getPublicationAuthor = (author: Author): Author => {
     nameResolved: _nameResolved,
     ...wire
   } = author;
-  const name = wire.name ?? nameFromAddress(address);
+  const name = "name" in wire ? wire.name : nameFromAddress(address);
   if (name) wire.name = name;
   else delete wire.name;
   return wire;

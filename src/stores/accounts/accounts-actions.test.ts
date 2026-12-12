@@ -879,6 +879,57 @@ describe("accounts-actions", () => {
       await testUtils.resetDatabasesAndStores();
     });
 
+    test("a name lookup cannot restore revoked roles or overwrite another account's subscription", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      await accountsActions.createAccount("Subscriber");
+      const name = "moderator.bso";
+      const address = "board.bso";
+      communitiesStore.setState({
+        communities: { [address]: { address, roles: { [name]: { role: "moderator" } } } },
+      });
+      const lookup = vi.spyOn(account.pkc, "resolveAuthorName").mockImplementationOnce(async () => {
+        await accountsActions.subscribe(address, "Subscriber");
+        communitiesStore.setState({ communities: { [address]: { address, roles: {} } } });
+        return { resolvedAuthorName: account.author.publicKey };
+      });
+      try {
+        await accountsActions.setAccount({ ...account, author: { ...account.author, name } });
+        const { accounts, accountNamesToAccountIds } = accountsStore.getState();
+        expect(lookup).toHaveBeenCalledTimes(1);
+        expect(accounts[accountNamesToAccountIds.Subscriber].subscriptions).toContain(address);
+        expect(accounts[account.id].communities[address]).toBeUndefined();
+        expect(
+          (await accountsDatabase.getAccount(account.id)).communities[address],
+        ).toBeUndefined();
+      } finally {
+        lookup.mockRestore();
+      }
+    });
+
+    test("an explicit name clear overrides a copied address when publishing", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      await accountsActions.setAccount({
+        ...account,
+        author: { ...account.author, name: "copied.bso" },
+      });
+      const named = accountsStore.getState().accounts[account.id];
+      const create = vi.spyOn(named.pkc, "createComment");
+      try {
+        const pending = await accountsActions.publishComment({
+          communityAddress: "sub.bso",
+          content: "unsigned name",
+          author: { ...named.author, name: undefined },
+          onChallenge: () => {},
+          onChallengeVerification: () => {},
+        });
+        expect(create.mock.calls[0][0].author).not.toHaveProperty("name");
+        expect(pending.author.name).toBeUndefined();
+        await accountsActions.deleteComment(pending.index);
+      } finally {
+        create.mockRestore();
+      }
+    });
+
     test("persists signer identity through current and legacy name edits and publishes only the signed name", async () => {
       const active = () => Object.values(accountsStore.getState().accounts)[0];
       const setAuthor = (author: any) => accountsActions.setAccount({ ...active(), author });

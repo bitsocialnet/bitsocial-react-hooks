@@ -209,6 +209,86 @@ describe("recover a signed publication after the community stayed silent", () =>
     expect(attempts).toHaveLength(2);
   });
 
+  test.each(["before creation", "during creation"])(
+    "a newer verified vote prevents an older replay %s",
+    async (timing) => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const beforeReplay = vi.fn(() => gate);
+      const attempts = captureAttempts("createVote", beforeReplay);
+      const older = callbacks();
+      const newer = callbacks();
+      await publishActions[1].run(older);
+      await publishActions[1].run({ ...newer, vote: -1 });
+      await vi.waitFor(() => expect(attempts).toHaveLength(2));
+      const timeout = noResponse();
+      if (timing === "during creation") {
+        fail(attempts[0].publication, timeout);
+        await vi.waitFor(() => expect(beforeReplay).toHaveBeenCalledOnce());
+      }
+
+      attempts[1].publication.emit("challengeverification", { challengeSuccess: true });
+      if (timing === "before creation") fail(attempts[0].publication, timeout);
+      release();
+      await vi.waitFor(() =>
+        expect(older.onError).toHaveBeenCalledExactlyOnceWith(timeout, attempts[0].publication, {
+          final: true,
+        }),
+      );
+      expect(beforeReplay).toHaveBeenCalledTimes(timing === "before creation" ? 0 : 1);
+      expect(attempts).toHaveLength(2);
+      expect(newer.onError).not.toHaveBeenCalled();
+      expect(accountsStore.getState().accountsVotes[currentAccount().id][commentCid].vote).toBe(-1);
+    },
+  );
+
+  test("a challenge-free RPC replay releases early success once verification arrives", async () => {
+    const attempts = captureAttempts("createComment");
+    const options = callbacks();
+    await publishActions[0].run(options);
+    await vi.waitFor(() => expect(attempts).toHaveLength(1));
+    fail(attempts[0].publication);
+    await vi.waitFor(() => expect(attempts).toHaveLength(2));
+    const replay = attempts[1].publication;
+    replay.publishingState = "succeeded";
+    replay.emit("publishingstatechange", "succeeded");
+    expect(options.onPublishingStateChange.mock.lastCall?.[0]).toBe("unconfirmed");
+    replay.emit("challengeverification", {
+      challengeSuccess: true,
+      commentUpdate: { cid: "post cid" },
+    });
+    expect(options.onPublishingStateChange.mock.lastCall?.[0]).toBe("succeeded");
+    await vi.waitFor(() =>
+      expect(accountsStore.getState().accountsComments[currentAccount().id][0].cid).toBe(
+        "post cid",
+      ),
+    );
+  });
+
+  test("a duplicate stays accepted in memory when the terminal write fails", async () => {
+    const attempts = captureAttempts("createComment");
+    const options = callbacks();
+    await publishActions[0].run(options);
+    await vi.waitFor(() => expect(attempts).toHaveLength(1));
+    fail(attempts[0].publication);
+    await vi.waitFor(() => expect(attempts).toHaveLength(2));
+    const save = vi
+      .spyOn(accountsDatabase, "addAccountComment")
+      .mockRejectedValueOnce(Error("storage full"));
+    attempts[1].publication.emit("challengeverification", {
+      challengeSuccess: false,
+      reason: "Comment is duplicated",
+    });
+    expect(save).toHaveBeenCalledOnce();
+    await Promise.resolve();
+    const { result } = renderHook(() => useAccountComment({ commentIndex: 0 }));
+    expect(result.current?.state).toBe("succeeded");
+    expect(result.current?.cid).toBeUndefined();
+    expect(options.onError).not.toHaveBeenCalled();
+  });
+
   test("a replay duplicate without a CID keeps the account comment accepted after reload", async () => {
     const attempts = captureAttempts("createComment");
     const options = callbacks();

@@ -192,6 +192,9 @@ const activePublishSessions = new Map<string, PublishSession>();
 const abandonedPublishSessionIds = new Set<string>();
 
 type VotePublishSession = {
+  // Signing timestamps have second precision, so order rapid votes by invocation.
+  sequence: number;
+  latestVerified: number;
   // the account vote restored when the burst is abandoned or one of its publications failed: the one
   // the first publication replaced, or the latest verified vote of the burst
   previousAccountVote: AccountVote | undefined;
@@ -397,6 +400,8 @@ const startVotePublishSession = (
   // user had before any of them was published
   if (session) return session;
   const startedSession: VotePublishSession = {
+    sequence: 0,
+    latestVerified: 0,
     previousAccountVote,
     publications: new Set(),
     creating: 0,
@@ -867,7 +872,7 @@ export const setAccount = async (account: Account) => {
   ) {
     const communities = await getAccountCommunities(
       account,
-      communitiesStore.getState().communities,
+      () => communitiesStore.getState().communities,
     );
     account = { ...account, communities };
   }
@@ -879,12 +884,11 @@ export const setAccount = async (account: Account) => {
     accountsDatabase.getAccount(account.id),
     accountsDatabase.accountsMetadataDatabase.getItem("accountNamesToAccountIds"),
   ]);
-  const newAccounts: Accounts = { ...accounts, [newAccount.id]: newAccount };
   log("accountsActions.setAccount", { accountId: newAccount.id });
-  accountsStore.setState({
-    accounts: newAccounts,
+  accountsStore.setState((state) => ({
+    accounts: { ...state.accounts, [newAccount.id]: newAccount },
     accountNamesToAccountIds: newAccountNamesToAccountIds,
-  });
+  }));
 };
 
 export const setAccountsOrder = async (newOrderedAccountNames: string[]) => {
@@ -1126,7 +1130,7 @@ export const importAccount = async (serializedAccount: string): Promise<Account>
     if (Object.keys(communitiesStore.getState().communities).length) {
       newAccount.communities = await getAccountCommunities(
         newAccount,
-        communitiesStore.getState().communities,
+        () => communitiesStore.getState().communities,
       );
       await accountsDatabase.addAccount(newAccount);
     }
@@ -1767,26 +1771,29 @@ export const publishComment = async (
     return persistedIndex;
   };
   let createdAccountComment!: AccountComment;
-  // a reload cancels publishing, so the publication's states stay out of the database except a
-  // failed end: without it, the reloaded row has no state and counts as pending until it expires
-  const saveFailedAccountComment = (index: number) => {
+  // A CID-less row needs its terminal outcome after reload or it counts as pending until it expires.
+  const saveTerminalAccountComment = (
+    index: number,
+    publishingState: "failed" | "already-published",
+  ) => {
     if (!accountsStore.getState().accountsComments[account.id]?.[index]) {
       return;
     }
-    const failedAccountComment = addShortAddressesToAccountComment(
+    const terminalAccountComment = addShortAddressesToAccountComment(
       sanitizeStoredAccountComment({
         ...createdAccountComment,
         state: "stopped",
-        publishingState: "failed",
+        publishingState,
       } as AccountComment),
     ) as AccountComment;
     accountsDatabase
-      .addAccountComment(account.id, failedAccountComment, index)
+      .addAccountComment(account.id, terminalAccountComment, index)
       .catch((error: unknown) =>
-        log.error("accountsActions.publishComment save failed account comment error", {
+        log.error("accountsActions.publishComment save terminal account comment error", {
           accountId: account.id,
           accountCommentIndex: index,
-          error,
+          publishingState,
+          errorCode: getLogErrorCode(error),
         }),
       );
   };
@@ -1914,7 +1921,7 @@ export const publishComment = async (
       }),
     );
     if (final) {
-      saveFailedAccountComment(currentIndex);
+      saveTerminalAccountComment(currentIndex, "failed");
     }
     return error;
   };
@@ -2049,22 +2056,11 @@ export const publishComment = async (
         // of the published comment which is needed to resolve it for replies, upvotes, etc
         const session = getPublishSession(publishSessionId);
         if (!session || isPublishSessionAbandoned(publishSessionId)) return;
-        if (alreadyPublished) {
-          try {
-            await saveCreatedAccountComment({
-              ...createdAccountComment,
-              state: "stopped",
-              publishingState: "already-published",
-            });
-          } finally {
-            cleanupPublishSessionOnTerminal(publishSessionId);
-          }
-          return;
-        }
         const hasCid = !!challengeVerification?.commentUpdate?.cid;
-        // a rejection ends the publish failed, e.g. the community's challenge exchange timed out
-        if (!hasCid && !challengeVerification?.challengeSuccess) {
-          saveFailedAccountComment(session.currentIndex);
+        if (alreadyPublished) {
+          saveTerminalAccountComment(session.currentIndex, "already-published");
+        } else if (!hasCid && !challengeVerification.challengeSuccess) {
+          saveTerminalAccountComment(session.currentIndex, "failed");
         }
         // once the publication's last state events ran, they and any later ones are ignored; with a
         // cid the session stays registered until the cid is saved, so a deleteComment meanwhile still
@@ -2173,13 +2169,16 @@ export const publishComment = async (
         }),
       );
     });
-    const onPublishingStateChange = (publishingState: string) => {
+    const onPublishingStateChange = (publishingState: string, alreadyPublished = false) => {
       const session = getActiveSessionForComment(activeComment);
       if (!session) return;
       const currentIndex = session.currentIndex;
       accountsStore.setState(({ accountsComments }) =>
         maybeUpdateAccountComment(accountsComments, account.id, currentIndex, (ac, acc) => {
-          ac[currentIndex] = { ...acc, publishingState };
+          // Keep an accepted duplicate terminal even when the database write fails.
+          ac[currentIndex] = alreadyPublished
+            ? { ...acc, state: "stopped", publishingState: "already-published" }
+            : { ...acc, publishingState };
         }),
       );
       // the hooks read the publication's state: pkc-js also reports "failed" for an error it
@@ -2350,6 +2349,7 @@ export const publishVote = async (publishVoteOptions: PublishVoteOptions, accoun
     commentCid,
     accountsStore.getState().accountsVotes[account.id]?.[commentCid],
   );
+  const voteSequence = ++votePublishSession.sequence;
   const votePublishSessionKey = getVotePublishSessionKey(account.id, commentCid);
   const isVotePublishSessionActive = () =>
     activeVotePublishSessions.get(votePublishSessionKey) === votePublishSession;
@@ -2426,7 +2426,10 @@ export const publishVote = async (publishVoteOptions: PublishVoteOptions, accoun
     if (verified) {
       // the verified vote is the one the account has now, so abandoning the rest of the burst
       // restores it instead of the vote from before the burst
-      votePublishSession.previousAccountVote = accountVote;
+      if (voteSequence > votePublishSession.latestVerified) {
+        votePublishSession.latestVerified = voteSequence;
+        votePublishSession.previousAccountVote = accountVote;
+      }
     } else {
       votePublishSession.failed = true;
     }
@@ -2511,7 +2514,14 @@ export const publishVote = async (publishVoteOptions: PublishVoteOptions, accoun
       type: "vote",
       isReplay,
       createFromSigned: (signed) => account.pkc.createVote(signed),
-      canReplay: isVotePublishSessionActive,
+      canReplay: (timeout) => {
+        if (!isVotePublishSessionActive()) return false;
+        if (voteSequence > votePublishSession.latestVerified) return true;
+        // The host replaces a vote on arrival, regardless of its timestamp. End the
+        // older attempt with its original timeout rather than overwrite a newer vote.
+        void errorReporter.reportPublishRejection(timeout);
+        return false;
+      },
       onReplay: (replay) => {
         votePublishSession.publications.delete(activeVote);
         vote = replay;
