@@ -249,6 +249,47 @@ describe("recover a signed publication after the community stayed silent", () =>
     expect(accountsStore.getState().accountsVotes[currentAccount().id][commentCid].vote).toBe(-1);
   });
 
+  test.each([
+    { action: publishActions[2], change: { spoiler: false } },
+    { action: publishActions[3], change: { commentModeration: { locked: false } } },
+    { action: publishActions[4], change: { title: "new title" } },
+  ])("$action.method cannot replay over a newer edit", async ({ action, change }) => {
+    const attempts = captureAttempts(action.method);
+    const older = callbacks();
+    const newer = callbacks();
+    await action.run(older);
+    await action.run({ ...newer, ...change });
+    await vi.waitFor(() => expect(attempts).toHaveLength(2));
+    attempts[1].publication.emit("challengeverification", { challengeSuccess: true });
+    const timeout = noResponse();
+    fail(attempts[0].publication, timeout);
+    await vi.waitFor(() =>
+      expect(older.onError).toHaveBeenCalledExactlyOnceWith(timeout, attempts[0].publication, {
+        final: true,
+      }),
+    );
+    expect(attempts).toHaveLength(2);
+    expect(newer.onError).not.toHaveBeenCalled();
+    const target = action.method === "createCommunityEdit" ? communityAddress : commentCid;
+    expect(accountsStore.getState().accountsEdits[currentAccount().id][target]).toHaveLength(1);
+  });
+
+  test("a later community edit to another field does not suppress recovery", async () => {
+    const attempts = captureAttempts("createCommunityEdit");
+    const older = callbacks();
+    await publishActions[4].run(older);
+    await actions.publishCommunityEdit(communityAddress, {
+      description: "updated",
+      ...callbacks(),
+    });
+    await vi.waitFor(() => expect(attempts).toHaveLength(2));
+    attempts[1].publication.emit("challengeverification", { challengeSuccess: true });
+    fail(attempts[0].publication);
+    await vi.waitFor(() => expect(attempts).toHaveLength(3));
+    expect(attempts[2].options).toEqual(attempts[0].publication.raw.pubsubMessageToPublish);
+    expect(older.onError).not.toHaveBeenCalled();
+  });
+
   test("a challenge-free RPC replay releases early success once verification arrives", async () => {
     const attempts = captureAttempts("createComment");
     const options = callbacks();

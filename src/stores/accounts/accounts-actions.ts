@@ -18,6 +18,7 @@ import assert from "../../lib/assert";
 const log = Logger({ namespace: "bitsocial-react-hooks:accounts:stores" });
 import {
   Account,
+  AccountEdit,
   Author,
   Accounts,
   PublishCommentOptions,
@@ -538,6 +539,31 @@ const getStoredAccountEditTarget = (storedAccountEdit: any) =>
   storedAccountEdit.commentCid ||
   storedAccountEdit.communityAddress ||
   storedAccountEdit.communityAddress;
+
+// The host can apply edits in arrival order. The local history is append-only
+// apart from rollbacks, so it also orders edits made in the same second.
+const canReplayEdit =
+  (accountId: string, edit: AccountEdit, onSuperseded: (timeout: unknown) => void) =>
+  (timeout: unknown) => {
+    if (isAccountDeleted(accountId)) return false;
+    const target = getStoredAccountEditTarget(edit);
+    const edits = accountsStore.getState().accountsEdits[accountId]?.[target] ?? [];
+    const index = edits.findIndex((entry) => entry.clientId === edit.clientId);
+    // A moderation can start publishing before its initial storage write completes.
+    if (index < 0 || index === edits.length - 1) return true;
+    const original = normalizeStoredAccountEditForSummary(edit);
+    const fields = Object.keys(original).filter(
+      (field) => original[field] !== undefined && !accountEditNonPropertyNames.has(field),
+    );
+    for (let i = index + 1; i < edits.length; i++) {
+      const newer = normalizeStoredAccountEditForSummary(edits[i]);
+      if (fields.some((field) => newer[field] !== undefined)) {
+        onSuperseded(timeout);
+        return false;
+      }
+    }
+    return true;
+  };
 
 export const addStoredAccountEditSummaryToState = (
   accountsEditsSummaries: Record<string, Record<string, any>>,
@@ -2738,7 +2764,7 @@ export const publishCommentEdit = async (
       type: "commentEdit",
       isReplay,
       createFromSigned: (signed) => account.pkc.createCommentEdit(signed),
-      canReplay: () => !isAccountDeleted(account.id),
+      canReplay: canReplayEdit(account.id, storedCommentEdit, errorReporter.reportPublishRejection),
       onReplay: (replay) => {
         commentEdit = replay;
         lastChallenge = undefined;
@@ -2881,7 +2907,11 @@ export const publishCommentModeration = async (
       type: "commentModeration",
       isReplay,
       createFromSigned: (signed) => account.pkc.createCommentModeration(signed),
-      canReplay: () => !isAccountDeleted(account.id),
+      canReplay: canReplayEdit(
+        account.id,
+        storedCommentModeration,
+        errorReporter.reportPublishRejection,
+      ),
       onReplay: (replay) => {
         commentModeration = replay;
         lastChallenge = undefined;
@@ -3070,7 +3100,11 @@ export const publishCommunityEdit = async (
       type: "communityEdit",
       isReplay,
       createFromSigned: (signed) => createPkcCommunityEdit(account.pkc, signed),
-      canReplay: () => !isAccountDeleted(account.id),
+      canReplay: canReplayEdit(
+        account.id,
+        storedCommunityEdit,
+        errorReporter.reportPublishRejection,
+      ),
       onReplay: (replay) => {
         communityEdit = replay;
         lastChallenge = undefined;
