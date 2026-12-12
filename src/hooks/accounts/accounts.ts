@@ -1,3 +1,4 @@
+import { pendingExpirySeconds } from "../../stores/accounts/publish-with-recovery";
 import { isClientRetired, retainClient } from "../../stores/accounts/client-lifecycle";
 import { getLogErrorCode } from "../../lib/log-tags";
 import { useCallback, useMemo, useState, useEffect } from "react";
@@ -522,9 +523,6 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
     ],
   );
 }
-
-// a pending comment or edit that nothing resolved within this time is considered failed
-const pendingExpirySeconds = 60 * 20;
 
 /** Calls onTime once Date.now() reaches time (in seconds), for states derived from the clock. */
 const useTimeoutAt = (time: number | undefined, onTime: () => void) => {

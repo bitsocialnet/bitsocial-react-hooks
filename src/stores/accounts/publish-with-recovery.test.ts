@@ -333,6 +333,43 @@ describe("recover a signed publication after the community stayed silent", () =>
     await vi.waitFor(() => expect(destroy).toHaveBeenCalledTimes(1));
   });
 
+  test.each(publishActions)(
+    "$method expires a challenge without a verdict and restores sync after rollback",
+    async ({ method, run }) => {
+      const { id } = currentAccount();
+      const attempts = captureAttempts(method);
+      const options = callbacks();
+      await run(options);
+      await vi.waitFor(() => expect(attempts).toHaveLength(1));
+      const { publication } = attempts[0];
+      const stop = vi.spyOn(publication, "stop");
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        publication.simulateChallengeEvent();
+        vi.advanceTimersByTime(20 * 60_000 - 1);
+        expect(isPublishing(id)).toBe(true);
+        expect(stop).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+      } finally {
+        vi.useRealTimers();
+      }
+      await vi.waitFor(() => expect(isPublishing(id)).toBe(false));
+      expect(stop).toHaveBeenCalledOnce();
+      expect(options.onError).toHaveBeenCalledWith(expect.any(Error), publication, { final: true });
+      expect(options.onError).toHaveBeenCalledOnce();
+      if (method === "createComment") {
+        expect((await accountsDatabase.getAccountComments(id))[0].publishingState).toBe("failed");
+      } else if (method === "createVote") {
+        expect((await accountsDatabase.getAccountVotes(id))[commentCid].vote).toBe(0);
+      } else {
+        const target = method === "createCommunityEdit" ? communityAddress : commentCid;
+        expect((await accountsDatabase.getAccountEdits(id))[target] ?? []).toHaveLength(0);
+      }
+      publication.emit("challengeverification", { challengeSuccess: true });
+      expect(options.onChallengeVerification).not.toHaveBeenCalled();
+    },
+  );
+
   test("a stopped challenge releases a replaced client without a verdict", async () => {
     const account = currentAccount();
     const destroy = (account.pkc.destroy = vi.fn());

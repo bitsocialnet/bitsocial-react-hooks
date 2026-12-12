@@ -2,6 +2,9 @@ import type { Account } from "../../types";
 import { retainClient } from "./client-lifecycle";
 import type { ChallengeVerification } from "../../types";
 
+// Pending comments and edits already expire after this interval in the account hooks.
+export const pendingExpirySeconds = 20 * 60;
+
 const noResponseCode = "ERR_PUBSUB_DID_NOT_RECEIVE_RESPONSE_AFTER_PUBLISHING_CHALLENGE_REQUEST";
 
 // pkc-js sends the message as the reason in a failed CHALLENGEVERIFICATION.
@@ -89,12 +92,17 @@ type PublishAttempt = {
 // Each pkc-js instance runs one exchange. Only the signed wire record from the
 // first exchange may be replayed: new create options would sign a different post.
 export const publishWithRecovery = async (publication: any, attempt: PublishAttempt) => {
+  let deadline: ReturnType<typeof setTimeout> | undefined;
+  const release = retainPublisher(attempt.account);
   publicationClients.set(publication, {
-    release: retainPublisher(attempt.account),
+    release: () => {
+      clearTimeout(deadline);
+      release();
+    },
     editAccountId:
       attempt.type === "comment" || attempt.type === "vote" ? undefined : attempt.account.id,
   });
-  let replaced = false;
+  let detached = false;
   let ended = false;
   let duplicate = false;
   let unconfirmed = attempt.isReplay;
@@ -114,7 +122,7 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
   };
 
   const report = async (error: any, rejected: boolean) => {
-    if (replaced || duplicate) return;
+    if (detached || duplicate) return;
     const terminal = rejected || isPublishEndingError(publication, error);
     const finish = terminal && !ended;
     try {
@@ -130,7 +138,7 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
         error?.code === noResponseCode &&
         signed?.signature
       ) {
-        replaced = true;
+        detached = true;
         if (attempt.canReplay && !attempt.canReplay(error)) return;
         attempt.onPublishingStateChange("unconfirmed");
         try {
@@ -161,7 +169,7 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
   };
 
   publication.once("challengeverification", async (verification: ChallengeVerification) => {
-    if (replaced || ended) return;
+    if (detached || ended) return;
     try {
       ended = true;
       unconfirmed = false;
@@ -184,14 +192,38 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
       releasePublicationClient(publication);
     }
   });
-  if (attempt.isReplay) {
-    publication.once("challenge", () => {
+  // The protocol's no-response timer ends when a challenge arrives. A closed
+  // prompt or missing verdict must not keep an optimistic row and its client
+  // alive forever. Use the normal final rejection path, including rollback.
+  const expireChallenge = async () => {
+    if (detached || ended || !publicationClients.has(publication)) return;
+    detached = true;
+    const error = Error("Publication challenge expired without a verdict");
+    try {
+      try {
+        await publication.stop();
+      } catch (cause) {
+        Object.assign(error, { cause });
+      }
+      try {
+        attempt.onPublishingStateChange("failed");
+      } finally {
+        await attempt.onRejection(error);
+      }
+    } finally {
+      releasePublicationClient(publication);
+    }
+  };
+  publication.once("challenge", () => {
+    if (detached || ended || !publicationClients.has(publication)) return;
+    deadline = setTimeout(expireChallenge, pendingExpirySeconds * 1000);
+    if (attempt.isReplay) {
       unconfirmed = false;
       attempt.onPublishingStateChange(publication.publishingState);
-    });
-  }
+    }
+  });
   publication.on("publishingstatechange", (state: string) => {
-    if (replaced || duplicate) return;
+    if (detached || duplicate) return;
     // Only stop() emits publishingState "stopped". A verdict or failure can
     // change state to "stopped" earlier, while its normal teardown is pending.
     if (state === "stopped" && !ended) {
