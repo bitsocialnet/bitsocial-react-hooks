@@ -402,7 +402,14 @@ const onCommunityPageClientStateChange = (community: Community, pageType: string
   // A named community can be stored under its name or the key used to look it up.
   const { address, publicKey } = community;
   const keys = new Set([address, publicKey, community.anchor?.publicKey]);
-  return (clientState: string, clientType: string, sortType: string, clientUrl: string) => {
+  const project = (
+    clientState: string,
+    clientType: string,
+    sortType: string,
+    clientUrl: string,
+    retiring?: { state: string },
+  ): (() => void) | undefined => {
+    const projection = { state: clientState };
     communitiesStore.setState((state: CommunitiesState) => {
       let communities = state.communities;
       for (const key of keys) {
@@ -413,9 +420,11 @@ const onCommunityPageClientStateChange = (community: Community, pageType: string
           (stored.publicKey && publicKey && publicKey !== stored.publicKey)
         )
           continue;
-        if (communities === state.communities) communities = { ...communities };
         const pages = stored[pageType];
         const clients = pages?.clients;
+        // Another account or replacement client can own the same sort and URL.
+        if (retiring && clients?.[clientType]?.[sortType]?.[clientUrl] !== retiring) continue;
+        if (communities === state.communities) communities = { ...communities };
         communities[key] = {
           ...stored,
           [pageType]: {
@@ -426,7 +435,7 @@ const onCommunityPageClientStateChange = (community: Community, pageType: string
                 ...clients?.[clientType],
                 [sortType]: {
                   ...clients?.[clientType]?.[sortType],
-                  [clientUrl]: { state: clientState },
+                  [clientUrl]: projection,
                 },
               },
             },
@@ -435,7 +444,11 @@ const onCommunityPageClientStateChange = (community: Community, pageType: string
       }
       return communities === state.communities ? state : { communities };
     });
+    if (clientState !== "stopped") {
+      return () => project("stopped", clientType, sortType, clientUrl, projection);
+    }
   };
+  return project;
 };
 
 type PageFetchCommunity = {

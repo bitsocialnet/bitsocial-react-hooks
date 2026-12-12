@@ -24,6 +24,7 @@ import {
   CommunityLookupRef,
   doesAddressMatchCommunityRef,
   doesCommentMatchCommunityRef,
+  hasLegacyCommunityAddress,
   getCommunityRefKeys,
   getMatchingCommunityRefKeys,
   isCommunityRefBlocked,
@@ -193,6 +194,7 @@ export const getFilteredSortedFeeds = (
         for (const post of preloadedPosts) {
           // posts are manually validated, could have fake communityAddress
           if (!doesCommentMatchCommunityRef(post, communityRef, community)) {
+            if (hasLegacyCommunityAddress(post)) continue;
             break;
           }
           const nextPost = getFeedPost(post, communityRef, community, modQueue, freshestComments);
@@ -226,6 +228,7 @@ export const getFilteredSortedFeeds = (
           for (const post of communityPage.comments) {
             // posts are manually validated, could have fake communityAddress
             if (!doesCommentMatchCommunityRef(post, communityRef, community)) {
+              if (hasLegacyCommunityAddress(post)) continue;
               break;
             }
             const nextPost = getFeedPost(post, communityRef, community, modQueue, freshestComments);

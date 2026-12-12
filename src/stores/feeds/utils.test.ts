@@ -217,7 +217,7 @@ describe("feeds utils", () => {
       );
     });
 
-    test("breaks communityPages loop when post has wrong communityAddress", () => {
+    test("breaks communityPages loop on a wrong community but skips legacy records", () => {
       const pageCid = "page-cid-break";
       const communities = {
         sub1: {
@@ -232,8 +232,15 @@ describe("feeds utils", () => {
       const communitiesPages = {
         [pageCid]: {
           comments: [
+            {
+              cid: "legacy",
+              communityAddress: "sub1",
+              timestamp: 0,
+              raw: { comment: { subplebbitAddress: "sub1" } },
+            },
             { cid: "c1", communityAddress: "sub1", timestamp: 1 },
             { cid: "c2", communityAddress: "wrong-sub", timestamp: 2 },
+            { cid: "after-mismatch", communityAddress: "sub1", timestamp: 3 },
           ],
           nextCid: undefined,
         },
@@ -255,7 +262,7 @@ describe("feeds utils", () => {
       expect(feeds.feed1[0].cid).toBe("c1");
     });
 
-    test("breaks preloaded loop when post has wrong communityAddress", () => {
+    test("breaks preloaded loop on a wrong community but skips legacy records", () => {
       const communities = {
         sub1: {
           address: "sub1",
@@ -264,8 +271,15 @@ describe("feeds utils", () => {
             pages: {
               new: {
                 comments: [
+                  {
+                    cid: "legacy",
+                    communityAddress: "sub1",
+                    timestamp: 0,
+                    raw: { comment: { subplebbitAddress: "sub1" } },
+                  },
                   { cid: "c1", communityAddress: "sub1", timestamp: 1 },
                   { cid: "c2", communityAddress: "other-sub", timestamp: 2 },
+                  { cid: "after-mismatch", communityAddress: "sub1", timestamp: 3 },
                 ],
               },
             },

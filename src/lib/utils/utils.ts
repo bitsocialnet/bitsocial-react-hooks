@@ -266,9 +266,15 @@ const pageClientsOnStateChange = (
       for (const url of Object.keys(sorts[sort])) {
         const client = sorts[sort][url];
         if (subscriptions?.has(client)) continue;
-        const onState = (state: string) => onStateChange(state, type, sort, url);
+        let clearProjection: (() => void) | undefined;
+        const onState = (state: string) => {
+          clearProjection = onStateChange(state, type, sort, url);
+        };
         client.on("statechange", onState);
-        subscriptions?.set(client, () => client.removeListener("statechange", onState));
+        subscriptions?.set(client, () => {
+          client.removeListener("statechange", onState);
+          clearProjection?.();
+        });
         // getPage can create a custom sort's client and start its fetch in the same call.
         if (subscriptions && client.state && client.state !== "stopped") onState(client.state);
       }

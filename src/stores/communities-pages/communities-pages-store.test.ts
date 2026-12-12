@@ -451,6 +451,59 @@ describe("communities pages store", () => {
     }
   });
 
+  test("replacing a page client clears only its own active sort states", async () => {
+    const community = {
+      address: "client-switch.bso",
+      posts: { pageCids: { custom: "old-page", hot: "other-page", new: "new-page" } },
+    };
+    const fetchNext = useCommunitiesPagesStore.getState().addNextCommunityPageToStore;
+    const makeAccount = (id: string, sorts: Record<string, { daemon: EventEmitter }>) => ({
+      id,
+      pkc: {
+        createCommunity: async () => ({
+          posts: {
+            clients: { pkcRpcClients: sorts },
+            getPage: async () => ({ comments: [] }),
+          },
+        }),
+      },
+    });
+    const old = new EventEmitter();
+    const shared = new EventEmitter();
+    const other = new EventEmitter();
+    const replacement = Object.assign(new EventEmitter(), { state: "stopped" });
+    const clients = () =>
+      communitiesStore.getState().communities[community.address].posts.clients.pkcRpcClients;
+    const previousCommunities = communitiesStore.getState().communities;
+    communitiesStore.setState({ communities: { [community.address]: community } });
+    try {
+      await fetchNext(
+        community,
+        "custom",
+        makeAccount("one", {
+          custom: { daemon: old },
+          hot: { daemon: shared },
+        }),
+      );
+      old.emit("statechange", "fetching-ipfs");
+      shared.emit("statechange", "fetching-ipfs");
+      expect(clients().custom.daemon.state).toBe("fetching-ipfs");
+
+      await fetchNext(community, "hot", makeAccount("two", { hot: { daemon: other } }));
+      other.emit("statechange", "fetching-ipfs");
+      await fetchNext(community, "new", makeAccount("one", { custom: { daemon: replacement } }));
+      expect(clients().custom.daemon.state).toBe("stopped");
+      expect(clients().hot.daemon.state).toBe("fetching-ipfs");
+      expect(old.listenerCount("statechange")).toBe(0);
+
+      replacement.emit("statechange", "fetching-ipfs");
+      old.emit("statechange", "stopped");
+      expect(clients().custom.daemon.state).toBe("fetching-ipfs");
+    } finally {
+      communitiesStore.setState({ communities: previousCommunities });
+    }
+  });
+
   test("addNextCommunityPageToStore scopes modQueue pages per account and skips global comment caching", async () => {
     const sharedPageCid = "shared pendingApproval page cid";
     const makeModQueueCommunity = (accountId: string) => ({
