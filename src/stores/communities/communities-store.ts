@@ -743,6 +743,14 @@ const communitiesStore = createStore<CommunitiesState>(
         // the community has published new posts
         community.on("update", async (updatedCommunity: Community) => {
           if (liveCommunities[communityKey] !== liveCommunity) return;
+          // A replacement can replay an older cached record after a failed cache write.
+          // A name can move to a different key, whose timestamps are independent.
+          const current = getState().communities[communityKey];
+          if (
+            current?.updatedAt > updatedCommunity.updatedAt &&
+            (!current.publicKey || current.publicKey === updatedCommunity.publicKey)
+          )
+            return;
           clearPendingCommunityErrors(communityKey);
           setState((state: CommunitiesState) =>
             clearStoredCommunityErrorsState(state, communityKey),
@@ -1012,20 +1020,38 @@ const communitiesStore = createStore<CommunitiesState>(
       });
 
       const updatedCommunity = utils.clone(community);
-      // edit db of both old and new community address to not break the UI
-      await communitiesDatabase.setItem(communityAddress, updatedCommunity);
-      await communitiesDatabase.setItem(community.address, updatedCommunity);
+      const updates: Communities = {
+        [communityAddress]: updatedCommunity,
+        [community.address]: updatedCommunity,
+      };
+      for (const key of Object.keys(updates)) {
+        await communitiesDatabase.setItem(key, updatedCommunity);
+      }
+      // A local role edit need not advance updatedAt. A tied alias would still show
+      // the previous roles, so refresh its roles without changing lookup-specific data.
+      const roleEdits = (communities: Communities) => {
+        const aliases: Communities = {};
+        if (!updatedCommunity.publicKey || !("roles" in communityEditOptions)) return aliases;
+        for (const [key, alias] of Object.entries(communities)) {
+          if (
+            !updates[key] &&
+            alias?.publicKey === updatedCommunity.publicKey &&
+            alias.updatedAt === updatedCommunity.updatedAt
+          ) {
+            aliases[key] = { ...alias, roles: updatedCommunity.roles };
+          }
+        }
+        return aliases;
+      };
+      for (const [key, alias] of Object.entries(roleEdits(getState().communities))) {
+        await communitiesDatabase.setItem(key, alias);
+      }
       withLogTags(log, { publicKey: community?.publicKey })("communitiesStore.editCommunity", {
         communityAddress,
         updatedAddress: community.address,
       });
-      setState((state: any) => ({
-        communities: {
-          ...state.communities,
-          // edit react state of both old and new community address to not break the UI
-          [communityAddress]: updatedCommunity,
-          [community.address]: updatedCommunity,
-        },
+      setState(({ communities }: CommunitiesState) => ({
+        communities: { ...communities, ...updates, ...roleEdits(communities) },
       }));
     },
 
@@ -1046,8 +1072,12 @@ const communitiesStore = createStore<CommunitiesState>(
         `communitiesStore.createCommunity invalid account argument '${account}'`,
       );
 
-      const community = await withClient(account.pkc, () =>
-        createPkcCommunity(account.pkc, createCommunityOptions),
+      // Name validation can yield while account settings change. Private creation
+      // must not follow a deleted account's public watches to a different account.
+      const owner = getCurrentAccount(account);
+      if (!owner || owner.id !== account.id) throw Error("community client was retired");
+      const community = await withClient(owner.pkc, () =>
+        createPkcCommunity(owner.pkc, createCommunityOptions),
       );
 
       community.on("error", (error: unknown) =>
@@ -1057,7 +1087,7 @@ const communitiesStore = createStore<CommunitiesState>(
       );
 
       // if not added to store first, community.update() is never called
-      await getState().addCommunityToStore(community.address, account);
+      await getState().addCommunityToStore(community.address, owner);
 
       await communitiesDatabase.setItem(community.address, utils.clone(community));
       withLogTags(log, { publicKey: community?.publicKey })("communitiesStore.createCommunity", {

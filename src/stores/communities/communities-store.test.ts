@@ -382,6 +382,27 @@ describe("communities store", () => {
       }
     });
 
+    test("a replacement client replaying stale storage keeps the newer in-memory record", async () => {
+      const retained = {
+        ...cachedCommunity,
+        updatedAt: cachedCommunity.updatedAt + 10,
+        signature: { signature: "retained" },
+      };
+      communitiesStore.setState({ communities: { [address]: retained } });
+      await communitiesStore.getState().addCommunityToStore(address, mockAccount);
+      const community = createdCommunities[0];
+      const write = vi.spyOn(db, "setItem");
+      community.emit("update", community);
+      expect(communitiesStore.getState().communities[address]).toEqual(retained);
+      expect(write).not.toHaveBeenCalled();
+
+      community.updatedAt = retained.updatedAt + 1;
+      community.signature = { signature: "new" };
+      community.emit("update", community);
+      expect(communitiesStore.getState().communities[address].updatedAt).toBe(community.updatedAt);
+      expect(write).toHaveBeenCalledTimes(1);
+    });
+
     test("updatingstatechange updates sync status and updatingState in one store change", async () => {
       await act(async () => {
         await communitiesStore.getState().addCommunityToStore(address, mockAccount);
@@ -1346,6 +1367,69 @@ describe("communities store", () => {
 
     expect(mockAccount.pkc.createCommunity).toHaveBeenCalledWith({});
     mockAccount.pkc.createCommunity = createOrig;
+  });
+
+  test("creation after settings change uses the same account's current client", async () => {
+    const old = {
+      id: "a",
+      pkc: { createCommunity: vi.fn().mockRejectedValue(Error("destroyed")) },
+    };
+    const current = { id: "a", pkc: new BasePkc() };
+    retireClient(old.pkc, current);
+    const community = await communitiesStore.getState().createCommunity({ title: "new" }, old);
+    expect(community.title).toBe("new");
+    expect(old.pkc.createCommunity).not.toHaveBeenCalled();
+
+    const other = { id: "b", pkc: { createCommunity: vi.fn() } };
+    const deleted = { id: "c", pkc: { createCommunity: vi.fn() } };
+    retireClient(deleted.pkc, other);
+    await expect(communitiesStore.getState().createCommunity({}, deleted)).rejects.toThrow(
+      /retired/,
+    );
+    expect(deleted.pkc.createCommunity).not.toHaveBeenCalled();
+    expect(other.pkc.createCommunity).not.toHaveBeenCalled();
+  });
+
+  test("local role edits keep the public-key alias current at the same timestamp", async () => {
+    const address = "role-edit.bso";
+    const publicKey = "role-edit-key";
+    const record = { address, publicKey, updatedAt: 10, roles: { author: { role: "admin" } } };
+    const community = await mockAccount.pkc.createCommunity(record);
+    // The shared mock normally returns a constant value from its roles getter.
+    Object.defineProperty(community, "roles", {
+      value: record.roles,
+      enumerable: true,
+      writable: true,
+    });
+    community.update = vi.fn().mockResolvedValue(undefined);
+    const account = { id: "a", pkc: { createCommunity: vi.fn().mockResolvedValue(community) } };
+    communitiesStore.setState({
+      communities: { [publicKey]: { ...record }, [address]: { ...record } },
+    });
+    const { editCommunity } = communitiesStore.getState();
+    await editCommunity(address, { roles: {} }, account);
+    expect(communitiesStore.getState().communities[publicKey].roles).toEqual({});
+    const roles = { other: { role: "moderator" } };
+    await editCommunity(address, { roles }, account);
+    expect(communitiesStore.getState().communities[publicKey].roles).toEqual(roles);
+    const db = localForageLru.createInstance({ name: "bitsocialReactHooks-communities" });
+    expect(await db.getItem(publicKey)).toMatchObject({ roles });
+
+    // The key's own update may advance while the address is being persisted.
+    const newer = { ...record, updatedAt: 11 };
+    const save = db.setItem;
+    const writingAddress = vi.spyOn(db, "setItem").mockImplementationOnce(async (...args) => {
+      communitiesStore.setState(({ communities }) => ({
+        communities: { ...communities, [publicKey]: newer },
+      }));
+      return save(...args);
+    });
+    try {
+      await editCommunity(address, { roles: {} }, account);
+      expect(communitiesStore.getState().communities[publicKey]).toBe(newer);
+    } finally {
+      writingAddress.mockRestore();
+    }
   });
 
   test("createCommunity with signer can create a specific address", async () => {

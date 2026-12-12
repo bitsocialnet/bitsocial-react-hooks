@@ -285,7 +285,9 @@ const getPageFetchComment = async (comment: Comment, account: Account) => {
     depth: comment.depth,
   });
   // A concurrent page read may have populated or retired the cache during createComment.
-  if (fetchPageComments.get(account.id) === cache && !cache.comments.has(comment.cid)) {
+  if (fetchPageComments.get(account.id) === cache) {
+    const stored = cache.comments.get(comment.cid);
+    if (stored) return stored.instance;
     const subscriptions = new Map<object, () => void>();
     cache.comments.set(comment.cid, { instance, subscriptions });
     utils.pageClientsOnStateChange(

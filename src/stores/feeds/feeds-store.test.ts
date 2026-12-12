@@ -6,6 +6,7 @@ import communitiesStore from "../communities";
 import communitiesPagesStore from "../communities-pages";
 import EventEmitter from "events";
 import accountsStore from "../accounts";
+import { retireClient } from "../accounts/client-lifecycle";
 import { setPkcJs } from "../..";
 import PkcJsMock from "../../lib/pkc-js/pkc-js-mock";
 import { setOnlineStatus } from "../../lib/online-status";
@@ -123,6 +124,80 @@ describe("feeds store", () => {
     expect(typeof rendered.result.current.addFeedToStore).toBe("function");
     expect(typeof rendered.result.current.incrementFeedPageNumber).toBe("function");
     expect(typeof rendered.result.current.updateFeeds).toBe("function");
+  });
+
+  test("a client change during moderation validation retries without dropping loaded posts", async () => {
+    const address = "queue";
+    const rows = ["one", "two"].map((cid) => ({
+      cid,
+      communityAddress: address,
+      timestamp: 1,
+      updatedAt: 1,
+      pendingApproval: true,
+    }));
+    const refreshed = rows.map((post) => ({ ...post, updatedAt: 2 }));
+    const current = {
+      ...mockAccount,
+      pkc: { validateComment: vi.fn().mockResolvedValue(undefined) },
+    };
+    const original = {
+      ...mockAccount,
+      pkc: {
+        validateComment: async () => {
+          account = current;
+          retireClient(original.pkc, current);
+        },
+      },
+    };
+    let account = original;
+    const snapshot = accountsStore.getState();
+    const getState = vi.spyOn(accountsStore, "getState").mockImplementation(() => ({
+      ...snapshot,
+      accounts: { [account.id]: account },
+    }));
+    const previous = useFeedsStore.getState();
+    const { communities } = communitiesStore.getState();
+    const { communitiesPages } = communitiesPagesStore.getState();
+    const counts: number[] = [];
+    const unsubscribe = useFeedsStore.subscribe((state) =>
+      counts.push(state.loadedFeeds.queue.length),
+    );
+    try {
+      communitiesStore.setState({
+        communities: {
+          [address]: { address, updatedAt: 1, modQueue: { pageCids: { pendingApproval: "page" } } },
+        },
+      });
+      communitiesPagesStore.setState({
+        communitiesPages: { [account.id + ":page"]: { comments: refreshed } },
+      });
+      act(() => {
+        useFeedsStore.setState({
+          feedsOptions: {
+            queue: {
+              communities: toCommunities([address]),
+              communityKeys: [address],
+              accountId: account.id,
+              sortType: "new",
+              modQueue: ["pendingApproval"],
+              pageNumber: 1,
+              postsPerPage: 2,
+            },
+          },
+          loadedFeeds: { queue: rows },
+        });
+        previous.updateFeeds();
+      });
+      await vi.waitFor(() => expect(useFeedsStore.getState().loadedFeeds.queue).toEqual(refreshed));
+      expect(counts.every((length) => length === 2)).toBe(true);
+      expect(current.pkc.validateComment).toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+      getState.mockRestore();
+      communitiesStore.setState({ communities });
+      communitiesPagesStore.setState({ communitiesPages });
+      act(() => useFeedsStore.setState(previous));
+    }
   });
 
   test("add feed, increment page, block address", async () => {

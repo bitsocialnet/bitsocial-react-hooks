@@ -134,6 +134,43 @@ describe("replies pages store", () => {
     expect(state.repliesPages).toEqual({});
   });
 
+  test("overlapping page fetches use the same subscribed comment for both sorts", async () => {
+    const comment = {
+      cid: "overlap",
+      replies: { pageCids: { new: "new-page", best: "best-page" } },
+    };
+    const first = Promise.withResolvers<void>();
+    const reads: number[] = [];
+    let created = 0;
+    const pkc = {
+      createComment: async () => {
+        const id = ++created;
+        if (id === 1) await first.promise;
+        else first.resolve();
+        const daemon = new EventEmitter();
+        return {
+          replies: {
+            clients: { pkcRpcClients: { new: { daemon } } },
+            getPage: async () => {
+              reads.push(daemon.listenerCount("statechange"));
+              return { comments: [] };
+            },
+          },
+        };
+      },
+    };
+    await act(async () => {
+      await Promise.all(
+        ["new", "best"].map((sort) =>
+          useRepliesPagesStore
+            .getState()
+            .addNextRepliesPageToStore(comment, sort, { id: "reader", pkc }),
+        ),
+      );
+    });
+    expect(reads).toEqual([1, 1]);
+  });
+
   test("retiring a replies client clears its active state and allows the current read to finish", async () => {
     const daemon = new EventEmitter();
     const comment = { cid: "retire-parent", replies: { pageCids: { new: "retire-page" } } };
