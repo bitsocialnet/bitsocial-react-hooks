@@ -1392,6 +1392,7 @@ describe("communities store", () => {
 
   test("local role edits keep the public-key alias current at the same timestamp", async () => {
     const address = "role-edit.bso";
+    const oldAddress = "previous-role-edit.bso";
     const publicKey = "role-edit-key";
     const record = { address, publicKey, updatedAt: 10, roles: { author: { role: "admin" } } };
     const community = await mockAccount.pkc.createCommunity(record);
@@ -1404,7 +1405,11 @@ describe("communities store", () => {
     community.update = vi.fn().mockResolvedValue(undefined);
     const account = { id: "a", pkc: { createCommunity: vi.fn().mockResolvedValue(community) } };
     communitiesStore.setState({
-      communities: { [publicKey]: { ...record }, [address]: { ...record } },
+      communities: {
+        [oldAddress]: { ...record },
+        [publicKey]: { ...record },
+        [address]: { ...record },
+      },
     });
     const { editCommunity } = communitiesStore.getState();
     await editCommunity(address, { roles: {} }, account);
@@ -1415,20 +1420,24 @@ describe("communities store", () => {
     const db = localForageLru.createInstance({ name: "bitsocialReactHooks-communities" });
     expect(await db.getItem(publicKey)).toMatchObject({ roles });
 
-    // The key's own update may advance while the address is being persisted.
+    // The key's own update may advance while the previous alias is being persisted.
     const newer = { ...record, updatedAt: 11 };
     const save = db.setItem;
-    const writingAddress = vi.spyOn(db, "setItem").mockImplementationOnce(async (...args) => {
-      communitiesStore.setState(({ communities }) => ({
-        communities: { ...communities, [publicKey]: newer },
-      }));
-      return save(...args);
+    const writingAlias = vi.spyOn(db, "setItem").mockImplementation(async (key, value) => {
+      if (key === oldAddress) {
+        communitiesStore.setState(({ communities }) => ({
+          communities: { ...communities, [publicKey]: newer },
+        }));
+        await save(publicKey, newer);
+      }
+      return save(key, value);
     });
     try {
       await editCommunity(address, { roles: {} }, account);
       expect(communitiesStore.getState().communities[publicKey]).toBe(newer);
+      expect(await db.getItem(publicKey)).toEqual(newer);
     } finally {
-      writingAddress.mockRestore();
+      writingAlias.mockRestore();
     }
   });
 

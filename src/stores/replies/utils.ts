@@ -552,23 +552,23 @@ export const getUpdatedFeeds = async (
 
     for (let i = 0; i < updatedFeed.length; i++) {
       const loadedReply = updatedFeed[i];
+      const previousUpdatedReply = previousUpdatedFeed[i];
+      const sameCid = previousUpdatedReply?.cid === loadedReply?.cid;
+      // Dismissing a notification can refill its slot without changing page length.
+      if (!sameCid) updatedFeedChanged = true;
       if (!loadedReply?.cid) {
         continue;
       }
 
-      const previousUpdatedReply = previousUpdatedFeed[i];
       if (
-        previousUpdatedReply?.cid === loadedReply.cid &&
+        sameCid &&
         previousUpdatedReply !== loadedReply &&
         (isNotificationReply(previousUpdatedReply) || isNotificationReply(loadedReply))
       ) {
         updatedFeedChanged = true;
         continue;
       }
-      if (
-        previousUpdatedReply?.cid === loadedReply.cid &&
-        (previousUpdatedReply.updatedAt || 0) > (loadedReply.updatedAt || 0)
-      ) {
+      if (sameCid && (previousUpdatedReply.updatedAt || 0) > (loadedReply.updatedAt || 0)) {
         updatedFeed[i] = previousUpdatedReply;
         updatedFeedChanged = true;
       }

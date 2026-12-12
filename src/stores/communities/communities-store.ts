@@ -1029,21 +1029,21 @@ const communitiesStore = createStore<CommunitiesState>(
       }
       // A local role edit need not advance updatedAt. A tied alias would still show
       // the previous roles, so refresh its roles without changing lookup-specific data.
-      const roleEdits = (communities: Communities) => {
-        const aliases: Communities = {};
-        if (!updatedCommunity.publicKey || !("roles" in communityEditOptions)) return aliases;
-        for (const [key, alias] of Object.entries(communities)) {
+      function* roleEdits() {
+        if (!updatedCommunity.publicKey || !("roles" in communityEditOptions)) return;
+        for (const key of Object.keys(getState().communities)) {
+          // A prior alias write can yield while this one receives a newer record.
+          const alias = getState().communities[key];
           if (
             !updates[key] &&
             alias?.publicKey === updatedCommunity.publicKey &&
             alias.updatedAt === updatedCommunity.updatedAt
           ) {
-            aliases[key] = { ...alias, roles: updatedCommunity.roles };
+            yield [key, { ...alias, roles: updatedCommunity.roles }] as const;
           }
         }
-        return aliases;
-      };
-      for (const [key, alias] of Object.entries(roleEdits(getState().communities))) {
+      }
+      for (const [key, alias] of roleEdits()) {
         await communitiesDatabase.setItem(key, alias);
       }
       withLogTags(log, { publicKey: community?.publicKey })("communitiesStore.editCommunity", {
@@ -1051,7 +1051,7 @@ const communitiesStore = createStore<CommunitiesState>(
         updatedAddress: community.address,
       });
       setState(({ communities }: CommunitiesState) => ({
-        communities: { ...communities, ...updates, ...roleEdits(communities) },
+        communities: { ...communities, ...updates, ...Object.fromEntries(roleEdits()) },
       }));
     },
 

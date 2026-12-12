@@ -1500,6 +1500,26 @@ describe("replies utils", () => {
   });
 
   describe("getUpdatedFeeds", () => {
+    test("dismissing a notification replaces it with the next reply on a full page", async () => {
+      const feeds = { feed: { accountId: mockAccountId, commentCid: "post", sortType: "new" } };
+      const accounts = { [mockAccountId]: { pkc: { validateComment: async () => true } } };
+      const first = { cid: "first", parentCid: "post", communityAddress: "sub", timestamp: 10 };
+      const second = { ...first, cid: "second", timestamp: 9 };
+      const notifications = await getNotificationReplies(feeds, {}, {
+        accounts,
+        accountsCommentsReplies: { [mockAccountId]: { first, second } },
+      } as any);
+      const [dismissed, next] = notifications.get(mockAccountId)!.get("post")!;
+      const result = await getUpdatedFeeds(
+        feeds,
+        { feed: [next] },
+        { feed: [dismissed] },
+        { feed: [next] },
+        accounts,
+      );
+      expect(result.feed).toEqual([next]);
+    });
+
     test("dismissing another notification does not roll back an updated page reply", async () => {
       const feeds = { feed: { accountId: mockAccountId, commentCid: "post", sortType: "new" } };
       const accounts = { [mockAccountId]: { pkc: { validateComment: async () => true } } };
