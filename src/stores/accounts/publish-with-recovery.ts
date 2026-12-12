@@ -46,9 +46,17 @@ export async function withPublisher<T>(account: Account, work: () => Promise<T>)
 }
 
 // publish() can resolve while a challenge exchange is still in flight.
-const publicationClients = new Map<any, () => void>();
+const publicationClients = new Map<any, { release: () => void; editAccountId?: string }>();
+
+// Comments and votes have their own cancellable sessions. Edits need to stop
+// on deletion as well, even if their original client has since been replaced.
+export const getPendingEdits = (accountId: string) =>
+  [...publicationClients]
+    .filter(([, owner]) => owner.editAccountId === accountId)
+    .map(([publication]) => publication);
+
 export const releasePublicationClient = (publication: object) => {
-  publicationClients.get(publication)?.();
+  publicationClients.get(publication)?.release();
   publicationClients.delete(publication);
 };
 
@@ -75,7 +83,11 @@ type PublishAttempt = {
 // Each pkc-js instance runs one exchange. Only the signed wire record from the
 // first exchange may be replayed: new create options would sign a different post.
 export const publishWithRecovery = async (publication: any, attempt: PublishAttempt) => {
-  publicationClients.set(publication, retainPublisher(attempt.account));
+  publicationClients.set(publication, {
+    release: retainPublisher(attempt.account),
+    editAccountId:
+      attempt.type === "comment" || attempt.type === "vote" ? undefined : attempt.account.id,
+  });
   let replaced = false;
   let ended = false;
   let duplicate = false;
@@ -124,7 +136,7 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
         } catch (replayError) {
           if (!attempt.canReplay || attempt.canReplay(error)) {
             attempt.onPublishingStateChange("failed");
-            attempt.onRejection(replayError);
+            await attempt.onRejection(replayError);
           }
         }
         return;
@@ -133,8 +145,10 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
         ended = true;
         unconfirmed = false;
       }
-      if (rejected) attempt.onRejection(error);
-      else attempt.onError(error);
+      // Terminal callbacks can remove an edit or restore an earlier vote in
+      // IndexedDB. Keep sync deferred until that write has settled.
+      if (rejected) await attempt.onRejection(error);
+      else await attempt.onError(error);
     } finally {
       if (finish) releasePublicationClient(publication);
     }

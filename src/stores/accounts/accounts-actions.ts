@@ -3,6 +3,7 @@ import chain from "../../lib/chain";
 import { retireClient, withClient } from "./client-lifecycle";
 import { getLogErrorCode } from "../../lib/log-tags";
 import {
+  getPendingEdits,
   isPublishEndingError,
   publishWithRecovery,
   releasePublicationClient,
@@ -387,21 +388,23 @@ const abandonAccountPublishSessions = (accountId: string) => {
       abandonAndStopPublishSession(accountId, session.currentIndex);
     }
   }
+  const toStop = getPendingEdits(accountId);
   const votePublishSessionKeyPrefix = getVotePublishSessionKey(accountId, "");
   for (const [key, session] of activeVotePublishSessions) {
     if (!key.startsWith(votePublishSessionKeyPrefix)) continue;
     activeVotePublishSessions.delete(key);
-    for (const publication of session.publications) {
-      Promise.resolve()
-        .then(() => publication?.stop?.())
-        .finally(() => releasePublicationClient(publication))
-        .catch((error) =>
-          log.error("vote.stop() error during account delete", {
-            accountId,
-            errorCode: getLogErrorCode(error),
-          }),
-        );
-    }
+    toStop.push(...session.publications);
+  }
+  for (const publication of toStop) {
+    Promise.resolve()
+      .then(() => publication?.stop?.())
+      .finally(() => releasePublicationClient(publication))
+      .catch((error) =>
+        log.error("publication.stop() error during account delete", {
+          accountId,
+          errorCode: getLogErrorCode(error),
+        }),
+      );
   }
 };
 
@@ -558,8 +561,9 @@ const getStoredAccountEditTarget = (storedAccountEdit: any) =>
 // The host can apply edits in arrival order. The local history is append-only
 // apart from rollbacks, so it also orders edits made in the same second.
 const canReplayEdit =
-  (accountId: string, edit: AccountEdit, onSuperseded: (timeout: unknown) => void) =>
+  (account: Account, edit: AccountEdit, onSuperseded: (timeout: unknown) => Promise<void>) =>
   (timeout: unknown) => {
+    const accountId = account.id;
     if (isAccountDeleted(accountId)) return false;
     const target = getStoredAccountEditTarget(edit);
     const edits = accountsStore.getState().accountsEdits[accountId]?.[target] ?? [];
@@ -573,7 +577,7 @@ const canReplayEdit =
     for (let i = index + 1; i < edits.length; i++) {
       const newer = normalizeStoredAccountEditForSummary(edits[i]);
       if (fields.some((field) => newer[field] !== undefined)) {
-        onSuperseded(timeout);
+        void withPublisher(account, () => onSuperseded(timeout));
         return false;
       }
     }
@@ -2813,7 +2817,7 @@ const publishVoteForAccount = async (
         if (voteSequence === votePublishSession.sequence) return true;
         // The host replaces a vote on arrival, regardless of its timestamp. End the
         // older attempt with its original timeout rather than overwrite a newer vote.
-        void errorReporter.reportPublishRejection(timeout);
+        void withPublisher(account, () => errorReporter.reportPublishRejection(timeout));
         return false;
       },
       onReplay: (replay) => {
@@ -2881,23 +2885,29 @@ const abandonVotePublishSession = async (
   if (!session || (votePublishSession && session !== votePublishSession)) return;
   endVotePublishSession(accountId, commentCid);
 
-  for (const publication of session.publications) {
-    try {
-      const stop = publication?.stop?.bind(publication);
+  // stop() itself can release the last publication. Keep the sync guard
+  // until the optimistic vote has also been rolled back in storage.
+  const account = accountsStore.getState().accounts[accountId];
+  if (!account) return;
+  await withPublisher(account, async () => {
+    for (const publication of session.publications) {
       try {
-        if (typeof stop === "function") await stop();
-      } finally {
-        releasePublicationClient(publication);
+        const stop = publication?.stop?.bind(publication);
+        try {
+          if (typeof stop === "function") await stop();
+        } finally {
+          releasePublicationClient(publication);
+        }
+      } catch (e) {
+        log.error("vote.stop() error during abandon", {
+          accountId,
+          commentCid,
+          errorCode: getLogErrorCode(e),
+        });
       }
-    } catch (e) {
-      log.error("vote.stop() error during abandon", {
-        accountId,
-        commentCid,
-        errorCode: getLogErrorCode(e),
-      });
     }
-  }
-  await restoreAccountVote(accountId, commentCid, session.previousAccountVote);
+    await restoreAccountVote(accountId, commentCid, session.previousAccountVote);
+  });
   log("accountsActions.abandonVote", { accountId, commentCid });
 };
 
@@ -2946,6 +2956,7 @@ const publishCommentEditForAccount = async (
     createCommentEditOptions,
     account,
   );
+  if (isAccountDeleted(account.id)) return;
   const storedCreateCommentEditOptions = {
     ...normalizePublicationOptionsForStore(createCommentEditOptions),
     clientId: uuid(),
@@ -2960,6 +2971,7 @@ const publishCommentEditForAccount = async (
   let challengeSucceeded = false;
   let rollbackPendingEditPromise: Promise<void> | undefined;
   const rollbackStoredCommentEdit = () => {
+    if (isAccountDeleted(account.id)) return;
     if (!rollbackPendingEditPromise && !challengeSucceeded) {
       rollbackPendingEditPromise = Promise.all([
         accountsDatabase.deleteAccountEdit(account.id, storedCommentEdit),
@@ -2983,10 +2995,12 @@ const publishCommentEditForAccount = async (
     return rollbackPendingEditPromise;
   };
 
+  if (isAccountDeleted(account.id)) return;
   const targetEdits = await accountsDatabase.addAccountEdit(
     account.id,
     storedCreateCommentEditOptions,
   );
+  if (isAccountDeleted(account.id)) return;
   log("accountsActions.publishCommentEdit", {
     accountId: account.id,
     commentCid: createCommentEditOptions.commentCid,
@@ -3005,6 +3019,7 @@ const publishCommentEditForAccount = async (
   });
 
   const publishAndRetryFailedChallengeVerification = async (isReplay = false) => {
+    if (isAccountDeleted(account.id)) return;
     const activeCommentEdit = commentEdit;
     // only an error that ended the publish rolls back the edit
     const errorReporter = createPublicationErrorReporter(
@@ -3030,6 +3045,7 @@ const publishCommentEditForAccount = async (
         await rollbackStoredCommentEdit();
         return;
       }
+      if (isAccountDeleted(account.id)) return;
       if (!challengeVerification.challengeSuccess && lastChallenge) {
         // publish again automatically on fail
         createCommentEditOptions = {
@@ -3049,7 +3065,7 @@ const publishCommentEditForAccount = async (
       type: "commentEdit",
       isReplay,
       createFromSigned: (signed) => account.pkc.createCommentEdit(signed),
-      canReplay: canReplayEdit(account.id, storedCommentEdit, errorReporter.reportPublishRejection),
+      canReplay: canReplayEdit(account, storedCommentEdit, errorReporter.reportPublishRejection),
       onReplay: (replay) => {
         commentEdit = replay;
         lastChallenge = undefined;
@@ -3111,6 +3127,7 @@ const publishCommentModerationForAccount = async (
     createCommentModerationOptions,
     account,
   );
+  if (isAccountDeleted(account.id)) return;
   const storedCreateCommentModerationOptions = {
     ...normalizePublicationOptionsForStore(createCommentModerationOptions),
     clientId: uuid(),
@@ -3127,6 +3144,7 @@ const publishCommentModerationForAccount = async (
   let rollbackStoredCommentModerationRequested = false;
   let rollbackPendingEditPromise: Promise<void> | undefined;
   const rollbackStoredCommentModeration = () => {
+    if (isAccountDeleted(account.id)) return;
     rollbackStoredCommentModerationRequested = true;
     if (!storedCommentModerationAdded) {
       return Promise.resolve();
@@ -3155,6 +3173,7 @@ const publishCommentModerationForAccount = async (
   };
 
   const publishAndRetryFailedChallengeVerification = async (isReplay = false) => {
+    if (isAccountDeleted(account.id)) return;
     const activeCommentModeration = commentModeration;
     // only an error that ended the publish rolls back the moderation
     const errorReporter = createPublicationErrorReporter(
@@ -3183,6 +3202,7 @@ const publishCommentModerationForAccount = async (
         await rollbackStoredCommentModeration();
         return;
       }
+      if (isAccountDeleted(account.id)) return;
       if (!challengeVerification.challengeSuccess && lastChallenge) {
         // publish again automatically on fail
         createCommentModerationOptions = {
@@ -3203,7 +3223,7 @@ const publishCommentModerationForAccount = async (
       isReplay,
       createFromSigned: (signed) => account.pkc.createCommentModeration(signed),
       canReplay: canReplayEdit(
-        account.id,
+        account,
         storedCommentModeration,
         errorReporter.reportPublishRejection,
       ),
@@ -3222,10 +3242,12 @@ const publishCommentModerationForAccount = async (
 
   publishAndRetryFailedChallengeVerification();
 
+  if (isAccountDeleted(account.id)) return;
   const targetEdits = await accountsDatabase.addAccountEdit(
     account.id,
     storedCreateCommentModerationOptions,
   );
+  if (isAccountDeleted(account.id)) return;
   log("accountsActions.publishCommentModeration", {
     accountId: account.id,
     commentCid: createCommentModerationOptions.commentCid,
@@ -3305,6 +3327,7 @@ const publishCommunityEditForAccount = async (
     createCommunityEditOptions,
     account,
   );
+  if (isAccountDeleted(account.id)) return;
   const storedCreateCommunityEditOptions = {
     ...normalizePublicationOptionsForStore(createCommunityEditOptions),
     clientId: uuid(),
@@ -3313,6 +3336,7 @@ const publishCommunityEditForAccount = async (
   let challengeSucceeded = false;
   let rollbackPendingEditPromise: Promise<void> | undefined;
   const rollbackStoredCommunityEdit = () => {
+    if (isAccountDeleted(account.id)) return;
     if (!rollbackPendingEditPromise && !challengeSucceeded) {
       rollbackPendingEditPromise = Promise.all([
         accountsDatabase.deleteAccountEdit(account.id, storedCommunityEdit),
@@ -3336,7 +3360,9 @@ const publishCommunityEditForAccount = async (
     return rollbackPendingEditPromise;
   };
   const storePublishedCommunityEdit = async () => {
+    if (isAccountDeleted(account.id)) return;
     await accountsDatabase.addAccountEdit(account.id, storedCreateCommunityEditOptions);
+    if (isAccountDeleted(account.id)) return;
     accountsStore.setState(({ accountsEdits, accountsEditsSummaries }) => {
       const nextState: any = addStoredAccountEditSummaryToState(
         accountsEditsSummaries,
@@ -3370,6 +3396,7 @@ const publishCommunityEditForAccount = async (
   );
   let lastChallenge: Challenge | undefined;
   const publishAndRetryFailedChallengeVerification = async (isReplay = false) => {
+    if (isAccountDeleted(account.id)) return;
     const activeCommunityEdit = communityEdit;
     // only an error that ended the publish rolls back the edit
     const errorReporter = createPublicationErrorReporter(
@@ -3395,6 +3422,7 @@ const publishCommunityEditForAccount = async (
         await rollbackStoredCommunityEdit();
         return;
       }
+      if (isAccountDeleted(account.id)) return;
       if (!challengeVerification.challengeSuccess && lastChallenge) {
         // publish again automatically on fail
         createCommunityEditOptions = {
@@ -3414,11 +3442,7 @@ const publishCommunityEditForAccount = async (
       type: "communityEdit",
       isReplay,
       createFromSigned: (signed) => createPkcCommunityEdit(account.pkc, signed),
-      canReplay: canReplayEdit(
-        account.id,
-        storedCommunityEdit,
-        errorReporter.reportPublishRejection,
-      ),
+      canReplay: canReplayEdit(account, storedCommunityEdit, errorReporter.reportPublishRejection),
       onReplay: (replay) => {
         communityEdit = replay;
         lastChallenge = undefined;

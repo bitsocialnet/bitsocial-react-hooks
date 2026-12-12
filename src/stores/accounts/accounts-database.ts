@@ -726,7 +726,8 @@ const removeAccountUnqueued = async (account: Account) => {
   await accountDeletedNotificationsDatabase.clear();
 
   const accountEditsDatabase = getAccountEditsDatabase(account.id);
-  await accountEditsDatabase.clear();
+  // An edit accepted just before deletion can still be writing its summary.
+  await queueAccountEditsMutation(account.id, () => accountEditsDatabase.clear());
 };
 
 const removeAccount = (account: Account) =>

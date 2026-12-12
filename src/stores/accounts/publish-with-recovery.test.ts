@@ -1,4 +1,5 @@
 import { vi } from "vitest";
+import { isPublishing } from "./publish-with-recovery";
 import { setPkcJs } from "../../lib/pkc-js";
 import PkcJsMock from "../../lib/pkc-js/pkc-js-mock";
 import testUtils, { renderHook } from "../../lib/test-utils";
@@ -108,6 +109,99 @@ describe("recover a signed publication after the community stayed silent", () =>
   });
   afterEach(() => vi.restoreAllMocks());
   afterAll(() => testUtils.restoreAll());
+
+  test.each(["rejection", "error", "abandon"] as const)(
+    "blocks sync through the deferred rollback of a vote after %s",
+    async (reason) => {
+      const { id, pkc } = currentAccount();
+      const createVote = pkc.createVote.bind(pkc);
+      const attempts = captureAttempts("createVote");
+      const options = callbacks();
+      let finishRollback!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        finishRollback = resolve;
+      });
+      const write = accountsDatabase.addAccountVote;
+      const save = vi
+        .spyOn(accountsDatabase, "addAccountVote")
+        .mockImplementation(async (...args) => {
+          if (args[1].vote === 0) await pending;
+          return write(...args);
+        });
+      if (reason === "rejection") {
+        vi.spyOn(pkc, "createVote").mockImplementationOnce(async (input: any) => {
+          const vote = await createVote(input);
+          vote.publish = () => Promise.reject(Error("rejected"));
+          return vote;
+        });
+      }
+      await publishActions[1].run(options);
+      if (reason === "error")
+        fail(attempts[0].publication, Object.assign(Error("failed"), { code: "ERR_FAILED" }));
+      const abandon = reason === "abandon" ? actions.abandonVote(commentCid) : undefined;
+      try {
+        await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+        expect(isPublishing(id)).toBe(true);
+      } finally {
+        finishRollback();
+        await abandon;
+      }
+      await vi.waitFor(() => expect(isPublishing(id)).toBe(false));
+      expect(accountsStore.getState().accountsVotes[id][commentCid].vote).toBe(0);
+    },
+  );
+
+  test.each(publishActions.slice(2))(
+    "$method cannot write or publish an edit after deletion during creation",
+    async ({ method, run }) => {
+      const account = currentAccount();
+      const create = account.pkc[method].bind(account.pkc);
+      let resume!: () => void;
+      const pending = new Promise<void>((resolve) => {
+        resume = resolve;
+      });
+      const publish = vi.fn();
+      const creating = vi.spyOn(account.pkc, method).mockImplementation(async (input: any) => {
+        const publication = await create(input);
+        publication.publish = publish;
+        await pending;
+        return publication;
+      });
+      await actions.createAccount("remaining");
+      const write = vi.spyOn(accountsDatabase, "addAccountEdit");
+      const editing = run(callbacks());
+      try {
+        await vi.waitFor(() => expect(creating).toHaveBeenCalledOnce());
+        await actions.deleteAccount(account.name);
+      } finally {
+        resume();
+        await editing;
+      }
+      expect(write).not.toHaveBeenCalled();
+      expect(publish).not.toHaveBeenCalled();
+      expect(accountsStore.getState().accountsEdits[account.id]).toBeUndefined();
+      expect(isPublishing(account.id)).toBe(false);
+    },
+  );
+
+  test.each(publishActions.slice(2))(
+    "$method stops a pending edit on deletion and ignores late rejection",
+    async ({ method, run }) => {
+      const account = currentAccount();
+      const attempts = captureAttempts(method);
+      await run(callbacks());
+      const { publication } = attempts[0];
+      const stop = vi.spyOn(publication, "stop");
+      const rollback = vi.spyOn(accountsDatabase, "deleteAccountEdit");
+      await actions.createAccount("remaining");
+      await actions.deleteAccount(account.name);
+      expect(stop).toHaveBeenCalledOnce();
+      fail(publication, Object.assign(Error("failed"), { code: "ERR_FAILED" }));
+      expect(rollback).not.toHaveBeenCalled();
+      expect(accountsStore.getState().accountsEdits[account.id]).toBeUndefined();
+      expect(isPublishing(account.id)).toBe(false);
+    },
+  );
 
   test("a client replaced during a vote stays alive through signed replay and verification", async () => {
     const account = currentAccount();
