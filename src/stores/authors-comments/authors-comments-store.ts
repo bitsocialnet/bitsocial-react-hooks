@@ -29,13 +29,13 @@ export const commentBufferSize = 50;
 
 type ProfileResolution = {
   request: Promise<string>;
-  subscribers: number;
+  subscribers: Map<string, number>;
   result?: { key?: string; error?: Error };
 };
 
 type AuthorsCommentsState = {
   profileResolutions: Map<PkcClient, Map<string, ProfileResolution>>;
-  subscribeToProfileName: (client: PkcClient, name: string) => () => void;
+  subscribeToProfileName: (client: PkcClient, name: string, candidateKey: string) => () => void;
   // authorCommentsName is a string used a key to represent authorAddress + filter + accountId
   options: { [authorCommentsName: string]: AuthorCommentsOptions };
   loadedComments: { [authorCommentsName: string]: Comment[] };
@@ -54,7 +54,7 @@ type AuthorsCommentsState = {
 
 // Only share verification while a profile is open. A later visit must be able to retry
 // a failed lookup or discover a new owner of the name.
-const subscribeToProfileName = (client: PkcClient, name: string) => {
+const subscribeToProfileName = (client: PkcClient, name: string, candidateKey: string) => {
   const current = () => authorsCommentsStore.getState().profileResolutions.get(client)?.get(name);
   const update = (value?: ProfileResolution) => {
     const profileResolutions = new Map(authorsCommentsStore.getState().profileResolutions);
@@ -67,9 +67,14 @@ const subscribeToProfileName = (client: PkcClient, name: string) => {
   };
 
   const existing = current();
-  const request = existing?.request ?? resolveAuthorNameWithProtocol(client, { name });
-  update({ ...existing, request, subscribers: (existing?.subscribers ?? 0) + 1 });
-  if (!existing) {
+  // A different signer may now own the same name. Share pending lookups across consumers,
+  // but refresh a settled lookup when a new candidate appears.
+  const subscribers = new Map(existing?.subscribers);
+  const reusable = !existing?.result || subscribers.has(candidateKey) ? existing : undefined;
+  subscribers.set(candidateKey, (subscribers.get(candidateKey) ?? 0) + 1);
+  const request = reusable?.request ?? resolveAuthorNameWithProtocol(client, { name });
+  update({ request, subscribers, result: reusable?.result });
+  if (!reusable) {
     const finish = (result: { key: string } | { error: Error }) => {
       const entry = current();
       if (entry?.request === request) update({ ...entry, result });
@@ -81,8 +86,12 @@ const subscribeToProfileName = (client: PkcClient, name: string) => {
   }
   return () => {
     const entry = current();
-    if (entry?.request !== request) return;
-    update(entry.subscribers > 1 ? { ...entry, subscribers: entry.subscribers - 1 } : undefined);
+    const count = entry?.subscribers.get(candidateKey);
+    if (!entry || !count) return;
+    const remaining = new Map(entry.subscribers);
+    if (count > 1) remaining.set(candidateKey, count - 1);
+    else remaining.delete(candidateKey);
+    update(remaining.size ? { ...entry, subscribers: remaining } : undefined);
   };
 };
 
@@ -434,6 +443,31 @@ const matchesProfile = (comment: Comment, options: AuthorCommentsOptions) => {
     : matchesAuthorIdentifier(comment.author, options.authorAddress);
 };
 
+// pkc-js may reject a name after the comment entered an open profile. Loaded pages
+// normally preserve their existing rows, so evict the cid from those and the buffer.
+const removeRejectedComment = (authorAddress: string, commentCid: string) => {
+  const { bufferedCommentCids, loadedComments, lastCommentCids, options, updateLoadedComments } =
+    authorsCommentsStore.getState();
+  if (!bufferedCommentCids[authorAddress]?.has(commentCid)) return;
+  const remaining = new Set(bufferedCommentCids[authorAddress]);
+  remaining.delete(commentCid);
+  const loaded = { ...loadedComments };
+  for (const [name, option] of Object.entries(options)) {
+    if (option.authorAddress === authorAddress) {
+      loaded[name] = loaded[name].filter((comment) => comment.cid !== commentCid);
+    }
+  }
+  authorsCommentsStore.setState({
+    bufferedCommentCids: { ...bufferedCommentCids, [authorAddress]: remaining },
+    loadedComments: loaded,
+    lastCommentCids:
+      lastCommentCids[authorAddress] === commentCid
+        ? { ...lastCommentCids, [authorAddress]: undefined }
+        : lastCommentCids,
+  });
+  updateLoadedComments();
+};
+
 // if commentStore changed, update loadedComments, bufferedCommentCids, shouldFetchNextComment and nextCommentCidsToFetch
 let previousComments = new QuickLru({ maxSize: 10000 });
 let authorCommentCidsFetching: { [authorCommentKey: string]: boolean } = {};
@@ -450,8 +484,9 @@ const updateCommentsOnCommentsChange =
     if (!comment?.timestamp || comment === previousComments.get(authorCommentKey)) {
       return;
     }
-    // comment author address is incorrect, do nothing
+    previousComments.set(authorCommentKey, comment);
     if (!matchesProfile(comment, options)) {
+      removeRejectedComment(options.authorAddress, commentCid);
       // a next cid by another author can't continue the author's comments, so nothing is left to
       // fetch, otherwise the chain would wait on it forever
       if (
@@ -471,7 +506,6 @@ const updateCommentsOnCommentsChange =
       }
       return;
     }
-    previousComments.set(authorCommentKey, comment);
 
     const {
       addBufferedCommentCid,
@@ -534,11 +568,11 @@ const setLastCommentCidOnCommentsChange =
     if (!comment?.timestamp || comment === previousLastComments.get(lastCommentKey)) {
       return;
     }
-    // comment author address is incorrect, do nothing
+    previousLastComments.set(lastCommentKey, comment);
     if (!matchesProfile(comment, options)) {
+      removeRejectedComment(options.authorAddress, commentCid);
       return;
     }
-    previousLastComments.set(lastCommentKey, comment);
 
     const {
       addBufferedCommentCid,

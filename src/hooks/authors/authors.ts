@@ -93,7 +93,11 @@ export function useAuthorComments(options?: UseAuthorCommentsOptions): UseAuthor
   }, [client, authorAddress, verifiedKey]);
   // A new seed cid does not discard previously verified pages for the same profile.
   const profileKey =
-    verifiedKey || (client && authorAddress && knownKeys.current.get(client)?.get(authorAddress));
+    verifiedKey ||
+    (authorResult.state !== "failed" &&
+      client &&
+      authorAddress &&
+      knownKeys.current.get(client)?.get(authorAddress));
   const chainKey = profileKey ? JSON.stringify([authorAddress, profileKey]) : authorAddress;
   const identityReady = !isName || !!authorResult.author;
   const authorCommentsName = useAuthorCommentsName(account?.id, chainKey, filter);
@@ -212,14 +216,14 @@ export function useAuthor(options?: UseAuthorOptions): UseAuthorResult {
       ? authorAddress
       : undefined;
   const subscribeToProfileName = useAuthorsCommentsStore((state) => state.subscribeToProfileName);
-  const currentResolution = useAuthorsCommentsStore((state) =>
-    client && unresolvedName && candidateKey
-      ? state.profileResolutions.get(client)?.get(unresolvedName)?.result
-      : undefined,
-  );
+  const currentResolution = useAuthorsCommentsStore((state) => {
+    if (!client || !unresolvedName || !candidateKey) return;
+    const entry = state.profileResolutions.get(client)?.get(unresolvedName);
+    return entry?.subscribers.has(candidateKey) ? entry.result : undefined;
+  });
   useEffect(() => {
     if (client && unresolvedName && candidateKey) {
-      return subscribeToProfileName(client, unresolvedName);
+      return subscribeToProfileName(client, unresolvedName, candidateKey);
     }
   }, [client, unresolvedName, candidateKey, subscribeToProfileName]);
   const waitingForName = !!(unresolvedName && candidateKey && !currentResolution);

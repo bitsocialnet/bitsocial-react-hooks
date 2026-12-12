@@ -13,6 +13,7 @@ import {
   resetAuthorAddressCacheForTesting,
 } from "../..";
 import { commentsPerPage } from "../../stores/authors-comments";
+import commentsStore from "../../stores/comments";
 import {
   useNftMetadataUrl,
   useNftImageUrl,
@@ -515,6 +516,50 @@ describe("authors", () => {
       }
     });
 
+    test("drops previously accepted profile comments when name resolution rejects them", async () => {
+      const name = "late.bso";
+      const resolver = vi
+        .spyOn(PKC.prototype, "resolveAuthorName")
+        .mockResolvedValue(resolvedAuthorNameResult("profile-key"));
+      const read = vi.spyOn(PKC.prototype, "commentToGet").mockImplementation((cid) => ({
+        cid,
+        author: {
+          name,
+          address: name,
+          publicKey: "profile-key",
+          previousCommentCid: cid === "seed" ? "linked" : undefined,
+        },
+      }));
+      const reject = (cid: string) =>
+        act(() => {
+          commentsStore.setState(({ comments }) => {
+            const comment = comments[cid];
+            return {
+              comments: {
+                ...comments,
+                [cid]: { ...comment, author: { ...comment.author, nameResolved: false } },
+              },
+            };
+          });
+        });
+      try {
+        rendered.rerender({ commentCid: "seed", authorAddress: name });
+        await waitFor(() => rendered.result.current.authorComments.length === 2);
+        expect(rendered.result.current.authorComments).toHaveLength(2);
+        await reject("linked");
+        expect(rendered.result.current.authorComments.map((comment: any) => comment.cid)).toEqual([
+          "seed",
+        ]);
+        await reject("seed");
+        expect(rendered.result.current.state).toBe("failed");
+        expect(rendered.result.current.authorComments).toEqual([]);
+        expect(rendered.result.current.hasMore).toBe(false);
+      } finally {
+        resolver.mockRestore();
+        read.mockRestore();
+      }
+    });
+
     test.each([
       { publicKey: "other-key", nameResolved: undefined },
       { publicKey: "profile-key", nameResolved: false },
@@ -830,6 +875,41 @@ describe("authors", () => {
       expect(rendered.result.current.error.message).toBe(
         "commentCid author.address is different from authorAddress",
       );
+    });
+
+    test("a new signer for an open name waits for fresh verification", async () => {
+      const name = "transferred.bso";
+      let finish!: () => void;
+      const resolver = vi
+        .spyOn(PKC.prototype, "resolveAuthorName")
+        .mockResolvedValueOnce(resolvedAuthorNameResult("old-key"))
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = () => resolve(resolvedAuthorNameResult("new-key"));
+            }),
+        );
+      const read = vi.spyOn(PKC.prototype, "commentToGet").mockImplementation((cid) => ({
+        cid,
+        author: { name, address: name, publicKey: cid === "old" ? "old-key" : "new-key" },
+      }));
+      const first = renderHook(() => useAuthor({ commentCid: "old", authorAddress: name }));
+      try {
+        await waitFor(() => first.result.current?.state === "succeeded");
+        expect(first.result.current?.author?.publicKey).toBe("old-key");
+        rendered.rerender({ commentCid: "new", authorAddress: name });
+        await waitFor(() => !!finish);
+        expect(rendered.result.current.state).toBe("initializing");
+        expect(rendered.result.current.error).toBeUndefined();
+        await act(async () => finish());
+        expect(rendered.result.current.author?.publicKey).toBe("new-key");
+        expect(first.result.current?.state).toBe("failed");
+        expect(resolver).toHaveBeenCalledTimes(2);
+      } finally {
+        first.unmount();
+        resolver.mockRestore();
+        read.mockRestore();
+      }
     });
 
     test("succeeded", async () => {

@@ -233,6 +233,15 @@ describe("PkcJsMock", () => {
 });
 
 describe("PkcJsMockContent", () => {
+  test("a verified mock name resolves to the generated signer", async () => {
+    const pkc = await PkcJsMockContent();
+    const { author } = await pkc.getComment({ cid: "mock-3-reply" });
+    expect(author.nameResolved).toBe(true);
+    expect(await pkc.resolveAuthorName({ name: author.name })).toEqual({
+      resolvedAuthorName: author.publicKey,
+    });
+  });
+
   test("Publication.stop() emits/sets expected stopped updating state", async () => {
     const pkc = await PkcJsMockContent();
     const comment = await pkc.createComment({ cid: "mock-content-comment-cid" });

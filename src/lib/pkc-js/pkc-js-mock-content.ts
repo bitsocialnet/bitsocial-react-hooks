@@ -340,7 +340,7 @@ const getAuthor = async (seed: string) => {
   if (isBsoName(author.address)) {
     author.name = author.address;
     author.nameResolved = true;
-    author.publicKey = await seedToCid(await getNumberHash(author.name));
+    author.publicKey = await getCidHash(author.name);
   } else {
     author.publicKey = author.address;
   }
@@ -979,7 +979,7 @@ class PKC extends EventEmitter {
       resolverClient.state = "stopped";
       resolverClient.emit("statechange", resolverClient.state);
     }
-    return "resolved author address";
+    return isBsoName(options.address) ? getCidHash(options.address) : "resolved author address";
   }
   async resolveAuthorName(
     options: PkcResolveAuthorNameOptions,
