@@ -73,6 +73,18 @@ const accountsStore = createStore<AccountsState>((setState: Function, getState: 
   accountsActionsInternal,
 }));
 
+// Capture before consumers receive mutable account objects. Resetting the store destroys its
+// subscriptions, so the reset helper reinstalls this internal observer before loading accounts.
+const observeAccountSnapshots = () =>
+  accountsStore.subscribe(({ accounts }, previous) => {
+    if (accounts === previous.accounts) return;
+    for (const [accountId, account] of Object.entries(accounts)) {
+      if (account !== previous.accounts[accountId])
+        accountsDatabase.rememberAccountSnapshot(account);
+    }
+  });
+observeAccountSnapshots();
+
 // load accounts from database once on load
 const initializeAccountsStore = async () => {
   await accountsDatabase.migrate();
@@ -227,6 +239,7 @@ export const resetAccountsStore = async () => {
     accountsActionsInternal.resetLazyAccountHistoryLoaders?.();
     // destroy all component subscriptions to the store
     accountsStore.destroy();
+    observeAccountSnapshots();
     // restore original state
     accountsStore.setState(originalState);
     // init the store
