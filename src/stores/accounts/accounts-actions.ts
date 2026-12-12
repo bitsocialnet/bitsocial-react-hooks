@@ -879,7 +879,8 @@ export const setActiveAccount = async (accountName: string) => {
   accountsStore.setState({ activeAccountId: accountId });
 };
 
-const setAccountMutations = new Map<string, Promise<void>>();
+type AccountSaveQueue = { pending: Promise<void>; lastSaved?: Account };
+const setAccountMutations = new Map<string, AccountSaveQueue>();
 
 export const setAccount = async (account: Account) => {
   const { accounts } = accountsStore.getState();
@@ -888,10 +889,12 @@ export const setAccount = async (account: Account) => {
     accounts?.[account.id],
     `cannot set account with account.id '${account.id}' id does not exist in database`,
   );
-  const previousAccount = accountsDatabase.getAccountSnapshot(accounts[account.id]);
+  const snapshot = accountsDatabase.getAccountSnapshot(accounts[account.id]);
 
-  const previousSave = setAccountMutations.get(account.id) || Promise.resolve();
-  const saving = previousSave
+  const queue: AccountSaveQueue = setAccountMutations.get(account.id) ?? {
+    pending: Promise.resolve(),
+  };
+  const saving = queue.pending
     .catch(() => {})
     .then(async () => {
       // Saved-comment actions publish their local result after persistence; let prior ones finish
@@ -901,6 +904,9 @@ export const setAccount = async (account: Account) => {
       }
       const beforeSave = accountsStore.getState().accounts[account.id];
       assert(beforeSave?.id, `account '${account.id}' was removed while setting the account`);
+      // A queued edit can undo an earlier save before it appears in the store. Compare with
+      // that submission, excluding other tabs' fields learned when we reloaded after saving.
+      const previousAccount = queue.lastSaved ?? snapshot;
 
       await validator.validateAccountsActionsSetAccountAuthorName(
         account.author,
@@ -921,6 +927,7 @@ export const setAccount = async (account: Account) => {
 
       // use this function to serialize and update all databases
       await accountsDatabase.addAccount(account, { previousAccount });
+      queue.lastSaved = account;
       const [newAccount, newAccountNamesToAccountIds] = await Promise.all<any>([
         // use this function to deserialize
         accountsDatabase.getAccount(account.id),
@@ -942,11 +949,12 @@ export const setAccount = async (account: Account) => {
         };
       });
     });
-  setAccountMutations.set(account.id, saving);
+  queue.pending = saving;
+  setAccountMutations.set(account.id, queue);
   try {
     await saving;
   } finally {
-    if (setAccountMutations.get(account.id) === saving) setAccountMutations.delete(account.id);
+    if (queue.pending === saving) setAccountMutations.delete(account.id);
   }
 };
 

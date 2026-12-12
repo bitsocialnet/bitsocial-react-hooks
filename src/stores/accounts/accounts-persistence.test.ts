@@ -187,6 +187,26 @@ describe("account mutations from stale tabs", () => {
     expect(currentAccount().mediaIpfsGatewayUrl).toBe("https://last.test");
   });
 
+  test("a queued revert wins without discarding fields discovered on the previous save", async () => {
+    await accountsActions.setAccount({
+      ...currentAccount(),
+      author: { ...currentAccount().author, displayName: "Al" },
+    });
+    const local = currentAccount();
+    await accountsActions.setAccount({ ...local, applicationSettings: opaqueSettings });
+    restoreAccountSnapshot(local);
+
+    await Promise.all([
+      accountsActions.setAccount({ ...local, author: { ...local.author, displayName: "Bob" } }),
+      accountsActions.setAccount({ ...local, author: { ...local.author, displayName: "Al" } }),
+    ]);
+
+    for (const account of [currentAccount(), await storedAccount()]) {
+      expect(account.author.displayName).toBe("Al");
+      expect(account.applicationSettings).toEqual(opaqueSettings);
+    }
+  });
+
   test("a setAccount completion does not restore an account removed from local state", async () => {
     const account = currentAccount();
     const getAccount = accountsDatabase.getAccount.bind(accountsDatabase);
