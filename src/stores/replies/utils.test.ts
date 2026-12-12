@@ -16,6 +16,45 @@ describe("replies utils", () => {
   describe("getFilteredSortedFeeds preloaded-page branches", () => {
     const mockAccountId = "mock-account";
 
+    test("flat feeds include only notification descendants of known parents and keep the page copy", () => {
+      const root = { cid: "thread", communityAddress: "sub", depth: 0 };
+      const child = {
+        cid: "child",
+        parentCid: root.cid,
+        postCid: root.cid,
+        communityAddress: root.communityAddress,
+        timestamp: 1,
+        depth: 1,
+      };
+      const nested = { ...child, cid: "nested", parentCid: child.cid, depth: 2, timestamp: 2 };
+      const inbox = new Map([
+        [
+          mockAccountId,
+          new Map([
+            [root.cid, [{ ...child, content: "duplicate" }]],
+            [child.cid, [nested]],
+            ["sibling", [{ ...nested, cid: "other", parentCid: "sibling" }]],
+          ]),
+        ],
+      ]);
+      const options = { accountId: mockAccountId, commentCid: root.cid, sortType: "new" };
+      const feeds = getFilteredSortedFeeds(
+        {
+          direct: options,
+          flat: { ...options, flat: true },
+          missing: { ...options, sortType: "unavailable" },
+        },
+        { thread: { ...root, replies: { pages: { new: { comments: [child] } } } } },
+        {},
+        {},
+        {},
+        inbox,
+      );
+      expect(feeds.direct).toEqual([child]);
+      expect(feeds.flat).toEqual([nested, child]);
+      expect(feeds.missing).toEqual([]);
+    });
+
     test("uses preloaded replies when comment.replies.pages[sortType].comments exists", () => {
       const feedName = "feed1";
       const preloadedReply = {
