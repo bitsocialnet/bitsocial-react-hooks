@@ -23,10 +23,14 @@ export const isPublishEndingError = (publication: any, error: any) =>
 // Optimistic votes and edits can still roll back. Never copy them to another device
 // before a verdict, including while a replacement client is being installed.
 const publishing = new Map<string, number>();
+// A full publish and rollback can occur between two reads of a sync snapshot.
+const generations = new Map<string, number>();
+export const getPublicationGeneration = (accountId: string) => generations.get(accountId) ?? 0;
 export const isPublishing = (accountId: string) => publishing.has(accountId);
 function retainPublisher(account: Account) {
   const release = retainClient(account?.pkc);
   const id = account?.id;
+  generations.set(id, getPublicationGeneration(id) + 1);
   publishing.set(id, (publishing.get(id) ?? 0) + 1);
   return () => {
     const count = publishing.get(id)! - 1;
@@ -61,6 +65,7 @@ export const releasePublicationClient = (publication: object) => {
 };
 
 export const resetPublications = () => {
+  generations.clear();
   for (const publication of publicationClients.keys()) {
     publication.removeAllListeners();
     releasePublicationClient(publication);
@@ -77,6 +82,7 @@ type PublishAttempt = {
   onVerification: (verification: ChallengeVerification, alreadyPublished?: boolean) => void;
   onError: (error: any) => void;
   onRejection: (error: any) => void;
+  onStop?: () => Promise<void> | void;
   onPublishingStateChange: (state: string, alreadyPublished?: boolean) => void;
 };
 
@@ -186,8 +192,19 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
   }
   publication.on("publishingstatechange", (state: string) => {
     if (replaced || duplicate) return;
-    // An app may stop an exchange directly while displaying a challenge.
-    if (state === "stopped" && !ended) releasePublicationClient(publication);
+    // Only stop() emits publishingState "stopped". A verdict or failure can
+    // change state to "stopped" earlier, while its normal teardown is pending.
+    if (state === "stopped" && !ended) {
+      const rollback = attempt.onStop?.();
+      if (rollback) {
+        ended = true;
+        unconfirmed = false;
+        void rollback.catch(attempt.onError).finally(() => releasePublicationClient(publication));
+      } else {
+        // A session already abandoned by its owner can still forward late events.
+        releasePublicationClient(publication);
+      }
+    }
     if (unconfirmed) {
       if (state === "succeeded") suppressedSuccess = true;
       return;

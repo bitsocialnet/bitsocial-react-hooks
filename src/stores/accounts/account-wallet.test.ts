@@ -92,6 +92,27 @@ describe("account ETH wallets", () => {
     },
   );
 
+  test("an old profile cannot restore a rotated wallet but a fresh external wallet can be saved", async () => {
+    const legacy = await importAccount(await v7Backup());
+    const proof = await rotateAccountEthWallet(legacy.name);
+    await expect(
+      setAccount({ ...legacy, author: { ...legacy.author, displayName: "stale" } }),
+    ).rejects.toThrow(/wallet/i);
+    const rotated = accountsStore.getState().accounts[legacy.id];
+    expect(rotated.author.wallets.eth).toEqual(proof);
+    await expect(setAccount({ ...rotated, author: legacy.author })).rejects.toThrow(/wallet/i);
+    expect(JSON.parse(await exportAccount(legacy.name)).account.author.wallets.eth).toEqual(proof);
+    const external = JSON.parse(await v7Backup(new Uint8Array(32).fill(2))).account.author.wallets
+      .eth;
+    await setAccount({
+      ...rotated,
+      author: { ...rotated.author, wallets: { ...rotated.author.wallets, eth: external } },
+    });
+    const saved = JSON.parse(await exportAccount(legacy.name)).account;
+    expect(saved.author.wallets.eth).toEqual(external);
+    expect(saved.ethWalletDerivation).toBe("hkdf-v1");
+  });
+
   test("explicit rotation changes only the built-in wallet and survives a backup round trip", async () => {
     const backup = await v7Backup();
     const account = await importAccount(backup);

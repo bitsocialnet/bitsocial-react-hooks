@@ -110,7 +110,7 @@ describe("recover a signed publication after the community stayed silent", () =>
   afterEach(() => vi.restoreAllMocks());
   afterAll(() => testUtils.restoreAll());
 
-  test.each(["rejection", "error", "abandon"] as const)(
+  test.each(["rejection", "error", "abandon", "stop"] as const)(
     "blocks sync through the deferred rollback of a vote after %s",
     async (reason) => {
       const { id, pkc } = currentAccount();
@@ -138,6 +138,10 @@ describe("recover a signed publication after the community stayed silent", () =>
       await publishActions[1].run(options);
       if (reason === "error")
         fail(attempts[0].publication, Object.assign(Error("failed"), { code: "ERR_FAILED" }));
+      if (reason === "stop") {
+        attempts[0].publication.simulateChallengeEvent();
+        await options.onChallenge.mock.calls[0][1].stop();
+      }
       const abandon = reason === "abandon" ? actions.abandonVote(commentCid) : undefined;
       try {
         await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(2));
@@ -203,6 +207,111 @@ describe("recover a signed publication after the community stayed silent", () =>
     },
   );
 
+  test.each(publishActions.slice(2))(
+    "$method rolls back a directly stopped challenge before releasing sync",
+    async ({ method, run }) => {
+      const { id } = currentAccount();
+      const attempts = captureAttempts(method);
+      const options = callbacks();
+      await run(options);
+      const gate = Promise.withResolvers<void>();
+      const remove = accountsDatabase.deleteAccountEdit;
+      const rollback = vi
+        .spyOn(accountsDatabase, "deleteAccountEdit")
+        .mockImplementation(async (...args) => {
+          await gate.promise;
+          return remove(...args);
+        });
+      try {
+        attempts[0].publication.simulateChallengeEvent();
+        await options.onChallenge.mock.calls[0][1].stop();
+        await vi.waitFor(() => expect(rollback).toHaveBeenCalledOnce());
+        expect(isPublishing(id)).toBe(true);
+      } finally {
+        gate.resolve();
+      }
+      await vi.waitFor(() => expect(isPublishing(id)).toBe(false));
+      const target = method === "createCommunityEdit" ? communityAddress : commentCid;
+      expect(accountsStore.getState().accountsEdits[id][target] ?? []).toHaveLength(0);
+      expect((await accountsDatabase.getAccountEdits(id))[target] ?? []).toHaveLength(0);
+      expect(options.onError).not.toHaveBeenCalled();
+    },
+  );
+
+  test("keeps a client and blocks sync through a pending link preview and its exchange", async () => {
+    const account = currentAccount();
+    const destroy = (account.pkc.destroy = vi.fn());
+    const attempts = captureAttempts("createComment");
+    const gate = Promise.withResolvers<{ linkWidth: number }>();
+    const utils = await import("./utils");
+    vi.spyOn(utils, "fetchCommentLinkDimensions").mockReturnValue(gate.promise);
+    try {
+      await publishActions[0].run({ ...callbacks(), link: "https://example.com/image.png" });
+      await actions.setAccount({
+        ...account,
+        pkcOptions: { ...account.pkcOptions, ipfsGatewayUrls: ["https://gateway.example"] },
+      });
+      expect(currentAccount().pkc).not.toBe(account.pkc);
+      expect(destroy).not.toHaveBeenCalled();
+      expect(isPublishing(account.id)).toBe(true);
+    } finally {
+      gate.resolve({ linkWidth: 100 });
+    }
+    await vi.waitFor(() => expect(attempts).toHaveLength(1));
+    expect(isPublishing(account.id)).toBe(true);
+    expect(destroy).not.toHaveBeenCalled();
+    attempts[0].publication.emit("challengeverification", {
+      challengeSuccess: false,
+      reason: "rejected",
+    });
+    await vi.waitFor(() => expect(destroy).toHaveBeenCalledOnce());
+    expect(isPublishing(account.id)).toBe(false);
+  });
+
+  test("abandoning a pending preview releases sync without waiting for the link", async () => {
+    const { id } = currentAccount();
+    const attempts = captureAttempts("createComment");
+    const utils = await import("./utils");
+    const gate = Promise.withResolvers<{ linkWidth: number }>();
+    vi.spyOn(utils, "fetchCommentLinkDimensions").mockReturnValue(gate.promise);
+    const options = callbacks();
+    try {
+      await publishActions[0].run({ ...options, link: "https://example.com/image.png" });
+      expect(isPublishing(id)).toBe(true);
+      await actions.deleteComment(0);
+      await vi.waitFor(() => expect(isPublishing(id)).toBe(false));
+    } finally {
+      gate.resolve({ linkWidth: 100 });
+    }
+    expect(await accountsDatabase.getAccountComments(id)).toEqual([]);
+    expect(attempts).toHaveLength(0);
+    expect(options.onError).not.toHaveBeenCalled();
+  });
+
+  test("a rejected comment creation after preview reports failure and ends the pending row", async () => {
+    const { id, pkc } = currentAccount();
+    const create = pkc.createComment.bind(pkc);
+    const error = Error("could not sign");
+    vi.spyOn(pkc, "createComment").mockImplementationOnce(create).mockRejectedValueOnce(error);
+    const utils = await import("./utils");
+    vi.spyOn(utils, "fetchCommentLinkDimensions").mockResolvedValue({});
+    const options = callbacks();
+    await publishActions[0].run({ ...options, link: "https://example.com/image.png" });
+    await vi.waitFor(() =>
+      expect(options.onError).toHaveBeenCalledExactlyOnceWith(error, expect.anything(), {
+        final: true,
+      }),
+    );
+    expect(options.onPublishingStateChange).toHaveBeenLastCalledWith("failed", expect.anything());
+    expect(accountsStore.getState().accountsComments[id][0]).toMatchObject({
+      state: "stopped",
+      publishingState: "failed",
+      error,
+    });
+    await vi.waitFor(() => expect(isPublishing(id)).toBe(false));
+    expect((await accountsDatabase.getAccountComments(id))[0].publishingState).toBe("failed");
+  });
+
   test("a client replaced during a vote stays alive through signed replay and verification", async () => {
     const account = currentAccount();
     const destroy = (account.pkc.destroy = vi.fn());
@@ -235,8 +344,9 @@ describe("recover a signed publication after the community stayed silent", () =>
       pkcOptions: { ...account.pkcOptions, ipfsGatewayUrls: ["https://gateway.example"] },
     });
     expect(destroy).not.toHaveBeenCalled();
-    attempts[0].publication.emit("publishingstatechange", "stopped");
-    expect(destroy).toHaveBeenCalledTimes(1);
+    await attempts[0].publication.stop();
+    await vi.waitFor(() => expect(destroy).toHaveBeenCalledTimes(1));
+    expect(accountsStore.getState().accountsVotes[account.id][commentCid].vote).toBe(0);
   });
 
   test.each(publishActions)(

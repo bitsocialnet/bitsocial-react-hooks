@@ -1,6 +1,6 @@
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex, utf8ToBytes } from "@noble/hashes/utils.js";
-import { getSignedCommentField } from "./utils";
+import { signedCommentIdentity } from "./utils";
 import type { Account } from "../../types";
 
 export const syncFields = ["subscriptions", "blockedAddresses", "blockedCids"] as const;
@@ -96,14 +96,7 @@ export function mergeSyncMetadata(account: Account, remote: SyncMetadata) {
 // Match the same signed fields as history import without keeping deleted post text.
 // A confirmed deletion also covers an earlier pending copy, but never another CID.
 function pendingIdentity(comment: any) {
-  const signed = JSON.stringify([
-    comment.timestamp,
-    comment.communityAddress,
-    comment.parentCid,
-    getSignedCommentField(comment, "content"),
-    getSignedCommentField(comment, "title"),
-    getSignedCommentField(comment, "link"),
-  ]);
+  const signed = signedCommentIdentity(comment);
   return bytesToHex(sha256(utf8ToBytes(signed)));
 }
 export const commentDeletionKeys = (comment: any) => {

@@ -34,6 +34,12 @@ export type CommunityIdentifier =
     };
 
 // useAccount(options): result
+export type AccountSyncOptions = {
+  syncUrl: string;
+  accountName?: string;
+  signal?: AbortSignal;
+};
+
 export interface UseAccountOptions extends Options {}
 export interface AccountKarma {
   replyUpvoteCount: number;

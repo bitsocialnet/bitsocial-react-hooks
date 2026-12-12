@@ -12,6 +12,27 @@ const createPerAccountDatabase = (databaseName: string, accountId: string) =>
     name: accountsDatabase.getPerAccountDatabaseName(databaseName, accountId),
   });
 
+// Capture the database instance used by the store so only this account's next
+// summary write fails. A fresh localForage instance shares data, not methods.
+const failNextEditSummary = async (accountId: string) => {
+  const edits = createPerAccountDatabase("accountEdits", accountId);
+  const create = vi.spyOn(localForage, "createInstance").mockReturnValueOnce(edits);
+  try {
+    await accountsDatabase.getAccountEditsSummary(accountId);
+  } finally {
+    create.mockRestore();
+  }
+  const write = edits.setItem.bind(edits);
+  const spy = vi.spyOn(edits, "setItem").mockImplementation(async (key, value) => {
+    if (key === "__summary") {
+      spy.mockRestore();
+      throw Error("summary write failed");
+    }
+    return write(key, value);
+  });
+  return edits;
+};
+
 describe("accounts-database", () => {
   beforeAll(() => setPkcJs(PkcJsMock));
   afterAll(() => restorePkcJs());
@@ -1115,6 +1136,22 @@ describe("accounts-database", () => {
       expect(await editsDb.getItem("__summary")).toEqual(summary);
     });
 
+    test("retries v1 edit migration when its summary could not be written", async () => {
+      const id = "v1-summary-retry";
+      const db = await failNextEditSummary(id);
+      const edit = { commentCid: "cid", content: "updated", timestamp: 42 };
+      await db.setItem("0", edit);
+      await db.setItem("length", 1);
+      await db.setItem("__storageVersion", 1);
+      await expect(accountsDatabase.getAccountEditsSummary(id)).rejects.toThrow(
+        "summary write failed",
+      );
+      expect(await db.getItem("__storageVersion")).toBe(1);
+      const summary = await accountsDatabase.getAccountEditsSummary(id);
+      expect(summary.cid.content.authorEdit).toEqual(edit);
+      expect(await db.getItem("__storageVersion")).toBe(2);
+    });
+
     test("addAccountVote with multiple votes hits getAccountVotes loop", async () => {
       const acc = makeAccount({ id: "vote-multi", name: "VoteMulti" });
       await accountsDatabase.addAccount(acc);
@@ -1569,6 +1606,27 @@ describe("accounts-database", () => {
         ["voted", 1],
       ]);
       expect(exported.accountEdits).toHaveLength(2);
+    });
+
+    test("a failed sync summary leaves no imported edits, then publishes them on retry", async () => {
+      const id = "sync-summary-retry";
+      const db = await failNextEditSummary(id);
+      const edits = { accountEdits: backup.accountEdits };
+      const onEditsSummaryChanged = vi.fn();
+      const options = { sync: true, onEditsSummaryChanged };
+      const first = await accountsDatabase.mergeAccountHistory(id, edits, options);
+      expect(first.error?.message).toBe("summary write failed");
+      expect(onEditsSummaryChanged).not.toHaveBeenCalled();
+      expect(await db.getItem("0")).toBeNull();
+      expect(await accountsDatabase.getAccountEdits(id)).toEqual({});
+      const second = await accountsDatabase.mergeAccountHistory(id, edits, options);
+      expect(second.error).toBeUndefined();
+      const summary = await accountsDatabase.getAccountEditsSummary(id);
+      expect(summary.published.content.authorEdit).toMatchObject({
+        content: "second edit",
+        timestamp: 6,
+      });
+      expect(onEditsSummaryChanged).toHaveBeenCalledExactlyOnceWith(summary);
     });
 
     test("merging the same backup again changes nothing", async () => {
@@ -2451,6 +2509,25 @@ describe("accounts-database", () => {
       const edits = await accountsDatabase.getAccountEdits(acc.id);
       expect(edits["same-cid"]).toHaveLength(1);
       expect(edits["same-cid"][0].content).toBe("edit2");
+    });
+
+    test("a failed edit deletion restores overwritten and removed rows on fallback storage", async () => {
+      const id = "edit-removal-retry";
+      const db = await failNextEditSummary(id);
+      const first = { commentCid: "cid", content: "earlier", timestamp: 1 };
+      const second = { commentCid: "cid", content: "later", timestamp: 2 };
+      await db.setItem("0", first);
+      await db.setItem("1", second);
+      await db.setItem("length", 2);
+      await db.setItem("__targetToIndices", { cid: [0, 1] });
+      await expect(accountsDatabase.deleteAccountEdit(id, first as any)).rejects.toThrow(
+        "summary write failed",
+      );
+      expect(await accountsDatabase.getAccountEdits(id)).toEqual({ cid: [first, second] });
+      expect(await db.getItem("length")).toBe(2);
+      await accountsDatabase.deleteAccountEdit(id, first as any);
+      expect(await accountsDatabase.getAccountEdits(id)).toEqual({ cid: [second] });
+      expect(await db.getItem("1")).toBeNull();
     });
 
     test("deleteAccountEdit matches identical optimistic edits by clientId", async () => {

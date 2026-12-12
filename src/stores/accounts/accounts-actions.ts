@@ -194,6 +194,7 @@ type PublishSession = {
   originalIndex: number;
   currentIndex: number;
   comment?: any;
+  cancelPreview?: () => void;
   // called with currentIndex after a deletion of an earlier account comment shifted it
   onIndexChange?: (index: number) => void;
 };
@@ -356,6 +357,7 @@ const abandonAndStopPublishSession = (accountId: string, index: number) => {
   const session = getPublishSessionByCurrentIndex(accountId, index);
   if (!session) return;
   abandonedPublishSessionIds.add(session.sessionId);
+  session.cancelPreview?.();
   try {
     const stop = session.comment?.stop?.bind(session.comment);
     void Promise.resolve(stop?.())
@@ -1516,12 +1518,30 @@ export const applySyncSettings = async (account: Account, remote: SyncMetadata) 
   const deleted = new Set<string>(merged.syncMetadata.deletedComments);
   if (deleted.size) {
     await queueAccountCommentAppend(account.id, async () => {
-      // Delete backwards through the normal path to keep pending publish indexes aligned.
+      await accountsDatabase.applyCommentDeletions(account.id, deleted);
+      // Live comments can include newer state and may already lack a deleted row.
+      // Apply the same filter here and move each publishing session at most once.
       const comments = accountsStore.getState().accountsComments[account.id] ?? [];
-      for (let i = comments.length - 1; i >= 0; i--) {
-        const current = accountsStore.getState().accountsComments[account.id]?.[i];
-        if (current && wasDeleted(deleted, current)) await deleteAccountComment(account.id, i);
+      const kept: AccountComment[] = [];
+      const newIndices = comments.map((comment, index) => {
+        if (wasDeleted(deleted, comment)) return -1;
+        const next = kept.length;
+        kept.push(index === next ? comment : { ...comment, index: next });
+        return next;
+      });
+      if (kept.length === comments.length) return;
+      const shifted: PublishSession[] = [];
+      for (const session of activePublishSessions.values()) {
+        if (session.accountId !== account.id) continue;
+        const next = newIndices[session.currentIndex];
+        if (next === -1) abandonAndStopPublishSession(account.id, session.currentIndex);
+        else if (next !== undefined && next !== session.currentIndex) {
+          session.currentIndex = next;
+          shifted.push(session);
+        }
       }
+      updateAccountCommentIndexes(account.id, kept);
+      for (const session of shifted) session.onIndexChange?.(session.currentIndex);
     });
   }
   return deleted;
@@ -2075,7 +2095,7 @@ const publishCommentForAccount = async (
         publishingState,
       } as AccountComment),
     ) as AccountComment;
-    accountsDatabase
+    return accountsDatabase
       .addAccountComment(account.id, terminalAccountComment, index)
       .catch((error: unknown) =>
         log.error("accountsActions.publishComment save terminal account comment error", {
@@ -2137,31 +2157,6 @@ const publishCommentForAccount = async (
   }
 
   let comment: any;
-  (async () => {
-    // fetch comment.link dimensions
-    if (publishCommentOptions.link) {
-      const commentLinkDimensions = await getCommentLinkDimensions(publishCommentOptions.link);
-      createCommentOptions = { ...createCommentOptions, ...commentLinkDimensions };
-      // save dimensions to db
-      createdAccountComment = { ...createdAccountComment, ...commentLinkDimensions };
-      await saveCreatedAccountComment(createdAccountComment);
-    }
-    if (isPublishSessionAbandoned(publishSessionId)) {
-      return;
-    }
-    comment = backfillPublicationCommunityAddress(
-      await account.pkc.createComment(createCommentOptions),
-      createCommentOptions,
-    );
-    syncCommentClientsSnapshot(publishSessionId, account.id, comment);
-    publishAndRetryFailedChallengeVerification();
-    log("accountsActions.publishComment", {
-      accountId: account.id,
-      communityAddress: comment.communityAddress,
-      accountCommentIndex,
-    });
-  })();
-
   let lastChallenge: Challenge | undefined;
   let lastReportedPublishError: Error | undefined;
   const normalizePublishError = (error: unknown): Error =>
@@ -2185,15 +2180,14 @@ const publishCommentForAccount = async (
       }
     });
   };
-  const recordPublishCommentError = (rawError: unknown, activeComment: any, final: boolean) => {
-    const error = normalizePublishError(rawError);
+  const recordPublishCommentError = (error: Error, activeComment: any, final: boolean) => {
     if (lastReportedPublishError === error) {
-      return error;
+      return;
     }
     lastReportedPublishError = error;
 
     const session = getActiveSessionForComment(activeComment);
-    if (!session) return error;
+    if (!session) return;
     const currentIndex = session.currentIndex;
     accountsStore.setState(({ accountsComments }) =>
       maybeUpdateAccountComment(accountsComments, account.id, currentIndex, (ac, acc) => {
@@ -2210,9 +2204,8 @@ const publishCommentForAccount = async (
       }),
     );
     if (final) {
-      saveTerminalAccountComment(currentIndex, "failed");
+      return saveTerminalAccountComment(currentIndex, "failed");
     }
-    return error;
   };
   const reportActivePublishCommentError = (
     rawError: unknown,
@@ -2220,13 +2213,15 @@ const publishCommentForAccount = async (
     final: boolean,
   ) => {
     if (!getActiveSessionForComment(activeComment)) return;
-    const error = recordPublishCommentError(rawError, activeComment, final);
+    const error = normalizePublishError(rawError);
+    const saved = recordPublishCommentError(error, activeComment, final);
     // only an error that ended the publish ends the session: pkc-js keeps processing the exchange
     // after an error it recovers from
     if (final) {
       queueCleanupFailedPublishSession(activeComment);
     }
     publishCommentOptions.onError?.(error, activeComment, { final });
+    return saved;
   };
   // the options onBeforeRepublish returns go through the same pipeline as the first publish; resolves
   // to false when the publish was abandoned while onBeforeRepublish ran
@@ -2269,9 +2264,9 @@ const publishCommentForAccount = async (
     );
     return true;
   };
-  // the failed comment was detached for the republish, so its stopped/failed state events were ignored:
-  // reattach it to end the publish with that state and the error, like any other publish error
-  const failRepublish = (error: unknown, failedComment: any) => {
+  // Preparation can fail before the first exchange or between attempts.
+  // Attach the last valid instance so the pending row gets its terminal state.
+  const failCommentPreparation = (error: unknown, failedComment: any) => {
     const session = getPublishSession(publishSessionId);
     if (!session || isPublishSessionAbandoned(publishSessionId)) return;
     updatePublishSessionComment(publishSessionId, failedComment);
@@ -2281,7 +2276,7 @@ const publishCommentForAccount = async (
       }),
     );
     publishCommentOptions.onPublishingStateChange?.("failed", failedComment);
-    reportActivePublishCommentError(error, failedComment, true);
+    return reportActivePublishCommentError(error, failedComment, true);
   };
   async function publishAndRetryFailedChallengeVerification(isReplay = false) {
     if (isPublishSessionAbandoned(publishSessionId)) {
@@ -2322,8 +2317,7 @@ const publishCommentForAccount = async (
               return;
             }
           } catch (error) {
-            failRepublish(error, activeComment);
-            return;
+            return failCommentPreparation(error, activeComment);
           }
         } else {
           createCommentOptions = { ...createCommentOptions, timestamp };
@@ -2522,6 +2516,43 @@ const publishCommentForAccount = async (
     });
   }
 
+  // The pending row returns before link preparation finishes. Keep its client
+  // and sync guard until publishWithRecovery takes ownership or preparation ends.
+  void withPublisher(account, async () => {
+    if (!pendingPublishSession || isPublishSessionAbandoned(publishSessionId)) return;
+    try {
+      if (publishCommentOptions.link) {
+        const cancelled = new Promise<void>((resolve) => {
+          pendingPublishSession.cancelPreview = resolve;
+        });
+        const dimensions = await Promise.race([
+          getCommentLinkDimensions(publishCommentOptions.link),
+          cancelled,
+        ]);
+        delete pendingPublishSession.cancelPreview;
+        if (!dimensions || isPublishSessionAbandoned(publishSessionId)) return;
+        createCommentOptions = { ...createCommentOptions, ...dimensions };
+        createdAccountComment = { ...createdAccountComment, ...dimensions };
+        await saveCreatedAccountComment(createdAccountComment);
+      }
+      if (isPublishSessionAbandoned(publishSessionId)) return;
+      comment = backfillPublicationCommunityAddress(
+        await account.pkc.createComment(createCommentOptions),
+        createCommentOptions,
+      );
+    } catch (error) {
+      return failCommentPreparation(error, validatedComment);
+    }
+    if (isPublishSessionAbandoned(publishSessionId)) return;
+    syncCommentClientsSnapshot(publishSessionId, account.id, comment);
+    void publishAndRetryFailedChallengeVerification();
+    log("accountsActions.publishComment", {
+      accountId: account.id,
+      communityAddress: comment.communityAddress,
+      accountCommentIndex,
+    });
+  });
+
   return createdAccountComment;
 };
 
@@ -2563,6 +2594,20 @@ export const deleteComment = async (
   await deleteAccountComment(account.id, accountCommentIndex);
 };
 
+const updateAccountCommentIndexes = (accountId: string, comments: AccountComment[]) => {
+  accountsStore.setState(({ accountsComments, accountsCommentsIndexes }) => {
+    const next = { ...accountsComments, [accountId]: comments };
+    return {
+      accountsComments: next,
+      accountsCommentsIndexes: {
+        ...accountsCommentsIndexes,
+        [accountId]: getAccountCommentsIndex(comments),
+      },
+      commentCidsToAccountsComments: getCommentCidsToAccountsComments(next),
+    };
+  });
+};
+
 const deleteAccountComment = async (accountId: string, accountCommentIndex: number) => {
   const { accountsComments } = accountsStore.getState();
   const accountComments = accountsComments[accountId] || [];
@@ -2577,17 +2622,7 @@ const deleteAccountComment = async (accountId: string, accountCommentIndex: numb
   const spliced = [...accountComments];
   spliced.splice(accountCommentIndex, 1);
   const reindexed = spliced.map((c, i) => ({ ...c, index: i, accountId }));
-  const newAccountsComments = { ...accountsComments, [accountId]: reindexed };
-  const newCommentCidsToAccountsComments = getCommentCidsToAccountsComments(newAccountsComments);
-
-  accountsStore.setState(({ accountsCommentsIndexes }) => ({
-    accountsComments: newAccountsComments,
-    accountsCommentsIndexes: {
-      ...accountsCommentsIndexes,
-      [accountId]: getAccountCommentsIndex(reindexed),
-    },
-    commentCidsToAccountsComments: newCommentCidsToAccountsComments,
-  }));
+  updateAccountCommentIndexes(accountId, reindexed);
   notifyShiftedPublishSessions(accountId, accountCommentIndex);
 
   await accountsDatabase.deleteAccountComment(
@@ -2831,6 +2866,8 @@ const publishVoteForAccount = async (
         lastChallenge = undefined;
         void publishAndRetryFailedChallengeVerification(true);
       },
+      onStop: () =>
+        isVotePublishSessionActive() ? endVotePublication(activeVote, false) : undefined,
       onVerification,
       onPublishingStateChange: (state) =>
         publishVoteOptions.onPublishingStateChange?.(state, activeVote),
@@ -3076,6 +3113,7 @@ const publishCommentEditForAccount = async (
         lastChallenge = undefined;
         void publishAndRetryFailedChallengeVerification(true);
       },
+      onStop: rollbackStoredCommentEdit,
       onVerification,
       onPublishingStateChange: (state) =>
         publishCommentEditOptions.onPublishingStateChange?.(state, activeCommentEdit),
@@ -3237,6 +3275,7 @@ const publishCommentModerationForAccount = async (
         lastChallenge = undefined;
         void publishAndRetryFailedChallengeVerification(true);
       },
+      onStop: rollbackStoredCommentModeration,
       onVerification,
       onPublishingStateChange: (state) =>
         publishCommentModerationOptions.onPublishingStateChange?.(state, activeCommentModeration),
@@ -3453,6 +3492,7 @@ const publishCommunityEditForAccount = async (
         lastChallenge = undefined;
         void publishAndRetryFailedChallengeVerification(true);
       },
+      onStop: rollbackStoredCommunityEdit,
       onVerification,
       onPublishingStateChange: (state) =>
         publishCommunityEditOptions.onPublishingStateChange?.(state, activeCommunityEdit),

@@ -7,6 +7,8 @@ import testUtils from "../../lib/test-utils";
 import {
   createAccount,
   deleteAccount,
+  deleteComment,
+  mergeImportedAccountHistory,
   setActiveAccount,
   subscribe,
   unsubscribe,
@@ -43,14 +45,18 @@ describe("account sync sessions", () => {
 
   test("batches updates, remains bound to the named signer, and stops on deletion", async () => {
     const exchange = vi.spyOn(transport, "exchangeAccountData").mockResolvedValue();
+    const { accounts, activeAccountId } = accountsStore.getState();
+    const other = accounts[activeAccountId!];
+    expect(other.signer.privateKey).not.toBe(signer.privateKey);
+    await setActiveAccount("sync-test");
     vi.useFakeTimers();
     const stop = startAccountSync({ syncUrl, accountName: "sync-test" });
     try {
       await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(1));
-      await setActiveAccount("sync-test");
-      await subscribe("one.bso");
-      await subscribe("two.bso");
-      await unsubscribe("one.bso");
+      await setActiveAccount(other.name);
+      await subscribe("one.bso", "sync-test");
+      await subscribe("two.bso", "sync-test");
+      await unsubscribe("one.bso", "sync-test");
       await vi.advanceTimersByTimeAsync(59_000);
       expect(exchange).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1000);
@@ -65,6 +71,45 @@ describe("account sync sessions", () => {
     }
   });
 
+  test("one sync compacts durable tombstones even after an interrupted local deletion", async () => {
+    const { accounts, accountNamesToAccountIds } = accountsStore.getState();
+    const account = accounts[accountNamesToAccountIds["sync-test"]];
+    const rows = Array.from({ length: 6 }, (_, i) => ({
+      timestamp: i + 1,
+      cid: "c" + i,
+      communityAddress: "one.bso",
+      content: String(i),
+    }));
+    await mergeImportedAccountHistory(account, { accountComments: rows });
+    const singleDelete = vi
+      .spyOn(accountsDatabase, "deleteAccountComment")
+      .mockRejectedValueOnce(Error("interrupted"));
+    await expect(deleteComment("c2", account.name)).rejects.toThrow("interrupted");
+    singleDelete.mockClear();
+    const remaining = ["c1", "c3", "c5"];
+    const cids = (items: any[]) => items.map((row) => row.cid);
+    vi.spyOn(transport, "exchangeAccountData").mockImplementation(async ({ merge }) => {
+      const remote: any = await merge(undefined);
+      remote.metadata.deletedComments = [rows[0], rows[2], rows[4]]
+        .flatMap(commentDeletionKeys)
+        .sort();
+      remote.accountComments = remote.accountComments.filter((row: any) =>
+        remaining.includes(row.cid),
+      );
+      expect(await merge(remote)).toEqual(remote);
+    });
+    await syncAccount({ syncUrl, accountName: account.name });
+    const stored = JSON.parse(await accountsDatabase.getExportedAccountJson(account.id));
+    expect(cids(stored.accountComments)).toEqual(remaining);
+    const state = accountsStore.getState();
+    expect(cids(state.accountsComments[account.id])).toEqual(remaining);
+    expect(state.accountsCommentsIndexes[account.id].byCommunityAddress["one.bso"]).toEqual([
+      0, 1, 2,
+    ]);
+    expect(state.commentCidsToAccountsComments.c3.accountCommentIndex).toBe(1);
+    expect(singleDelete).not.toHaveBeenCalled();
+  });
+
   test("a stale deletion or watcher cannot overwrite the row that shifted into its index", async () => {
     const id = accountsStore.getState().accountNamesToAccountIds["sync-test"];
     const a = { cid: "first", timestamp: 10, communityAddress: "one.bso" };
@@ -77,6 +122,30 @@ describe("account sync sessions", () => {
     const stored = JSON.parse(await accountsDatabase.getExportedAccountJson(id));
     expect(stored.accountComments).toEqual([b]);
     expect(stored.account.syncMetadata.deletedComments).not.toContain("cid:second");
+  });
+
+  test("an export spanning an entire failed publication cannot upload its optimistic vote", async () => {
+    const { accounts, accountNamesToAccountIds } = accountsStore.getState();
+    const account = accounts[accountNamesToAccountIds["sync-test"]];
+    const previous = { commentCid: "comment", vote: 1, timestamp: 100 };
+    await accountsDatabase.addAccountVote(account.id, previous);
+    const read = accountsDatabase.getExportedAccountJson;
+    vi.spyOn(accountsDatabase, "getExportedAccountJson").mockImplementationOnce((id) =>
+      withPublisher(account, async () => {
+        await accountsDatabase.addAccountVote(id, { ...previous, vote: -1, timestamp: 200 });
+        const snapshot = await read(id);
+        await accountsDatabase.addAccountVote(id, previous);
+        return snapshot;
+      }),
+    );
+    const upload = vi.fn();
+    vi.spyOn(transport, "exchangeAccountData").mockImplementation(async ({ merge }) => {
+      upload(await merge(undefined));
+    });
+    await expect(syncAccount({ syncUrl, accountName: "sync-test" })).rejects.toThrow(/publication/);
+    expect(upload).not.toHaveBeenCalled();
+    await syncAccount({ syncUrl, accountName: "sync-test" });
+    expect(upload).toHaveBeenCalledWith(expect.objectContaining({ accountVotes: [previous] }));
   });
 
   test("a rejected optimistic vote cannot override its rollback in the encrypted snapshot", async () => {
@@ -134,6 +203,7 @@ describe("account sync sessions", () => {
     await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(1));
     stop();
     expect(exchange.mock.calls[0][0].signal?.aborted).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
     expect(onError).not.toHaveBeenCalled();
   });
 
@@ -178,6 +248,22 @@ test("tombstones distinguish same-second replies and cover both pending and conf
   expect([...deleted].join("")).not.toContain(post.content);
   expect(wasDeleted(deleted, { ...post, cid: "later" })).toBe(true);
   expect(wasDeleted(deleted, { ...post, content: "unrelated", cid: "other" })).toBe(false);
+  const gallery = [{ url: "https://example.com/one.png", htmlTagName: "img" }];
+  const removedGallery = new Set(commentDeletionKeys({ ...post, gallery }));
+  expect(
+    wasDeleted(removedGallery, {
+      ...post,
+      gallery: [{ htmlTagName: "img", url: gallery[0].url }],
+      cid: "later",
+    }),
+  ).toBe(true);
+  expect(
+    wasDeleted(removedGallery, {
+      ...post,
+      gallery: [{ url: "https://example.com/two.png", htmlTagName: "img" }],
+      cid: "other",
+    }),
+  ).toBe(false);
   const confirmed = new Set(commentDeletionKeys({ ...post, cid: "later" }));
   expect(wasDeleted(confirmed, post)).toBe(true);
   expect(wasDeleted(confirmed, { ...post, cid: "other" })).toBe(false);

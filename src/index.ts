@@ -70,7 +70,6 @@ import {
 
 // actions that don't have their own hooks yet
 import { syncAccount, startAccountSync } from "./stores/accounts/account-sync";
-export type { AccountSyncOptions } from "./stores/accounts/account-sync";
 import {
   createAccount,
   deleteAccount,

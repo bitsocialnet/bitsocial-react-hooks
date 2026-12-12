@@ -1875,16 +1875,23 @@ import { syncAccount, startAccountSync } from "@bitsocial/bitsocial-react-hooks"
 await syncAccount({ syncUrl, accountName });
 
 // Or keep a session for the selected account until the user disconnects.
-const stop = startAccountSync({ syncUrl, accountName, onError: showSyncError });
+let stop;
+try {
+  stop = startAccountSync({ syncUrl, accountName, onError: showSyncError });
+} catch (error) {
+  showSyncError(error);
+}
 // On disconnect or unmount
-stop();
+stop?.();
 ```
 
 Both actions default to the active account when called and accept an optional AbortSignal.
 A session runs immediately and then one minute after each completed exchange. Changing the
 active account leaves the session bound to its original account. Deleting that account stops it.
-Sync waits for pending publications to settle by deferring the exchange. An explicit sync rejects if a publication is still pending or the exchange fails. A session reports errors to `onError` and retries at the
-next interval. Local changes merged before a failed upload are retained.
+`startAccountSync` throws synchronously if the account is missing or ineligible. No session or
+retry starts in that case. A publication overlapping the history read defers the exchange.
+`syncAccount` rejects on deferral or failure. A running session reports exchange errors to
+`onError` and retries at the next interval. Local changes merged before a failed upload are retained.
 
 The encrypted history contains comments, latest votes, edits, subscriptions and blocked addresses
 and CIDs. Account names, connection settings, wallet proofs for login, signer keys, challenge answers
@@ -1900,7 +1907,7 @@ unseen local edits in submission order. The last edit to each field wins.
 
 ### Experimental v1 store contract
 
-- Choose HTTPS or HTTP on loopback. A URL may contain a private path. Queries, fragments, embedded username/password and redirects are rejected. The client omits credentials and referrers. Configure cross-origin stores to allow GET, PUT and the conditional headers, and expose ETag.
+- Choose HTTPS or HTTP on loopback. A URL may contain a private path. Queries, fragments, embedded username/password and redirects are rejected. The client omits credentials and referrers. Cross-origin stores must handle OPTIONS preflights, allow GET and PUT, include `Content-Type`, `If-Match` and `If-None-Match` in `Access-Control-Allow-Headers`, and expose `ETag` to the browser.
 - `GET <syncUrl>/<storeId>` returns an opaque blob and a strong ETag, or 404 for an empty store. Use `PUT` with `If-Match` for updates and `If-None-Match: *` for creation. Store writes must compare and replace atomically. A 409 or 412 triggers a fresh read and merge, up to three attempts. Unchanged snapshots skip the write.
 - HKDF-SHA256 derives two independent 32-byte outputs from the 32-byte signing seed with empty salt. The UTF-8 info strings are `bitsocial-account-sync/store-id/v1` for the lowercase hex path and `bitsocial-account-sync/encryption/v1` for the AES-256-GCM key. The wire record is a version byte (1), random 12-byte nonce, ciphertext and 16-byte authentication tag. Associated data is the version byte followed by the raw 32-byte store ID.
 - UTF-8 JSON contains `version`, `metadata`, `accountComments`, `accountVotes` and `accountEdits`. Metadata holds `{value, updatedAt, removed}` entries per list, with milliseconds since epoch, and `deletedComments` keys by CID and a digest of the pending publication’s timestamp, community, parent and signed content fields. Space padding brings the entire record to a multiple of 64 KiB, capped at 16 MiB.

@@ -1,3 +1,4 @@
+import { stringify } from "safe-stable-stringify";
 import { withClient } from "./client-lifecycle";
 import { resolveAuthorNameWithProtocol } from "../../lib/pkc-compat";
 import {
@@ -540,18 +541,32 @@ export const fetchCommentLinkDimensions = async (link: string): Promise<CommentL
 // and still pending or failed on the other. Without a cid on both sides, it is the comment published
 // at the same time and place with the same signed fields; an edit changes the content and keeps the
 // signed one in original, which leaves out a field the comment was signed without.
-export const getSignedCommentField = (comment: any, field: "content" | "title" | "link") =>
-  comment?.original ? comment.original[field] : comment?.[field];
+export const signedCommentIdentity = (comment: any) => {
+  const original = comment?.original ?? comment;
+  // Use the same stable payload for import and sync. JSON key order in galleries
+  // and embedded crossposts can differ between a pending and a confirmed copy.
+  return stringify([
+    comment?.timestamp,
+    comment?.communityAddress,
+    comment?.parentCid,
+    original?.content,
+    original?.title,
+    original?.link,
+    original?.gallery ?? comment?.gallery,
+    original?.crosspost ?? comment?.crosspost,
+    original?.quotedCids ?? comment?.quotedCids,
+    original?.flairs,
+    original?.spoiler,
+    original?.nsfw,
+    original?.linkWidth,
+    original?.linkHeight,
+    original?.linkHtmlTagName,
+  ])!;
+};
 export const isSameAccountComment = (comment: any, otherComment: any) =>
   comment?.cid && otherComment?.cid
     ? comment.cid === otherComment.cid
-    : comment?.timestamp === otherComment?.timestamp &&
-      comment?.communityAddress === otherComment?.communityAddress &&
-      comment?.parentCid === otherComment?.parentCid &&
-      getSignedCommentField(comment, "content") ===
-        getSignedCommentField(otherComment, "content") &&
-      getSignedCommentField(comment, "title") === getSignedCommentField(otherComment, "title") &&
-      getSignedCommentField(comment, "link") === getSignedCommentField(otherComment, "link");
+    : signedCommentIdentity(comment) === signedCommentIdentity(otherComment);
 
 export const getInitAccountCommentsToUpdate = (accountsComments: AccountsComments) => {
   const accountCommentsToUpdate: { accountComment: AccountComment; accountId: string }[] = [];

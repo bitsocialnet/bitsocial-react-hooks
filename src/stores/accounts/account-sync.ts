@@ -1,16 +1,10 @@
-import { isPublishing } from "./publish-with-recovery";
+import { getPublicationGeneration, isPublishing } from "./publish-with-recovery";
 import isEqual from "../../lib/is-equal";
-import type { Account } from "../../types";
+import type { Account, AccountSyncOptions } from "../../types";
 import accountsStore from "./accounts-store";
 import accountsDatabase from "./accounts-database";
 import { applySyncSettings, mergeImportedAccountHistory } from "./accounts-actions";
 import { getSyncMetadata, syncFields, wasDeleted, type SyncMetadata } from "./sync-metadata";
-
-export type AccountSyncOptions = {
-  syncUrl: string;
-  accountName?: string;
-  signal?: AbortSignal;
-};
 
 type HistoryRow = Record<string, any>;
 type Snapshot = {
@@ -154,14 +148,18 @@ function selectAccount(accountName?: string) {
 async function exchange(account: Account, syncUrl: string, signal: AbortSignal) {
   const { exchangeAccountData } = await import("./account-sync-transport");
   const seed = account.signer.privateKey;
+  // A publication can start and roll back while the history reads are in flight.
+  const generation = getPublicationGeneration(account.id);
   const ensureCurrent = () => {
     signal.throwIfAborted();
-    if (isPublishing(account.id)) throw Error("Account sync deferred during publication");
+    if (isPublishing(account.id) || getPublicationGeneration(account.id) !== generation)
+      throw Error("Account sync deferred during publication");
     checkAccount(accountsStore.getState().accounts[account.id], seed);
   };
   const read = async () => {
     ensureCurrent();
     const backup = JSON.parse(await accountsDatabase.getExportedAccountJson(account.id));
+    ensureCurrent();
     checkAccount(backup.account, seed);
     return backup;
   };
