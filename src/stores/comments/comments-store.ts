@@ -177,26 +177,29 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
     });
   };
 
-  const persistComment = async (commentCid: string, nextComment: Comment) => {
-    const normalizedComment = normalizeCommentCommunityAddress(utils.clone(nextComment)) as Comment;
+  const persistComment = async (commentCid: string, snapshot: Comment) => {
     // Store the update before the database write. pkc-js emits "updatingstatechange" right after
     // "update", so waiting on the write would let "succeeded" land on a CID-only entry, and a
     // frozen useComment would settle on that empty shell.
     setState((state: CommentsState) => ({
-      comments: { ...state.comments, [commentCid]: normalizedComment },
+      comments: { ...state.comments, [commentCid]: snapshot },
     }));
 
-    // add comment replies pages to repliesPagesStore so they can be used in useComment
-    repliesPagesStore.getState().addRepliesPageCommentsToStore(nextComment);
+    // The page store retains child objects by reference. Isolate only the preloaded
+    // pages from the snapshot already taken at the live update boundary.
+    const pages = snapshot.replies?.pages;
+    repliesPagesStore.getState().addRepliesPageCommentsToStore({
+      cid: snapshot.cid,
+      communityPublicKey: snapshot.communityPublicKey,
+      replies: pages && typeof pages === "object" ? { pages: utils.clone(pages) } : undefined,
+    });
 
-    await commentsDatabase.setItem(commentCid, normalizedComment);
+    await commentsDatabase.setItem(commentCid, snapshot);
     withLogTags(log, {
       cid: commentCid,
-      publicKey: normalizedComment.communityPublicKey,
-      parentCid: normalizedComment.parentCid,
-    })("commentsStore comment update", { commentCid, updatedAt: normalizedComment.updatedAt });
-
-    return normalizedComment;
+      publicKey: snapshot.communityPublicKey,
+      parentCid: snapshot.parentCid,
+    })("commentsStore comment update", { commentCid, updatedAt: snapshot.updatedAt });
   };
 
   const clearCommentUpdateFollowup = (commentCid: string) => {

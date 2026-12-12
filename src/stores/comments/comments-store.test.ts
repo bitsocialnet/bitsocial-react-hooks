@@ -1,4 +1,5 @@
 import { act, waitFor as tlWaitFor } from "@testing-library/react";
+import utils from "../../lib/utils";
 import EventEmitter from "events";
 import testUtils, { renderHook } from "../../lib/test-utils";
 import commentsStore, {
@@ -224,6 +225,44 @@ describe("comments store", () => {
 
   afterEach(async () => {
     await resetCommentsDatabaseAndStore();
+  });
+
+  test("snapshots a live update once and keeps the stored comment isolated", async () => {
+    const cid = "snapshot-update";
+    const live = createUnchangedComment(cid, { updatedAt: 100 });
+    live.update.mockImplementation(async () => {});
+    const account = { id: "a", pkc: { createComment: vi.fn().mockResolvedValue(live) } };
+    await commentsStore.getState().startCommentAutoUpdate(cid, "subscriber", account);
+    live.author = { displayName: "before" };
+    live._private = "hidden";
+    live.updatedAt++;
+    const child = { cid: "snapshot-child", parentCid: cid, author: { displayName: "child" } };
+    live.replies = { pages: { topAll: { comments: [child] } } };
+    const clone = vi.spyOn(utils, "clone");
+    try {
+      const update = live.listeners("update")[0];
+      const persisted = update(live);
+      const snapshot = commentsStore.getState().comments[cid];
+      live.author.displayName = "after";
+      child.author.displayName = "changed";
+      expect(snapshot.author.displayName).toBe("before");
+      expect(snapshot._private).toBeUndefined();
+      expect(snapshot.update).toBeUndefined();
+      await persisted;
+      expect(clone.mock.calls.filter(([value]) => value.cid === cid)).toHaveLength(1);
+      const db = localForageLru.createInstance({ name: "bitsocialReactHooks-comments" });
+      expect(await db.getItem(cid)).toEqual(snapshot);
+      const storedChild = snapshot.replies.pages.topAll.comments[0];
+      expect(storedChild.author.displayName).toBe("child");
+      expect(repliesPagesStore.getState().comments[child.cid].author).not.toBe(storedChild.author);
+      live.updatedAt++;
+      await update(live);
+      expect(commentsStore.getState().comments[cid].author.displayName).toBe("after");
+      expect(snapshot.author.displayName).toBe("before");
+    } finally {
+      clone.mockRestore();
+      await commentsStore.getState().stopCommentAutoUpdate(cid, "subscriber");
+    }
   });
 
   test("initial store", () => {
