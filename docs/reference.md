@@ -1902,6 +1902,11 @@ create per-entry removal records. The latest device timestamp wins, with removal
 Clock skew can affect the result. Comment deletions win over copies in older snapshots. Removal
 records have no expiry. Disconnecting or deleting an account locally does not erase a remote copy.
 
+In browsers with Web Locks, tabs on the same origin coordinate publications and history reads.
+Without Web Locks, use one tab per account while syncing. If undoing a failed vote or edit
+hits a storage error, keep the tab open and retry sync or export after freeing storage. Recovery
+is held in memory until the write succeeds. Closing the tab can lose that recovery work.
+
 Each device syncs the last vote it kept after any local rollbacks. The later vote timestamp wins
 across devices. If two different votes have the same timestamp, the vote already in the store wins.
 For edits to the same target in the same second, sync preserves the store’s order and appends
@@ -1912,5 +1917,5 @@ unseen local edits in submission order. The last edit to each field wins.
 - Choose HTTPS or HTTP on loopback. A URL may contain a private path. Queries, fragments, embedded username/password and redirects are rejected. The client omits credentials and referrers. Cross-origin stores must handle OPTIONS preflights, allow GET and PUT, include `Content-Type`, `If-Match` and `If-None-Match` in `Access-Control-Allow-Headers`, and expose `ETag` to the browser.
 - `GET <syncUrl>/<storeId>` returns an opaque blob and a strong ETag, or 404 for an empty store. Use `PUT` with `If-Match` for updates and `If-None-Match: *` for creation. Store writes must compare and replace atomically. A 409 or 412 triggers a fresh read and merge, up to three attempts. Unchanged snapshots skip the write.
 - HKDF-SHA256 derives two independent 32-byte outputs from the 32-byte signing seed with empty salt. The UTF-8 info strings are `bitsocial-account-sync/store-id/v1` for the lowercase hex path and `bitsocial-account-sync/encryption/v1` for the AES-256-GCM key. The wire record is a version byte (1), random 12-byte nonce, ciphertext and 16-byte authentication tag. Associated data is the version byte followed by the raw 32-byte store ID.
-- UTF-8 JSON contains `version`, `metadata`, `accountComments`, `accountVotes` and `accountEdits`. Metadata holds `{value, updatedAt, removed}` entries per list, with milliseconds since epoch, and `deletedComments` keys by CID and a digest of the pending publication’s timestamp, community, parent and signed content fields. Space padding brings the entire record to a multiple of 64 KiB, capped at 16 MiB.
+- UTF-8 JSON contains `version`, `metadata`, `accountComments`, `accountVotes` and `accountEdits`. Metadata holds `{value, updatedAt, removed}` entries per list, with milliseconds since epoch, and `deletedComments` keys by CID and a digest of the pending publication’s timestamp, community, parent, known signer and signed content fields. Space padding brings the entire record to a multiple of 64 KiB, capped at 16 MiB.
 - The host can observe timing, store ID and size bucket. The design does not prevent a host from withholding or replaying an old valid blob. Anyone with the signer seed and access to the store can read the history. Use a trusted store with access controls. This format is experimental and has no interoperability guarantee with a deployed daemon or other host.

@@ -1,4 +1,5 @@
 import { stringify } from "safe-stable-stringify";
+import { getStoredAuthorKey } from "../../lib/author-identity";
 import { withClient } from "./client-lifecycle";
 import { resolveAuthorNameWithProtocol } from "../../lib/pkc-compat";
 import {
@@ -551,6 +552,7 @@ export const signedCommentIdentity = (comment: any) => {
     comment?.timestamp,
     comment?.communityAddress,
     comment?.parentCid,
+    getStoredAuthorKey(comment?.author) ?? getStoredAuthorKey(original?.author),
     original?.content,
     original?.title,
     original?.link,

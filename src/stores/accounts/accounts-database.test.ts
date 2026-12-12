@@ -2191,6 +2191,78 @@ describe("accounts-database", () => {
       expect(await commentsDb.getItem("__storageVersion")).toBe(2);
     });
 
+    test("retrying a stored comment does not fail after replacing the row", async () => {
+      const id = "retry-single-write";
+      const db = createPerAccountDatabase("accountComments", id);
+      const create = vi.spyOn(localForage, "createInstance").mockReturnValueOnce(db);
+      try {
+        await accountsDatabase.addAccountComment(id, { content: "old" } as any);
+      } finally {
+        create.mockRestore();
+      }
+      const write = db.setItem.bind(db);
+      const spy = vi.spyOn(db, "setItem").mockImplementation(async (key, value) => {
+        if (key === "__storageVersion") throw Error("redundant version write failed");
+        return write(key, value);
+      });
+      try {
+        await accountsDatabase.addAccountComment(id, { content: "retry" } as any, 0);
+        expect(await db.getItem("0")).toMatchObject({ content: "retry" });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    test("sync compaction preserves an append from a different tab", async () => {
+      // Load a second copy of the module with independent queues and shared storage.
+      const { default: other } = await import("./accounts-database?second-tab");
+      expect(other).not.toBe(accountsDatabase);
+      const id = "concurrent-compaction";
+      const db = createPerAccountDatabase("accountComments", id);
+      const create = vi.spyOn(localForage, "createInstance").mockReturnValueOnce(db);
+      try {
+        await accountsDatabase.addAccountComment(id, { cid: "removed" } as any);
+      } finally {
+        create.mockRestore();
+      }
+      const reading = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const waiting = Promise.withResolvers<void>();
+      const locks = new Map<string, Promise<unknown>>();
+      const request = (name: string, run: () => Promise<unknown>) => {
+        const current = locks.get(name);
+        if (current) waiting.resolve();
+        const next = (current ?? Promise.resolve()).then(run);
+        locks.set(name, next);
+        return next;
+      };
+      const read = db.getItem.bind(db);
+      const spy = vi.spyOn(db, "getItem").mockImplementation(async (key) => {
+        const row = await read(key);
+        if (key === "0") {
+          reading.resolve();
+          await resume.promise;
+        }
+        return row;
+      });
+      vi.stubGlobal("navigator", { locks: { request } });
+      try {
+        const compact = accountsDatabase.applyCommentDeletions(id, new Set(["cid:removed"]));
+        await reading.promise;
+        const append = other.addAccountComment(id, { cid: "new" } as any);
+        await Promise.race([append, waiting.promise]);
+        resume.resolve();
+        await Promise.all([compact, append]);
+        expect((await accountsDatabase.getAccountComments(id)).map((row) => row.cid)).toEqual([
+          "new",
+        ]);
+      } finally {
+        resume.resolve();
+        spy.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    });
+
     test("addAccountComment asserts accountCommentIndex < length", async () => {
       const acc = makeAccount({ id: "edit-assert", name: "EditAssert" });
       await accountsDatabase.addAccount(acc);

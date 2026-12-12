@@ -1,3 +1,4 @@
+import { clearFailedRollbacks, persistRollback } from "./publication-rollbacks";
 import { syncFields, wasDeleted, type SyncMetadata } from "./sync-metadata";
 import chain from "../../lib/chain";
 import { retireClient, withClient } from "./client-lifecycle";
@@ -208,6 +209,7 @@ type VotePublishSession = {
   // Signing timestamps have second precision, so order rapid votes by invocation.
   sequence: number;
   latestVerified: number;
+  latestStoredIndex?: number;
   // the account vote restored when the burst is abandoned or one of its publications failed: the one
   // the first publication replaced, or the latest verified vote of the burst
   previousAccountVote: AccountVote | undefined;
@@ -440,8 +442,9 @@ const endVotePublishSession = (accountId: string, commentCid: string) => {
 const restoreAccountVote = async (
   accountId: string,
   commentCid: string,
-  previousAccountVote: AccountVote | undefined,
+  { previousAccountVote, latestStoredIndex }: VotePublishSession,
 ) => {
+  if (isAccountDeleted(accountId)) return;
   const currentAccountVote = accountsStore.getState().accountsVotes[accountId]?.[commentCid];
   // nothing was written optimistically, so there is nothing to restore
   if (currentAccountVote === previousAccountVote) return;
@@ -452,13 +455,16 @@ const restoreAccountVote = async (
     vote: 0,
     timestamp: Math.floor(Date.now() / 1000),
   };
-  await accountsDatabase.addAccountVote(accountId, restoredAccountVote);
+  // A new vote must inherit the last verified value even if storage needs a retry.
   accountsStore.setState(({ accountsVotes }) => ({
     accountsVotes: {
       ...accountsVotes,
       [accountId]: { ...accountsVotes[accountId], [commentCid]: restoredAccountVote },
     },
   }));
+  await persistRollback(accountId, () =>
+    accountsDatabase.addAccountVote(accountId, restoredAccountVote, latestStoredIndex),
+  );
 };
 
 const isPublishSessionAbandoned = (sessionId: string) => abandonedPublishSessionIds.has(sessionId);
@@ -847,6 +853,7 @@ export const deleteAccount = async (accountName?: string) => {
     await accountCommentAppendQueues.get(account.id)?.catch(() => {});
     await accountsActionsInternal.waitForAccountNotificationsMutations(account.id);
     await accountsDatabase.removeAccount(account);
+    clearFailedRollbacks(account.id);
     const [newAccountIds, newActiveAccountId, newAccountNamesToAccountIds] = await Promise.all<any>(
       [
         accountsDatabase.accountsMetadataDatabase.getItem("accountIds"),
@@ -1518,6 +1525,11 @@ export const applySyncSettings = async (account: Account, remote: SyncMetadata) 
   });
 
   const deleted = new Set<string>(merged.syncMetadata.deletedComments);
+  await applySyncCommentDeletions(account, deleted);
+  return deleted;
+};
+
+export const applySyncCommentDeletions = async (account: Account, deleted: Set<string>) => {
   if (deleted.size) {
     await queueAccountCommentAppend(account.id, async () => {
       await accountsDatabase.applyCommentDeletions(account.id, deleted);
@@ -1546,7 +1558,6 @@ export const applySyncSettings = async (account: Account, remote: SyncMetadata) 
       for (const session of shifted) session.onIndexChange?.(session.currentIndex);
     });
   }
-  return deleted;
 };
 
 export const subscribe = async (communityAddress: string, accountName?: string) => {
@@ -2796,11 +2807,7 @@ const publishVoteForAccount = async (
     try {
       // the optimistic write may still be running when the publication fails fast
       await accountVoteWritten;
-      await restoreAccountVote(
-        account.id,
-        createVoteOptions.commentCid,
-        votePublishSession.previousAccountVote,
-      );
+      await restoreAccountVote(account.id, createVoteOptions.commentCid, votePublishSession);
     } catch (error) {
       log.error("accountsActions.publishVote restore failed vote error", { error });
     }
@@ -2888,7 +2895,10 @@ const publishVoteForAccount = async (
 
   publishAndRetryFailedChallengeVerification();
   try {
-    await accountsDatabase.addAccountVote(account.id, storedCreateVoteOptions);
+    votePublishSession.latestStoredIndex = await accountsDatabase.addAccountVote(
+      account.id,
+      storedCreateVoteOptions,
+    );
     log("accountsActions.publishVote", { accountId: account.id, commentCid });
     accountsStore.setState(({ accountsVotes }) => ({
       accountsVotes: {
@@ -2958,10 +2968,27 @@ const abandonVotePublishSession = async (
         });
       }
     }
-    await restoreAccountVote(accountId, commentCid, session.previousAccountVote);
+    await restoreAccountVote(accountId, commentCid, session);
   });
   log("accountsActions.abandonVote", { accountId, commentCid });
 };
+
+const rollbackAccountEdit = (accountId: string, edit: AccountEdit) =>
+  persistRollback(accountId, () => {
+    if (!accountsStore.getState().accounts[accountId]) return Promise.resolve();
+    // A later edit may have loaded a target's persisted history again while
+    // storage was failing. Remove only this clientId on every retry.
+    accountsStore.setState(({ accountsEdits, accountsEditsSummaries }) => ({
+      ...removeStoredAccountEditSummaryFromState(
+        accountsEditsSummaries,
+        accountsEdits,
+        accountId,
+        edit,
+      ),
+      ...removeStoredAccountEditFromState(accountsEdits, accountId, edit),
+    }));
+    return accountsDatabase.deleteAccountEdit(accountId, edit);
+  });
 
 export const publishCommentEdit = async (
   publishCommentEditOptions: PublishCommentEditOptions,
@@ -3025,24 +3052,7 @@ const publishCommentEditForAccount = async (
   const rollbackStoredCommentEdit = () => {
     if (isAccountDeleted(account.id)) return;
     if (!rollbackPendingEditPromise && !challengeSucceeded) {
-      rollbackPendingEditPromise = Promise.all([
-        accountsDatabase.deleteAccountEdit(account.id, storedCommentEdit),
-        Promise.resolve(
-          accountsStore.setState(({ accountsEdits, accountsEditsSummaries }) => {
-            const nextState: any = removeStoredAccountEditSummaryFromState(
-              accountsEditsSummaries,
-              accountsEdits,
-              account.id,
-              storedCommentEdit,
-            );
-            Object.assign(
-              nextState,
-              removeStoredAccountEditFromState(accountsEdits, account.id, storedCommentEdit),
-            );
-            return nextState;
-          }),
-        ),
-      ]).then(() => {});
+      rollbackPendingEditPromise = rollbackAccountEdit(account.id, storedCommentEdit);
     }
     return rollbackPendingEditPromise;
   };
@@ -3203,24 +3213,7 @@ const publishCommentModerationForAccount = async (
       return Promise.resolve();
     }
     if (!rollbackPendingEditPromise && !challengeSucceeded) {
-      rollbackPendingEditPromise = Promise.all([
-        accountsDatabase.deleteAccountEdit(account.id, storedCommentModeration),
-        Promise.resolve(
-          accountsStore.setState(({ accountsEdits, accountsEditsSummaries }) => {
-            const nextState: any = removeStoredAccountEditSummaryFromState(
-              accountsEditsSummaries,
-              accountsEdits,
-              account.id,
-              storedCommentModeration,
-            );
-            Object.assign(
-              nextState,
-              removeStoredAccountEditFromState(accountsEdits, account.id, storedCommentModeration),
-            );
-            return nextState;
-          }),
-        ),
-      ]).then(() => {});
+      rollbackPendingEditPromise = rollbackAccountEdit(account.id, storedCommentModeration);
     }
     return rollbackPendingEditPromise || Promise.resolve();
   };
@@ -3392,24 +3385,7 @@ const publishCommunityEditForAccount = async (
   const rollbackStoredCommunityEdit = () => {
     if (isAccountDeleted(account.id)) return;
     if (!rollbackPendingEditPromise && !challengeSucceeded) {
-      rollbackPendingEditPromise = Promise.all([
-        accountsDatabase.deleteAccountEdit(account.id, storedCommunityEdit),
-        Promise.resolve(
-          accountsStore.setState(({ accountsEdits, accountsEditsSummaries }) => {
-            const nextState: any = removeStoredAccountEditSummaryFromState(
-              accountsEditsSummaries,
-              accountsEdits,
-              account.id,
-              storedCommunityEdit,
-            );
-            Object.assign(
-              nextState,
-              removeStoredAccountEditFromState(accountsEdits, account.id, storedCommunityEdit),
-            );
-            return nextState;
-          }),
-        ),
-      ]).then(() => {});
+      rollbackPendingEditPromise = rollbackAccountEdit(account.id, storedCommunityEdit);
     }
     return rollbackPendingEditPromise;
   };

@@ -15,6 +15,7 @@ import chain from "../../lib/chain";
 import assert from "../../lib/assert";
 import localForage from "localforage";
 import { applyAccountChanges, updateStoredAccount } from "./account-record";
+import { retryFailedRollbacks, hasFailedRollbacks } from "./publication-rollbacks";
 import isEqual from "../../lib/is-equal";
 import localForageLru from "../../lib/localforage-lru";
 import {
@@ -112,11 +113,18 @@ const migrate = async () => {
         const database = localForage.createInstance({
           name: getPerAccountDatabaseName(databaseName, accountId),
         });
-        for (const key of await previousDatabase.keys()) {
-          promises.push(
-            previousDatabase.getItem(key).then((value) => database.setItem(key, value)),
+        const copy = async () => {
+          await Promise.all(
+            (await previousDatabase.keys()).map(async (key) =>
+              database.setItem(key, await previousDatabase.getItem(key)),
+            ),
           );
-        }
+        };
+        promises.push(
+          databaseName === "accountComments"
+            ? queueAccountCommentsMutation(accountId, copy)
+            : copy(),
+        );
       }
     }
   }
@@ -370,20 +378,20 @@ const getExportedAccountJson = async (accountId: string) => {
     accountId && typeof accountId === "string",
     `getAccountJson argument accountId '${accountId}' invalid`,
   );
+  await retryFailedRollbacks(accountId);
   // do not serialize or instantiate anything (unlike getAccount)
   const account = await accountsDatabase.getItem(accountId);
   if (!account) {
     throw Error(`getAccountJson no account in database with accountId '${accountId}'`);
   }
-  const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
   const accountVotesDatabase = getAccountVotesDatabase(accountId);
   const accountEditsDatabase = getAccountEditsDatabase(accountId);
-  await ensureAccountCommentsDatabaseLayout(accountId);
   const [accountComments, accountVotes, accountEdits] = await Promise.all([
-    getDatabaseAsArray(accountCommentsDatabase),
+    getStoredAccountComments(accountId),
     getDatabaseAsArray(accountVotesDatabase),
     getOrderedEditRows(accountEditsDatabase),
   ]);
+  if (hasFailedRollbacks(accountId)) throw Error("Account history awaiting rollback");
   return JSON.stringify({ account, accountComments, accountVotes, accountEdits });
 };
 
@@ -852,7 +860,7 @@ const removeAccountUnqueued = async (account: Account) => {
   await accountCommentsDatabase.clear();
 
   const accountVotesDatabase = getAccountVotesDatabase(account.id);
-  await accountVotesDatabase.clear();
+  await queueAccountVotesMutation(account.id, () => accountVotesDatabase.clear());
 
   const accountCommentsRepliesDatabase = getAccountCommentsRepliesDatabase(account.id);
   await accountCommentsRepliesDatabase.clear();
@@ -865,8 +873,12 @@ const removeAccountUnqueued = async (account: Account) => {
   await queueAccountEditsMutation(account.id, () => accountEditsDatabase.clear());
 };
 
+// Delete-comment operations hold the comment lock while writing their tombstones.
+// Acquire locks in the same order before clearing the entire account.
 const removeAccount = (account: Account) =>
-  queueAccountsMetadataMutation(() => removeAccountUnqueued(account));
+  queueAccountCommentsMutation(account?.id, () =>
+    queueAccountsMetadataMutation(() => removeAccountUnqueued(account)),
+  );
 
 // Returns the listed account ids after unlisting the ones without a record and dropping the names
 // of unlisted accounts. Earlier versions could leave a listed id without a record (a tab closed
@@ -918,7 +930,6 @@ const repairAccountsMetadata = () =>
   });
 
 const accountsCommentsDatabases: any = {};
-const accountCommentsLayoutMigrations: Record<string, Promise<void> | undefined> = {};
 const getAccountCommentsDatabase = (accountId: string) => {
   assert(
     accountId && typeof accountId === "string",
@@ -937,34 +948,18 @@ const ensureAccountCommentsDatabaseLayout = async (accountId: string) => {
   if ((await accountCommentsDatabase.getItem(storageVersionKey)) === commentStorageVersion) {
     return;
   }
-  if (!accountCommentsLayoutMigrations[accountId]) {
-    accountCommentsLayoutMigrations[accountId] = (async () => {
-      if ((await accountCommentsDatabase.getItem(storageVersionKey)) === commentStorageVersion) {
-        return;
-      }
-
-      const comments = await getDatabaseAsArray(accountCommentsDatabase);
-      const updatedComments = comments
-        .map((comment) => (comment ? sanitizeStoredAccountComment(comment) : undefined))
-        .filter((comment) => comment !== undefined);
-      const rewritePromises: Promise<void>[] = [];
-      for (const [index, updatedComment] of updatedComments.entries()) {
-        if (!isEqual(updatedComment, comments[index])) {
-          rewritePromises.push(accountCommentsDatabase.setItem(String(index), updatedComment));
-        }
-      }
-      for (let index = updatedComments.length; index < comments.length; index++) {
-        rewritePromises.push(accountCommentsDatabase.removeItem(String(index)));
-      }
-      rewritePromises.push(accountCommentsDatabase.setItem("length", updatedComments.length));
-      await Promise.all(rewritePromises);
-      await accountCommentsDatabase.setItem(storageVersionKey, commentStorageVersion);
-    })().finally(() => {
-      delete accountCommentsLayoutMigrations[accountId];
-    });
+  const comments = await getDatabaseAsArray(accountCommentsDatabase);
+  const updatedComments = comments
+    .map((comment) => (comment ? sanitizeStoredAccountComment(comment) : undefined))
+    .filter((comment) => comment !== undefined);
+  const writes: [string, unknown][] = [];
+  for (const [index, updatedComment] of updatedComments.entries()) {
+    if (!isEqual(updatedComment, comments[index])) writes.push([String(index), updatedComment]);
   }
-
-  await accountCommentsLayoutMigrations[accountId];
+  const removals = [];
+  for (let i = updatedComments.length; i < comments.length; i++) removals.push(String(i));
+  writes.push(["length", updatedComments.length], [storageVersionKey, commentStorageVersion]);
+  await writeHistoryBatch(accountCommentsDatabase, writes, removals);
 };
 
 const queueAccountMutation = <T>(
@@ -985,7 +980,25 @@ const queueAccountMutation = <T>(
 // call order matches the indexes the writes use.
 const accountCommentsMutations: Record<string, Promise<unknown> | undefined> = {};
 const queueAccountCommentsMutation = <T>(accountId: string, mutation: () => Promise<T>) =>
-  queueAccountMutation(accountCommentsMutations, accountId, mutation);
+  queueAccountMutation(accountCommentsMutations, accountId, () => {
+    // A transaction around only the writes cannot protect the length and rows
+    // used to compute them from an append in another tab.
+    if (typeof navigator !== "undefined" && navigator.locks?.request)
+      return navigator.locks.request(
+        getPerAccountDatabaseName("accountComments", accountId),
+        mutation,
+      );
+    return mutation();
+  });
+
+// Reads can migrate legacy rows. Keep that write and the snapshot under the
+// same lock, and never take the lock again from a queued mutation.
+const getStoredAccountComments = (accountId: string) =>
+  queueAccountCommentsMutation(accountId, async () => {
+    await ensureAccountCommentsDatabaseLayout(accountId);
+    return getDatabaseAsArray(getAccountCommentsDatabase(accountId));
+  });
+
 // a vote or an edit is appended at the length that was read and the indexes are rebuilt from the
 // rows that were read, so an account's vote writes, and its edit writes, also run one at a time
 const accountVotesMutations: Record<string, Promise<unknown> | undefined> = {};
@@ -1107,15 +1120,11 @@ const addAccountCommentUnqueued = async (
         },
       };
     }
-    await Promise.all([
-      accountCommentsDatabase.setItem(String(accountCommentIndex), comment),
-      accountCommentsDatabase.setItem(storageVersionKey, commentStorageVersion),
-    ]);
+    await accountCommentsDatabase.setItem(String(accountCommentIndex), comment);
   } else {
-    await Promise.all([
-      accountCommentsDatabase.setItem(String(length), comment),
-      accountCommentsDatabase.setItem(storageVersionKey, commentStorageVersion),
-      accountCommentsDatabase.setItem("length", length + 1),
+    await writeHistoryBatch(accountCommentsDatabase, [
+      [String(length), comment],
+      ["length", length + 1],
     ]);
   }
 };
@@ -1155,20 +1164,7 @@ const updateAccountCommentModerationNotifications = (
   });
 
 const getAccountComments = async (accountId: string) => {
-  // read after the comment writes already called, like a failed publish saved without awaiting
-  await accountCommentsMutations[accountId]?.catch(() => {});
-  const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
-  await ensureAccountCommentsDatabaseLayout(accountId);
-  const length = (await accountCommentsDatabase.getItem("length")) || 0;
-  if (length === 0) {
-    return [];
-  }
-  let promises = [];
-  let i = 0;
-  while (i < length) {
-    promises.push(accountCommentsDatabase.getItem(String(i++)));
-  }
-  const comments = await Promise.all(promises);
+  const comments = await getStoredAccountComments(accountId);
   // add index and account id to account comments for easier updating
   for (const i in comments) {
     comments[i] = sanitizeStoredAccountComment(comments[i]);
@@ -1236,6 +1232,7 @@ const ensureAccountVotesDatabaseLayout = async (accountId: string) => {
 const addAccountVoteUnqueued = async (
   accountId: string,
   createVoteOptions: CreateCommentOptions,
+  expectedIndex?: number,
 ) => {
   assert(
     createVoteOptions?.commentCid && typeof createVoteOptions?.commentCid === "string",
@@ -1246,20 +1243,34 @@ const addAccountVoteUnqueued = async (
   const length = (await accountVotesDatabase.getItem("length")) || 0;
   const vote = removeFunctionsAndSensitiveFields(createVoteOptions);
   const existingLatestIndexByCommentCid = await accountVotesDatabase.getItem(votesLatestIndexKey);
+  // A delayed rollback may no longer own this vote, even if a newer vote
+  // has the same timestamp and value. Check its append position inside the queue.
+  if (
+    expectedIndex !== undefined &&
+    existingLatestIndexByCommentCid?.[vote.commentCid] !== expectedIndex
+  )
+    return;
   const latestIndexByCommentCid = {
     ...existingLatestIndexByCommentCid,
     [vote.commentCid]: length,
   };
-  await Promise.all([
-    accountVotesDatabase.setItem(String(length), vote),
-    accountVotesDatabase.setItem(votesLatestIndexKey, latestIndexByCommentCid),
-    accountVotesDatabase.setItem(storageVersionKey, voteStorageVersion),
-    accountVotesDatabase.setItem("length", length + 1),
+  await writeHistoryBatch(accountVotesDatabase, [
+    [String(length), vote],
+    [votesLatestIndexKey, latestIndexByCommentCid],
+    [storageVersionKey, voteStorageVersion],
+    ["length", length + 1],
   ]);
+  return length;
 };
 
-const addAccountVote = (accountId: string, createVoteOptions: CreateCommentOptions) =>
-  queueAccountVotesMutation(accountId, () => addAccountVoteUnqueued(accountId, createVoteOptions));
+const addAccountVote = (
+  accountId: string,
+  createVoteOptions: CreateCommentOptions,
+  expectedIndex?: number,
+) =>
+  queueAccountVotesMutation(accountId, () =>
+    addAccountVoteUnqueued(accountId, createVoteOptions, expectedIndex),
+  );
 
 const getAccountVotes = async (accountId: string) => {
   const accountVotesDatabase = getAccountVotesDatabase(accountId);
@@ -1631,7 +1642,15 @@ const getStoredAccountHistory = ({
  * Replaces all comments, votes, and edits for an account. If any store replacement fails,
  * every history store is restored to its exact pre-call state before the error is rethrown.
  */
-const importAccountHistory = async (accountId: string, accountHistory: ImportedAccountHistory) => {
+const importAccountHistory = (accountId: string, accountHistory: ImportedAccountHistory) =>
+  queueAccountCommentsMutation(accountId, () =>
+    importAccountHistoryUnqueued(accountId, accountHistory),
+  );
+
+const importAccountHistoryUnqueued = async (
+  accountId: string,
+  accountHistory: ImportedAccountHistory,
+) => {
   const { storedComments, storedVotes, storedEdits } = getStoredAccountHistory(accountHistory);
 
   const latestVoteIndexByCommentCid = rebuildVotesLatestIndex(storedVotes);

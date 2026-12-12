@@ -1,4 +1,5 @@
 import type { Account } from "../../types";
+import { hasFailedRollbacks, onRollbacksSettled } from "./publication-rollbacks";
 import { retainClient } from "./client-lifecycle";
 import type { ChallengeVerification } from "../../types";
 
@@ -25,20 +26,38 @@ export const isPublishEndingError = (publication: any, error: any) =>
 
 // Optimistic votes and edits can still roll back. Never copy them to another device
 // before a verdict, including while a replacement client is being installed.
-const publishing = new Map<string, number>();
+type Publishers = { count: number; ready?: Promise<void>; unlock?: () => void };
+const publishing = new Map<string, Publishers>();
+const historyLock = (id: string) => "bitsocial:publication:" + id;
+
+// Don't hold a lock during network I/O. Take an exclusive local snapshot only
+// when no tab has provisional rows, and defer instead of queuing behind a prompt.
+export function withSyncHistory<T>(accountId: string, merge: () => Promise<T>): Promise<T> {
+  const locks = globalThis.navigator?.locks;
+  if (!locks?.request) return merge();
+  return locks.request(historyLock(accountId), { ifAvailable: true }, (lock) => {
+    if (!lock) throw Error("Account sync deferred during publication");
+    return merge();
+  });
+}
+
 // A full publish and rollback can occur between two reads of a sync snapshot.
 const generations = new Map<string, number>();
 export const getPublicationGeneration = (accountId: string) => generations.get(accountId) ?? 0;
-export const isPublishing = (accountId: string) => publishing.has(accountId);
+export const isPublishing = (accountId: string) =>
+  publishing.has(accountId) || hasFailedRollbacks(accountId);
 function retainPublisher(account: Account) {
   const release = retainClient(account?.pkc);
   const id = account?.id;
   generations.set(id, getPublicationGeneration(id) + 1);
-  publishing.set(id, (publishing.get(id) ?? 0) + 1);
+  const active = publishing.get(id) ?? { count: 0 };
+  publishing.set(id, active);
+  active.count++;
   return () => {
-    const count = publishing.get(id)! - 1;
-    if (count) publishing.set(id, count);
-    else publishing.delete(id);
+    if (--active.count === 0) {
+      publishing.delete(id);
+      if (active.unlock) onRollbacksSettled(id, active.unlock);
+    }
     release();
   };
 }
@@ -46,6 +65,26 @@ function retainPublisher(account: Account) {
 export async function withPublisher<T>(account: Account, work: () => Promise<T>) {
   const release = retainPublisher(account);
   try {
+    const locks = globalThis.navigator?.locks;
+    if (locks?.request) {
+      // The initial action can return before verification. All exchanges in
+      // this tab share the lock until the last verdict or durable rollback.
+      const active = publishing.get(account.id)!;
+      active.ready ??= new Promise<void>((resolve, reject) => {
+        void locks
+          .request(
+            historyLock(account.id),
+            { mode: "shared" },
+            () =>
+              new Promise<void>((unlock) => {
+                active.unlock = unlock;
+                resolve();
+              }),
+          )
+          .catch(reject);
+      });
+      await active.ready;
+    }
     return await work();
   } finally {
     release();
@@ -195,16 +234,24 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
   // The protocol's no-response timer ends when a challenge arrives. A closed
   // prompt or missing verdict must not keep an optimistic row and its client
   // alive forever. Use the normal final rejection path, including rollback.
+  let expiring = false;
   const expireChallenge = async () => {
     if (detached || ended || !publicationClients.has(publication)) return;
-    detached = true;
+    expiring = true;
     const error = Error("Publication challenge expired without a verdict");
     try {
-      try {
-        await publication.stop();
-      } catch (cause) {
-        Object.assign(error, { cause });
-      }
+      await publication.stop();
+      // pkc-js only changes publishingState to stopped if stop won. If it
+      // already accepted a verdict, let verification finish and save its CID.
+      if (publication.publishingState !== "stopped") return;
+    } catch (cause) {
+      Object.assign(error, { cause });
+    } finally {
+      expiring = false;
+    }
+    if (detached || ended || !publicationClients.has(publication)) return;
+    detached = true;
+    try {
       try {
         attempt.onPublishingStateChange("failed");
       } finally {
@@ -227,6 +274,7 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
     // Only stop() emits publishingState "stopped". A verdict or failure can
     // change state to "stopped" earlier, while its normal teardown is pending.
     if (state === "stopped" && !ended) {
+      if (expiring) return;
       const rollback = attempt.onStop?.();
       if (rollback) {
         ended = true;

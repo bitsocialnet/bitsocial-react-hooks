@@ -130,6 +130,67 @@ describe("account sync sessions", () => {
     expect(wasDeleted(new Set(commentDeletionKeys(post)), preview)).toBe(true);
   });
 
+  test("an empty remote still finishes a locally recorded deletion before export", async () => {
+    const { accounts, accountNamesToAccountIds } = accountsStore.getState();
+    const account = accounts[accountNamesToAccountIds["sync-test"]];
+    const row = { cid: "removed", timestamp: 1, communityAddress: "one.bso" };
+    await mergeImportedAccountHistory(account, { accountComments: [row] });
+    const metadata = getSyncMetadata(account);
+    metadata.deletedComments = commentDeletionKeys(row);
+    await accountsDatabase.mergeSyncSettings(account.id, account.signer.privateKey, metadata);
+    vi.spyOn(transport, "exchangeAccountData").mockImplementation(async ({ merge }) => {
+      expect(await merge(undefined)).toMatchObject({ accountComments: [] });
+    });
+    await syncAccount({ syncUrl, accountName: account.name });
+    expect(
+      JSON.parse(await accountsDatabase.getExportedAccountJson(account.id)).accountComments,
+    ).toEqual([]);
+    expect(accountsStore.getState().accountsComments[account.id]).toEqual([]);
+  });
+
+  test("the same cross-tab lock guards optimistic publication and the sync snapshot", async () => {
+    const { accounts, accountNamesToAccountIds } = accountsStore.getState();
+    const account = accounts[accountNamesToAccountIds["sync-test"]];
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, "locks");
+    let publishingElsewhere = true;
+    let held = false;
+    let name: string | undefined;
+    const request = vi.fn(async (key: string, options: any, run: any) => {
+      if (typeof options === "function") return options({ name: key });
+      if (options.mode === "shared") {
+        name = key;
+        held = true;
+        try {
+          return await run({ name: key });
+        } finally {
+          held = false;
+        }
+      }
+      expect(key).toBe(name);
+      expect(options.ifAvailable).toBe(true);
+      return run(publishingElsewhere ? null : { name: key });
+    });
+    Object.defineProperty(navigator, "locks", { configurable: true, value: { request } });
+    try {
+      await withPublisher(account, async () => expect(held).toBe(true));
+      const upload = vi.fn();
+      vi.spyOn(transport, "exchangeAccountData").mockImplementation(async ({ merge }) => {
+        upload(await merge(undefined));
+      });
+      await expect(syncAccount({ syncUrl, accountName: account.name })).rejects.toThrow(
+        /publication/,
+      );
+      expect(upload).not.toHaveBeenCalled();
+      publishingElsewhere = false;
+      await syncAccount({ syncUrl, accountName: account.name });
+      expect(upload).toHaveBeenCalledOnce();
+      expect(held).toBe(false);
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, "locks", descriptor);
+      else Reflect.deleteProperty(navigator, "locks");
+    }
+  });
+
   test("a stale deletion or watcher cannot overwrite the row that shifted into its index", async () => {
     const id = accountsStore.getState().accountNamesToAccountIds["sync-test"];
     const a = { cid: "first", timestamp: 10, communityAddress: "one.bso" };
@@ -268,6 +329,17 @@ test("tombstones distinguish same-second replies and cover both pending and conf
   expect([...deleted].join("")).not.toContain(post.content);
   expect(wasDeleted(deleted, { ...post, cid: "later" })).toBe(true);
   expect(wasDeleted(deleted, { ...post, content: "unrelated", cid: "other" })).toBe(false);
+  const alice = new Set(commentDeletionKeys({ ...post, author: { publicKey: "alice" } }));
+  expect(
+    wasDeleted(alice, {
+      ...post,
+      cid: "same-signer",
+      author: { publicKey: "alice", name: "new.bso" },
+    }),
+  ).toBe(true);
+  expect(wasDeleted(alice, { ...post, cid: "other-signer", author: { publicKey: "bob" } })).toBe(
+    false,
+  );
   const gallery = [{ url: "https://example.com/one.png", htmlTagName: "img" }];
   const removedGallery = new Set(commentDeletionKeys({ ...post, gallery }));
   expect(

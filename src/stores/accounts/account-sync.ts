@@ -1,9 +1,14 @@
-import { getPublicationGeneration, isPublishing } from "./publish-with-recovery";
+import { getPublicationGeneration, isPublishing, withSyncHistory } from "./publish-with-recovery";
+import { retryFailedRollbacks } from "./publication-rollbacks";
 import isEqual from "../../lib/is-equal";
 import type { Account, AccountSyncOptions } from "../../types";
 import accountsStore from "./accounts-store";
 import accountsDatabase from "./accounts-database";
-import { applySyncSettings, mergeImportedAccountHistory } from "./accounts-actions";
+import {
+  applySyncCommentDeletions,
+  applySyncSettings,
+  mergeImportedAccountHistory,
+} from "./accounts-actions";
 import { getSyncMetadata, syncFields, wasDeleted, type SyncMetadata } from "./sync-metadata";
 
 type HistoryRow = Record<string, any>;
@@ -163,6 +168,8 @@ async function exchange(account: Account, syncUrl: string, signal: AbortSignal) 
     checkAccount(backup.account, seed);
     return backup;
   };
+  signal.throwIfAborted();
+  await retryFailedRollbacks(account.id);
   ensureCurrent();
   checkAccount(
     (await accountsDatabase.accountsDatabase.getItem<Account>(account.id)) ?? undefined,
@@ -172,39 +179,46 @@ async function exchange(account: Account, syncUrl: string, signal: AbortSignal) 
     syncUrl,
     seed,
     signal,
-    merge: async (data) => {
-      ensureCurrent();
-      let remote: Snapshot | undefined;
-      if (data !== undefined) {
-        remote = parseSnapshot(stripLocalFields(data));
-        const backup = await read();
-        const local = snapshotOf(backup, remote);
+    merge: (data) =>
+      withSyncHistory(account.id, async () => {
         ensureCurrent();
-        const deletedKeys = new Set(local.metadata.deletedComments);
-        const hasDeletedRows = accountsStore
-          .getState()
-          .accountsComments[account.id]?.some((item) => wasDeleted(deletedKeys, item));
-        if (
-          !hasDeletedRows &&
-          local.accountComments.length === backup.accountComments.length &&
-          isEqual(local, remote)
-        )
-          return local;
-        const deleted = await applySyncSettings(account, remote.metadata);
+        let remote: Snapshot | undefined;
+        if (data !== undefined) {
+          remote = parseSnapshot(stripLocalFields(data));
+          const backup = await read();
+          const local = snapshotOf(backup, remote);
+          ensureCurrent();
+          const deletedKeys = new Set(local.metadata.deletedComments);
+          const hasDeletedRows = accountsStore
+            .getState()
+            .accountsComments[account.id]?.some((item) => wasDeleted(deletedKeys, item));
+          if (
+            !hasDeletedRows &&
+            local.accountComments.length === backup.accountComments.length &&
+            isEqual(local, remote)
+          )
+            return local;
+          const deleted = await applySyncSettings(account, remote.metadata);
+          ensureCurrent();
+          await mergeImportedAccountHistory(
+            account,
+            {
+              ...remote,
+              accountComments: remote.accountComments.filter((item) => !wasDeleted(deleted, item)),
+            },
+            { sync: true },
+          );
+        } else {
+          const backup = await read();
+          const local = snapshotOf(backup);
+          const deleted = new Set(local.metadata.deletedComments);
+          if (!deleted.size) return local;
+          await applySyncCommentDeletions(account, deleted);
+        }
+        const merged = snapshotOf(await read(), remote);
         ensureCurrent();
-        await mergeImportedAccountHistory(
-          account,
-          {
-            ...remote,
-            accountComments: remote.accountComments.filter((item) => !wasDeleted(deleted, item)),
-          },
-          { sync: true },
-        );
-      }
-      const merged = snapshotOf(await read(), remote);
-      ensureCurrent();
-      return merged;
-    },
+        return merged;
+      }),
   });
 }
 

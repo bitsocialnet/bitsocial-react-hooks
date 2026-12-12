@@ -1,3 +1,8 @@
+import {
+  hasFailedRollbacks,
+  onRollbacksSettled,
+  retryFailedRollbacks,
+} from "./publication-rollbacks";
 import { vi } from "vitest";
 import { isPublishing } from "./publish-with-recovery";
 import { setPkcJs } from "../../lib/pkc-js";
@@ -152,6 +157,79 @@ describe("recover a signed publication after the community stayed silent", () =>
       }
       await vi.waitFor(() => expect(isPublishing(id)).toBe(false));
       expect(accountsStore.getState().accountsVotes[id][commentCid].vote).toBe(0);
+    },
+  );
+
+  test.each(publishActions.slice(2))(
+    "$method keeps failed rollback recoverable until rejected storage is repaired",
+    async ({ method, run }) => {
+      const { id } = currentAccount();
+      const attempts = captureAttempts(method);
+      await run(callbacks());
+      const rollback = vi.spyOn(accountsDatabase, "deleteAccountEdit");
+      const error = Error("failed to commit edit history");
+      rollback.mockRejectedValue(error);
+      await attempts[0].publication.stop();
+      try {
+        await vi.waitFor(() => expect(rollback).toHaveBeenCalledTimes(2));
+        expect(hasFailedRollbacks(id)).toBe(true);
+        const released = vi.fn();
+        onRollbacksSettled(id, released);
+        expect(isPublishing(id)).toBe(true);
+        await expect(accountsDatabase.getExportedAccountJson(id)).rejects.toBe(error);
+        expect(released).not.toHaveBeenCalled();
+        const target = method === "createCommunityEdit" ? communityAddress : commentCid;
+        expect((await accountsDatabase.getAccountEdits(id))[target]).toHaveLength(1);
+        rollback.mockReset();
+        const exports = await Promise.all([
+          accountsDatabase.getExportedAccountJson(id),
+          accountsDatabase.getExportedAccountJson(id),
+        ]);
+        for (const backup of exports) expect(JSON.parse(backup).accountEdits).toEqual([]);
+        expect(rollback).toHaveBeenCalledOnce();
+        expect(released).toHaveBeenCalledOnce();
+        expect(hasFailedRollbacks(id)).toBe(false);
+        expect((await accountsDatabase.getAccountEdits(id))[target] ?? []).toHaveLength(0);
+        expect(accountsStore.getState().accountsEdits[id][target] ?? []).toHaveLength(0);
+      } finally {
+        rollback.mockRestore();
+        await retryFailedRollbacks(id);
+      }
+    },
+  );
+
+  test.each([false, true])(
+    "a failed rollback can repair a vote without undoing a newer vote (%s)",
+    async (newer) => {
+      const { id } = currentAccount();
+      const attempts = captureAttempts("createVote");
+      await publishActions[1].run(callbacks());
+      const write = accountsDatabase.addAccountVote;
+      const error = Error("failed to commit vote history");
+      const save = vi
+        .spyOn(accountsDatabase, "addAccountVote")
+        .mockImplementation(async (...args) => {
+          if (args[1].vote === 0) throw error;
+          return write(...args);
+        });
+      try {
+        await attempts[0].publication.stop();
+        await vi.waitFor(() => expect(hasFailedRollbacks(id)).toBe(true));
+        expect(accountsStore.getState().accountsVotes[id][commentCid].vote).toBe(0);
+        expect(isPublishing(id)).toBe(true);
+        await expect(accountsDatabase.getExportedAccountJson(id)).rejects.toBe(error);
+        expect((await accountsDatabase.getAccountVotes(id))[commentCid].vote).toBe(1);
+        if (newer) {
+          await publishActions[1].run({ ...callbacks(), vote: -1 });
+          attempts[1].publication.emit("challengeverification", { challengeSuccess: true });
+        }
+      } finally {
+        save.mockRestore();
+        await retryFailedRollbacks(id);
+      }
+      expect((await accountsDatabase.getAccountVotes(id))[commentCid].vote).toBe(newer ? -1 : 0);
+      expect(accountsStore.getState().accountsVotes[id][commentCid].vote).toBe(newer ? -1 : 0);
+      expect(hasFailedRollbacks(id)).toBe(false);
     },
   );
 
@@ -343,6 +421,10 @@ describe("recover a signed publication after the community stayed silent", () =>
       await vi.waitFor(() => expect(attempts).toHaveLength(1));
       const { publication } = attempts[0];
       const stop = vi.spyOn(publication, "stop");
+      if (method === "createVote")
+        vi.spyOn(accountsDatabase, "addAccountVote").mockRejectedValueOnce(
+          Error("temporary storage failure"),
+        );
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
         publication.simulateChallengeEvent();
@@ -369,6 +451,29 @@ describe("recover a signed publication after the community stayed silent", () =>
       expect(options.onChallengeVerification).not.toHaveBeenCalled();
     },
   );
+
+  test("a verdict claimed before expiry can finish verification after stop returns", async () => {
+    const { id } = currentAccount();
+    const attempts = captureAttempts("createVote");
+    const options = callbacks();
+    await publishActions[1].run(options);
+    const { publication } = attempts[0];
+    // pkc-js emits publishingstatechange stopped only when stop itself won the exchange.
+    const stop = vi.spyOn(publication, "stop").mockResolvedValue(undefined);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      publication.simulateChallengeEvent();
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(stop).toHaveBeenCalledOnce();
+    publication.emit("challengeverification", { challengeSuccess: true });
+    await vi.waitFor(() => expect(isPublishing(id)).toBe(false));
+    expect(options.onError).not.toHaveBeenCalled();
+    expect(options.onChallengeVerification).toHaveBeenCalledOnce();
+    expect((await accountsDatabase.getAccountVotes(id))[commentCid].vote).toBe(1);
+  });
 
   test("a stopped challenge releases a replaced client without a verdict", async () => {
     const account = currentAccount();
