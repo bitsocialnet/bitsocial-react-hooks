@@ -9,15 +9,36 @@ import PkcJsModule, { setPkcJs, restorePkcJs } from "../../lib/pkc-js";
 import PkcJsMock from "../../lib/pkc-js/pkc-js-mock";
 
 describe("accountsStore utils", () => {
-  const author = { address: "author address" };
+  const author = { address: "author address", publicKey: "author address" };
   const adminRole: Role = { role: "admin" };
   const moderatorRole: Role = { role: "moderator" };
 
   describe("getAccountCommunities", () => {
+    test("a claimed name grants its role only when it resolves to the signer, including alongside a key role", async () => {
+      const resolveAuthorName = vi.fn().mockResolvedValue({ resolvedAuthorName: "other-key" });
+      const account = {
+        author: { name: "mod.bso", publicKey: "signing-key" },
+        pkc: { resolveAuthorName },
+      };
+      const communities = {
+        first: { roles: { "mod.bso": adminRole, "signing-key": moderatorRole } },
+        second: { roles: { "mod.bso": moderatorRole } },
+      };
+      expect(await utils.getAccountCommunities(account, communities)).toEqual({
+        first: { role: moderatorRole },
+      });
+      expect(resolveAuthorName).toHaveBeenCalledTimes(1);
+      resolveAuthorName.mockResolvedValue({ resolvedAuthorName: "signing-key" });
+      expect(await utils.getAccountCommunities(account, communities)).toEqual({
+        first: { role: adminRole },
+        second: { role: moderatorRole },
+      });
+    });
+
     test("empty", async () => {
       const account = { author };
       const communities = {};
-      const accountCommunities = utils.getAccountCommunities(account, communities);
+      const accountCommunities = await utils.getAccountCommunities(account, communities);
       expect(accountCommunities).toEqual({});
     });
 
@@ -29,7 +50,7 @@ describe("accountsStore utils", () => {
       };
       const account = { author, communities: previousAccountCommunities };
       const communities = {};
-      const accountCommunities = utils.getAccountCommunities(account, communities);
+      const accountCommunities = await utils.getAccountCommunities(account, communities);
       expect(accountCommunities).toEqual(previousAccountCommunities);
     });
 
@@ -45,7 +66,7 @@ describe("accountsStore utils", () => {
           roles: {},
         },
       };
-      const accountCommunities = utils.getAccountCommunities(account, communities);
+      const accountCommunities = await utils.getAccountCommunities(account, communities);
       expect(accountCommunities).toEqual({});
     });
 
@@ -63,7 +84,7 @@ describe("accountsStore utils", () => {
           },
         },
       };
-      const accountCommunities = utils.getAccountCommunities(account, communities);
+      const accountCommunities = await utils.getAccountCommunities(account, communities);
       const expectedAccountCommunities = {
         communityAddress1: {
           role: moderatorRole,
@@ -89,7 +110,7 @@ describe("accountsStore utils", () => {
           },
         },
       };
-      const accountCommunities = utils.getAccountCommunities(account, communities);
+      const accountCommunities = await utils.getAccountCommunities(account, communities);
       const expectedAccountCommunities = {
         communityAddress1: {
           role: adminRole,
@@ -120,7 +141,7 @@ describe("accountsStore utils", () => {
           },
         },
       };
-      const accountCommunities = utils.getAccountCommunities(account, communities);
+      const accountCommunities = await utils.getAccountCommunities(account, communities);
       const expectedAccountCommunities = {
         communityAddress1: {
           role: moderatorRole,

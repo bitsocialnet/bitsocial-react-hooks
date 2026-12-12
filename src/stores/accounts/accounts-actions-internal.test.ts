@@ -1057,6 +1057,22 @@ describe("accounts-actions-internal", () => {
   });
 
   describe("addCidToAccountComment", () => {
+    test("matching a claimed name and timestamp does not attach a different signer's cid", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const pending = {
+        timestamp: 1,
+        index: 0,
+        accountId: account.id,
+        author: { publicKey: account.signer.address, name: "same.bso", address: "same.bso" },
+      };
+      accountsStore.setState({ accountsComments: { [account.id]: [pending] } });
+      await accountsActionsInternal.addCidToAccountComment({
+        cid: "other",
+        timestamp: 1,
+        author: { publicKey: "other-key", name: "same.bso", address: "same.bso" },
+      });
+      expect(accountsStore.getState().accountsComments[account.id][0].cid).toBeUndefined();
+    });
     beforeEach(async () => {
       await testUtils.resetDatabasesAndStores();
     });
@@ -1080,7 +1096,7 @@ describe("accounts-actions-internal", () => {
               timestamp: ts,
               index: 0,
               accountId: account.id,
-              author: { address: account.author.address },
+              author: { publicKey: account.author.publicKey, address: account.author.address },
             },
           ],
         },
@@ -1088,7 +1104,7 @@ describe("accounts-actions-internal", () => {
 
       const comment = {
         cid: "new-cid",
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
         timestamp: ts + 100,
       };
       await accountsActionsInternal.addCidToAccountComment(comment as any);
@@ -1104,7 +1120,7 @@ describe("accounts-actions-internal", () => {
         timestamp: ts,
         index: 0,
         accountId: account.id,
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
       };
       await accountsDatabase.addAccountComment(account.id, pendingComment as any);
       accountsStore.setState((s) => ({
@@ -1116,7 +1132,7 @@ describe("accounts-actions-internal", () => {
 
       const comment = new Comment({
         cid: "matched-cid",
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
         timestamp: ts,
       });
 
@@ -1137,7 +1153,7 @@ describe("accounts-actions-internal", () => {
         timestamp: ts,
         index: 0,
         accountId: account.id,
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
       };
       await accountsDatabase.addAccountComment(account.id, pendingComment as any);
       accountsStore.setState((s) => ({
@@ -1149,7 +1165,7 @@ describe("accounts-actions-internal", () => {
 
       const comment = new Comment({
         cid: "err-cid",
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
         timestamp: ts,
       });
       vi.spyOn(comment, "update").mockRejectedValueOnce(new Error("update failed"));
@@ -1166,7 +1182,7 @@ describe("accounts-actions-internal", () => {
         timestamp: ts,
         index: 0,
         accountId: account.id,
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
       };
       await accountsDatabase.addAccountComment(account.id, pendingComment as any);
       accountsStore.setState((s) => ({
@@ -1178,7 +1194,7 @@ describe("accounts-actions-internal", () => {
 
       const plainComment = {
         cid: "plain-cid",
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
         timestamp: ts,
       };
       vi.spyOn(account.pkc, "createComment").mockRejectedValueOnce(
@@ -1197,7 +1213,11 @@ describe("accounts-actions-internal", () => {
         accountsComments: undefined as any,
       }));
 
-      const comment = { cid: "c1", author: { address: account.author.address }, timestamp: 1 };
+      const comment = {
+        cid: "c1",
+        author: { publicKey: account.author.publicKey, address: account.author.address },
+        timestamp: 1,
+      };
       await accountsActionsInternal.addCidToAccountComment(comment as any);
 
       accountsStore.setState((s) => ({
@@ -1233,7 +1253,11 @@ describe("accounts-actions-internal", () => {
         },
       }));
 
-      const comment = { cid: "c1", author: { address: account.author.address }, timestamp: 1 };
+      const comment = {
+        cid: "c1",
+        author: { publicKey: account.author.publicKey, address: account.author.address },
+        timestamp: 1,
+      };
       await accountsActionsInternal.addCidToAccountComment(comment as any);
     });
 
@@ -1246,7 +1270,11 @@ describe("accounts-actions-internal", () => {
         },
       }));
 
-      const comment = { cid: "c1", author: { address: account.author.address }, timestamp: 1 };
+      const comment = {
+        cid: "c1",
+        author: { publicKey: account.author.publicKey, address: account.author.address },
+        timestamp: 1,
+      };
       await accountsActionsInternal.addCidToAccountComment(comment as any);
     });
 
@@ -1257,7 +1285,7 @@ describe("accounts-actions-internal", () => {
         timestamp: 1,
         index: 0,
         accountId: account.id,
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
       } as any);
       await accountsDatabase.addAccountComment(account2.id, {
         timestamp: 2,
@@ -1274,7 +1302,11 @@ describe("accounts-actions-internal", () => {
         },
       }));
 
-      const comment = { cid: "c1", author: { address: account.author.address }, timestamp: 1 };
+      const comment = {
+        cid: "c1",
+        author: { publicKey: account.author.publicKey, address: account.author.address },
+        timestamp: 1,
+      };
       await accountsActionsInternal.addCidToAccountComment(comment as any);
     });
 
@@ -1289,7 +1321,7 @@ describe("accounts-actions-internal", () => {
               timestamp: ts,
               index: 0,
               accountId: account.id,
-              author: { address: account.author.address },
+              author: { publicKey: account.author.publicKey, address: account.author.address },
             },
           ],
         },

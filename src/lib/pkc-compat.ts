@@ -1,4 +1,5 @@
 import assert from "./assert";
+import { assertNormalizedName, type NameResolver } from "./name-normalization";
 import { isBsoName } from "./community-address";
 import type { Challenge, ChallengeAnswersByIndex, PublishChallengeAnswersInput } from "../types";
 import type {
@@ -118,6 +119,7 @@ const buildConfiguredNameResolvers = async (account: any) => {
 type LegacyResolveAuthorAddress = (options: { address: string }) => Promise<string> | string;
 
 type AuthorNameProtocolClient = {
+  nameResolvers?: NameResolver[];
   resolveAuthorName?: PkcResolveAuthorName;
   resolveAuthorAddress?: LegacyResolveAuthorAddress;
 };
@@ -138,6 +140,12 @@ export const resolveAuthorNameWithProtocol = async (
   protocolClient: AuthorNameProtocolClient | undefined,
   options: PkcResolveAuthorNameOptions,
 ): Promise<string> => {
+  await assertNormalizedName(
+    options.name,
+    "ERR_AUTHOR_NAME_NOT_NORMALIZED",
+    { name: options.name },
+    protocolClient?.nameResolvers,
+  );
   const resolveAuthorName = protocolClient?.resolveAuthorName;
   if (typeof resolveAuthorName === "function") {
     return normalizeResolvedAuthorName(await resolveAuthorName.call(protocolClient, options));

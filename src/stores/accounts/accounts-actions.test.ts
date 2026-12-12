@@ -1,4 +1,5 @@
 import { act } from "@testing-library/react";
+import Logger from "@pkcprotocol/pkc-logger";
 import { vi } from "vitest";
 import testUtils, { renderHook } from "../../lib/test-utils";
 import * as accountsActions from "./accounts-actions";
@@ -878,6 +879,52 @@ describe("accounts-actions", () => {
       await testUtils.resetDatabasesAndStores();
     });
 
+    test("persists signer identity through current and legacy name edits and publishes only the signed name", async () => {
+      const active = () => Object.values(accountsStore.getState().accounts)[0];
+      const setAuthor = (author: any) => accountsActions.setAccount({ ...active(), author });
+      const key = active().signer.address;
+      await setAuthor({ ...active().author, name: "first.bso" });
+      await setAuthor({ ...active().author, address: "renamed.bso" });
+      expect(active().author).toMatchObject({
+        name: "renamed.bso",
+        publicKey: key,
+        address: "renamed.bso",
+      });
+      const exported = JSON.parse(await accountsActions.exportAccount());
+      expect(exported.account.author).toMatchObject({ publicKey: key, name: "renamed.bso" });
+      const create = vi.spyOn(active().pkc, "createComment");
+      const pending = await accountsActions.publishComment({
+        communityAddress: "sub.bso",
+        content: "named post",
+        onChallenge: () => {},
+        onChallengeVerification: () => {},
+      });
+      expect(create.mock.calls[0][0].author).toMatchObject({ name: "renamed.bso" });
+      expect(create.mock.calls[0][0].author).not.toHaveProperty("address");
+      expect(create.mock.calls[0][0].author).not.toHaveProperty("publicKey");
+      expect(pending.author).toMatchObject({ name: "renamed.bso", publicKey: key });
+      await accountsActions.deleteComment(pending.index);
+      await setAuthor({ ...active().author, name: undefined });
+      expect(active().author.address).toBe(key);
+      expect(active().author.name).toBeUndefined();
+    });
+
+    test("imports the legacy display domain and keeps its signer identity in the next backup", async () => {
+      const old = withAnotherSigningKey(JSON.parse(await accountsActions.exportAccount()));
+      old.account.version = 6;
+      old.account.author = { address: "imported.bso" };
+      const imported = await accountsActions.importAccount(JSON.stringify(old));
+      const author = {
+        publicKey: old.account.signer.address,
+        name: "imported.bso",
+        address: "imported.bso",
+      };
+      expect(imported.author).toMatchObject(author);
+      expect(
+        JSON.parse(await accountsActions.exportAccount(imported.name)).account.author,
+      ).toMatchObject(author);
+    });
+
     test("publishComment preserves account identity when overriding only displayName", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       const createComment = vi.spyOn(account.pkc, "createComment");
@@ -905,7 +952,6 @@ describe("accounts-actions", () => {
       expect(createComment).toHaveBeenCalledWith(
         expect.objectContaining({
           author: expect.objectContaining({
-            address: account.author.address,
             displayName: "5chan Dev",
             previousCommentCid: "previous-comment-cid",
           }),
@@ -953,7 +999,6 @@ describe("accounts-actions", () => {
         const publishedAuthor = createComment.mock.calls[0][0].author;
         expect(publishedAuthor).toMatchObject({
           displayName: "anon",
-          address: otherSigner.address,
         });
         expect(publishedAuthor).not.toHaveProperty("wallets");
         // the account itself keeps them
@@ -1018,7 +1063,7 @@ describe("accounts-actions", () => {
 
           await publish({ ...options, signer: otherSigner });
           expect(create.mock.lastCall![0].author).not.toHaveProperty("wallets");
-          expect(create.mock.lastCall![0].author.address).toBe(account.author.address);
+          expect(create.mock.lastCall![0].author).not.toHaveProperty("address");
         },
       );
     });
@@ -1152,7 +1197,8 @@ describe("accounts-actions", () => {
       });
 
       const publishedAuthor = createComment.mock.calls[0][0].author;
-      expect(publishedAuthor).toMatchObject({ address: "alternate-author.bso" });
+      expect(publishedAuthor).toMatchObject({ name: "alternate-author.bso" });
+      expect(publishedAuthor).not.toHaveProperty("address");
       expect(publishedAuthor).not.toHaveProperty("previousCommentCid");
     });
 
@@ -1185,7 +1231,7 @@ describe("accounts-actions", () => {
       const getComment = vi
         .spyOn(account.pkc, "getComment")
         .mockImplementation(
-          async () => ({ author: { address: getCidAuthorAddress(account) } }) as any,
+          async () => ({ author: { publicKey: getCidAuthorAddress(account) } }) as any,
         );
 
       await publishNextComment(author);
@@ -3684,7 +3730,7 @@ describe("accounts-actions", () => {
       ]);
       expect(publishedComments[2].timestamp).toBe(secondOptions.timestamp);
       // the account's own author fields are still merged in, as on the first publish
-      expect(publishedComments[2].author.address).toBe(account.author.address);
+      expect(publishedComments[2].author.publicKey).toBe(account.signer.address);
       const [accountComment] = getAccountComments(account);
       expect(accountComment.author.displayName).toBe("signed 2");
       expect(accountComment.timestamp).toBe(secondOptions.timestamp);
@@ -5507,6 +5553,32 @@ describe("accounts-actions", () => {
       vi.restoreAllMocks();
     });
 
+    test("enabled account export logs identify the account without serializing its backup", async () => {
+      const namespace = "bitsocial-react-hooks:accounts:stores";
+      const previousDebug = localStorage.getItem("debug") || process.env.DEBUG || "";
+      const entries: string[] = [];
+      const unsubscribe = Logger.addListener((entry) => {
+        if (
+          entry.namespace === namespace &&
+          entry.msg.startsWith("accountsActions.exportAccount")
+        ) {
+          entries.push(entry.msg);
+        }
+      });
+      try {
+        Logger.enable(namespace);
+        const { account } = JSON.parse(await accountsActions.exportAccount());
+        expect(account.signer.privateKey).toBeTruthy();
+        expect(entries).toHaveLength(1);
+        expect(entries[0]).toContain(account.id);
+        expect(entries[0]).not.toContain(account.signer.privateKey);
+        expect(entries[0]).not.toContain("pkcOptions");
+      } finally {
+        unsubscribe();
+        Logger.enable(previousDebug);
+      }
+    });
+
     test("importAccount startUpdatingAccountCommentOnCommentUpdateEvents error: catch runs", async () => {
       await act(async () => {
         await accountsActions.publishComment({
@@ -6636,10 +6708,52 @@ describe("accounts-actions", () => {
         { ...account.author, name: "Bot.bso" },
       ]) {
         await expect(accountsActions.setAccount({ ...account, author })).rejects.toMatchObject({
-          code: "ERR_AUTHOR_NAME_HAS_CAPITAL_LETTER",
+          code: "ERR_AUTHOR_NAME_NOT_NORMALIZED",
         });
       }
       expect(getActiveAccount().author).toEqual(account.author);
+    });
+
+    test.each([
+      ["bÖt.bso", "böt.bso"],
+      ["bo\u00adt.bso", "bot.bso"],
+    ])(
+      "suggests the normalized spelling of %s and preserves the account",
+      async (name, normalizedName) => {
+        const account = getActiveAccount();
+        await expect(
+          accountsActions.setAccount({ ...account, author: { ...account.author, name } }),
+        ).rejects.toMatchObject({
+          code: "ERR_AUTHOR_NAME_NOT_NORMALIZED",
+          details: { normalizedName },
+          message: expect.stringContaining(normalizedName),
+        });
+        expect(getActiveAccount().author).toEqual(account.author);
+      },
+    );
+
+    test.each([
+      [{ roles: { "BoT.bso": { role: "moderator" } } }, "ERR_ROLE_ADDRESS_NAME_NOT_NORMALIZED"],
+      [
+        { settings: { challenges: [{ exclude: [{ names: ["BoT.bso"] }] }] } },
+        "ERR_CHALLENGE_EXCLUDE_NAME_NOT_NORMALIZED",
+      ],
+      [
+        {
+          settings: {
+            challenges: [{ name: "blacklist", options: { addresses: "alice.bso, BoT.bso" } }],
+          },
+        },
+        "ERR_CHALLENGE_ADDRESS_LIST_NAME_NOT_NORMALIZED",
+      ],
+    ])("offers a spelling correction for names in community settings", async (edit, code) => {
+      await expect(
+        accountsActions.publishCommunityEdit("board.bso", {
+          ...(edit as object),
+          onChallenge: vi.fn(),
+          onChallengeVerification: vi.fn(),
+        } as any),
+      ).rejects.toMatchObject({ code, details: { normalizedName: "bot.bso" } });
     });
 
     test("setAccount accepts lowercase names, public keys and a previously saved name", async () => {
@@ -6659,7 +6773,7 @@ describe("accounts-actions", () => {
           author: { ...account.author, address: "12D3KooWUpperCaseKey" },
         });
       });
-      expect(getActiveAccount().author.address).toBe("12D3KooWUpperCaseKey");
+      expect(getActiveAccount().author.address).toBe(account.signer.address);
 
       // a name saved before the check existed doesn't block other account edits
       const savedAccount = {
@@ -6679,7 +6793,7 @@ describe("accounts-actions", () => {
       for (const createCommunityOptions of [{ name: "MyBoard.bso" }, { address: "MyBoard.bso" }]) {
         await expect(
           accountsActions.createCommunity(createCommunityOptions as any),
-        ).rejects.toMatchObject({ code: "ERR_COMMUNITY_NAME_HAS_CAPITAL_LETTER" });
+        ).rejects.toMatchObject({ code: "ERR_COMMUNITY_NAME_NOT_NORMALIZED" });
       }
     });
 
@@ -6692,7 +6806,7 @@ describe("accounts-actions", () => {
             onChallenge,
             onChallengeVerification: () => {},
           } as any),
-        ).rejects.toMatchObject({ code: "ERR_COMMUNITY_NAME_HAS_CAPITAL_LETTER" });
+        ).rejects.toMatchObject({ code: "ERR_COMMUNITY_NAME_NOT_NORMALIZED" });
       }
       expect(onChallenge).not.toHaveBeenCalled();
     });

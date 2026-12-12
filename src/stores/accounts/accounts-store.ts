@@ -1,6 +1,7 @@
+import { getLogErrorCode } from "../../lib/log-tags";
 import assert from "../../lib/assert";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:accounts:stores");
+const log = Logger({ namespace: "bitsocial-react-hooks:accounts:stores" });
 import accountsDatabase from "./accounts-database";
 import accountGenerator from "./account-generator";
 import { preloadAccountChainLibraries } from "../../lib/chain";
@@ -161,10 +162,10 @@ const initializeAccountsStore = async () => {
         log.error(
           "accountsStore.initializeAccountsStore startUpdatingAccountCommentOnCommentUpdateEvents error",
           {
-            accountComment,
+            accountId,
+            commentCid: accountComment.cid,
             accountCommentIndex: accountComment.index,
-            accounts,
-            error,
+            errorCode: getLogErrorCode(error),
           },
         ),
       );
@@ -199,10 +200,7 @@ const waitForInitialized = async () => {
     await initializeAccountsStore();
   } catch (error) {
     // initializing can fail in tests when store is being reset at the same time as databases are being deleted
-    log.error("accountsStore.initializeAccountsStore error", {
-      accountsStore: accountsStore.getState(),
-      error,
-    });
+    log.error("accountsStore.initializeAccountsStore error", { errorCode: getLogErrorCode(error) });
   } finally {
     // @ts-ignore
     delete window.BITSOCIAL_REACT_HOOKS_ACCOUNTS_STORE_INITIALIZING;

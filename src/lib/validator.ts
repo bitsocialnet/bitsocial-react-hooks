@@ -1,4 +1,5 @@
 import assert from "./assert";
+import { assertNormalizedName, type NameResolver } from "./name-normalization";
 import { assertCommunityRef } from "./community-ref";
 
 const toString = (value: any) => {
@@ -241,48 +242,65 @@ const validateAccountsActionsPublishCommentModerationArguments = ({
   );
 };
 
-// communities reject a domain name with an uppercase letter, the same check as pkc-js
-// doesDomainAddressHaveCapitalLetter. public keys have no "." and are case-sensitive, so they are not checked
-const assertDomainNameIsLowercase = (name: unknown, code: string, message: string) => {
-  if (typeof name === "string" && name.includes(".") && /[A-Z]/.test(name)) {
-    const error: Error & { code?: string } = new Error(message);
-    error.code = code;
-    throw error;
+const validateCommunityNames = async (options: any, resolvers?: NameResolver[]) => {
+  for (const name of [options?.name, options?.address]) {
+    await assertNormalizedName(name, "ERR_COMMUNITY_NAME_NOT_NORMALIZED", { name }, resolvers);
   }
-};
-
-const validateCommunityNameIsLowercase = (options: any, optionsName: string) => {
-  for (const field of ["name", "address"]) {
-    assertDomainNameIsLowercase(
-      options?.[field],
-      "ERR_COMMUNITY_NAME_HAS_CAPITAL_LETTER",
-      `${optionsName}.${field} '${options?.[field]}' has an uppercase letter, community names must be lowercase`,
-    );
-  }
-};
-
-// pkc-js publishes author.name, or author.address when the account stores its domain name there. only a
-// changed name is checked, so a name saved before this check does not block unrelated account edits
-const validateAccountsActionsSetAccountAuthorName = (author: any, previousAuthor: any) => {
-  for (const field of ["name", "address"]) {
-    if (author?.[field] !== previousAuthor?.[field]) {
-      assertDomainNameIsLowercase(
-        author?.[field],
-        "ERR_AUTHOR_NAME_HAS_CAPITAL_LETTER",
-        `setAccount account.author.${field} '${author?.[field]}' has an uppercase letter, author names must be lowercase`,
+  for (const [roleAddress, role] of Object.entries(options?.roles ?? {})) {
+    if (role != null) {
+      await assertNormalizedName(
+        roleAddress,
+        "ERR_ROLE_ADDRESS_NAME_NOT_NORMALIZED",
+        { roleAddress },
+        resolvers,
       );
+    }
+  }
+  const challenges = options?.settings?.challenges;
+  if (!Array.isArray(challenges)) return;
+  for (const [challengeIndex, challenge] of challenges.entries()) {
+    const exclusions = Array.isArray(challenge?.exclude) ? challenge.exclude : [];
+    for (const [excludeIndex, exclude] of exclusions.entries()) {
+      if (!Array.isArray(exclude?.names)) continue;
+      for (const name of exclude.names) {
+        await assertNormalizedName(
+          name,
+          "ERR_CHALLENGE_EXCLUDE_NAME_NOT_NORMALIZED",
+          { name, challengeIndex, excludeIndex },
+          resolvers,
+        );
+      }
+    }
+    const addresses = challenge?.options?.addresses;
+    if (["whitelist", "blacklist"].includes(challenge?.name) && typeof addresses === "string") {
+      for (const entry of addresses.split(",")) {
+        const address = entry.trim();
+        await assertNormalizedName(
+          address,
+          "ERR_CHALLENGE_ADDRESS_LIST_NAME_NOT_NORMALIZED",
+          { address, challengeIndex, challengeName: challenge.name },
+          resolvers,
+        );
+      }
     }
   }
 };
 
-const validateAccountsActionsCreateCommunityArguments = (createCommunityOptions: any) => {
-  validateCommunityNameIsLowercase(
-    createCommunityOptions,
-    "createCommunity createCommunityOptions",
-  );
+// A previously saved spelling must not prevent unrelated edits to that account.
+const validateAccountsActionsSetAccountAuthorName = async (
+  author: any,
+  previousAuthor: any,
+  resolvers?: NameResolver[],
+) => {
+  for (const field of ["name", "address"]) {
+    const name = author?.[field];
+    if (name !== previousAuthor?.[field]) {
+      await assertNormalizedName(name, "ERR_AUTHOR_NAME_NOT_NORMALIZED", { name }, resolvers);
+    }
+  }
 };
 
-const validateAccountsActionsPublishCommunityEditArguments = ({
+const validateAccountsActionsPublishCommunityEditArguments = async ({
   communityAddress,
   publishCommunityEditOptions,
   accountName,
@@ -324,10 +342,7 @@ const validateAccountsActionsPublishCommunityEditArguments = ({
       typeof publishCommunityEditOptions.timestamp === "number",
     "publishCommunityEdit publishCommunityEditOptions.timestamp is not a number",
   );
-  validateCommunityNameIsLowercase(
-    publishCommunityEditOptions,
-    "publishCommunityEdit publishCommunityEditOptions",
-  );
+  await validateCommunityNames(publishCommunityEditOptions, account.pkc?.nameResolvers);
 };
 
 const validateAccountsActionsExportAccountArguments = (accountName: any) => {
@@ -737,7 +752,7 @@ const validator = {
   validateAccountsActionsPublishCommentEditArguments,
   validateAccountsActionsPublishCommentModerationArguments,
   validateAccountsActionsPublishCommunityEditArguments,
-  validateAccountsActionsCreateCommunityArguments,
+  validateAccountsActionsCreateCommunityArguments: validateCommunityNames,
   validateAccountsActionsPublishVoteArguments,
   validateAccountsActionsExportAccountArguments,
   validateAccountsActionsSetAccountsOrderArguments,

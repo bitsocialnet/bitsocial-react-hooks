@@ -3,6 +3,7 @@ import {
   getMatchingNameResolvers,
   getPkcClientOptions,
   getPkcCommunityAddresses,
+  resolveAuthorNameWithProtocol,
   normalizeChallengeAnswersForPkc,
   withPublishChallengeAnswersCompat,
 } from "./pkc-compat";
@@ -46,6 +47,38 @@ test("matches the .bso name system on Ethereum without treating ENS names as ali
     },
   ]);
   expect(getMatchingNameResolvers(account, "board.eth")).toEqual([]);
+});
+
+describe("author-name spelling", () => {
+  test.each([false, true])(
+    "checks every matching resolver before lookup (reversed: %s)",
+    async (reversed) => {
+      const accept = { canResolve: () => true, normalize: ({ name }: { name: string }) => name };
+      const fold = { canResolve: () => true, normalize: () => "bot.example" };
+      const client = {
+        nameResolvers: reversed ? [fold, accept] : [accept, fold],
+        resolveAuthorName: vi.fn(),
+      };
+      await expect(
+        resolveAuthorNameWithProtocol(client, { name: "Bot.example" }),
+      ).rejects.toMatchObject({
+        code: "ERR_AUTHOR_NAME_NOT_NORMALIZED",
+        details: { normalizedName: "bot.example" },
+      });
+      expect(client.resolveAuthorName).not.toHaveBeenCalled();
+    },
+  );
+
+  test("does not offer a spelling when normalization rejects the name", async () => {
+    const client = { resolveAuthorName: vi.fn() };
+    await expect(resolveAuthorNameWithProtocol(client, { name: "bad..bso" })).rejects.toMatchObject(
+      {
+        code: "ERR_AUTHOR_NAME_NOT_NORMALIZED",
+        details: { name: "bad..bso" },
+      },
+    );
+    expect(client.resolveAuthorName).not.toHaveBeenCalled();
+  });
 });
 
 describe("getPkcClientOptions", () => {

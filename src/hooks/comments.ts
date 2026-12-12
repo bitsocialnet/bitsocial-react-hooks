@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAccount } from "./accounts";
 import validator from "../lib/validator";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:comments:hooks");
+import { getLogErrorCode, withLogTags } from "../lib/log-tags";
+const log = Logger({ namespace: "bitsocial-react-hooks:comments:hooks" });
 import assert from "../lib/assert";
 import {
   Comment,
@@ -220,6 +221,11 @@ export function useComment(options?: UseCommentOptions): UseCommentResult {
       repliesPagesComment?.communityPublicKey,
     ],
   );
+  const publicKey = commentFromStore?.communityPublicKey ?? createCommentData?.communityPublicKey;
+  const commentLog = useMemo(
+    () => withLogTags(log, { cid: commentCid, publicKey }),
+    [commentCid, publicKey],
+  );
   const autoUpdateSubscriptionId = useRef(`useComment-${++commentAutoUpdateSubscriptionCount}`);
   const currentCommentCidRef = useRef<string | undefined>(commentCid);
   currentCommentCidRef.current = commentCid;
@@ -237,7 +243,10 @@ export function useComment(options?: UseCommentOptions): UseCommentResult {
         ? addCommentToStore(commentCid, account, createCommentData)
         : addCommentToStore(commentCid, account);
       addCommentPromise.catch((error: unknown) =>
-        log.error("useComment addCommentToStore error", { commentCid, error }),
+        commentLog.error("useComment addCommentToStore error", {
+          commentCid,
+          errorCode: getLogErrorCode(error),
+        }),
       );
     }
   }, [commentCid, account?.id, onlyIfCached, createCommentData]);
@@ -256,12 +265,18 @@ export function useComment(options?: UseCommentOptions): UseCommentResult {
         )
       : startCommentAutoUpdate(commentCid, autoUpdateSubscriptionId.current, account);
     startAutoUpdatePromise.catch((error: unknown) =>
-      log.error("useComment startCommentAutoUpdate error", { commentCid, error }),
+      commentLog.error("useComment startCommentAutoUpdate error", {
+        commentCid,
+        errorCode: getLogErrorCode(error),
+      }),
     );
 
     return () => {
       stopCommentAutoUpdate(commentCid, autoUpdateSubscriptionId.current).catch((error: unknown) =>
-        log.error("useComment stopCommentAutoUpdate error", { commentCid, error }),
+        commentLog.error("useComment stopCommentAutoUpdate error", {
+          commentCid,
+          errorCode: getLogErrorCode(error),
+        }),
       );
     };
   }, [commentCid, account?.id, onlyIfCached, autoUpdate, createCommentData]);
@@ -408,20 +423,7 @@ export function useComment(options?: UseCommentOptions): UseCommentResult {
   );
 
   if (account && commentCid) {
-    log("useComment", {
-      commentCid,
-      comment,
-      replyCount,
-      state,
-      commentFromStore,
-      communitiesPagesComment,
-      repliesPagesComment,
-      accountComment,
-      commentsStore: useCommentsStore.getState().comments,
-      account,
-      onlyIfCached,
-      autoUpdate,
-    });
+    commentLog("useComment", { commentCid, replyCount, state, onlyIfCached, autoUpdate });
   }
 
   const refresh = useCallback(async () => {
@@ -566,7 +568,10 @@ export function useComments(options?: UseCommentsOptions): UseCommentsResult {
     const uniqueCommentCids = new Set(commentCids);
     for (const commentCid of uniqueCommentCids) {
       addCommentToStore(commentCid, account).catch((error: unknown) =>
-        log.error("useComments addCommentToStore error", { commentCid, error }),
+        withLogTags(log, { cid: commentCid }).error("useComments addCommentToStore error", {
+          commentCid,
+          errorCode: getLogErrorCode(error),
+        }),
       );
     }
   }, [commentCidsKey, account?.id, onlyIfCached]);
@@ -580,7 +585,10 @@ export function useComments(options?: UseCommentsOptions): UseCommentsResult {
     for (const commentCid of uniqueCommentCids) {
       startCommentAutoUpdate(commentCid, autoUpdateSubscriptionId.current, account).catch(
         (error: unknown) =>
-          log.error("useComments startCommentAutoUpdate error", { commentCid, error }),
+          withLogTags(log, { cid: commentCid }).error("useComments startCommentAutoUpdate error", {
+            commentCid,
+            errorCode: getLogErrorCode(error),
+          }),
       );
     }
 
@@ -588,19 +596,17 @@ export function useComments(options?: UseCommentsOptions): UseCommentsResult {
       for (const commentCid of uniqueCommentCids) {
         stopCommentAutoUpdate(commentCid, autoUpdateSubscriptionId.current).catch(
           (error: unknown) =>
-            log.error("useComments stopCommentAutoUpdate error", { commentCid, error }),
+            withLogTags(log, { cid: commentCid }).error("useComments stopCommentAutoUpdate error", {
+              commentCid,
+              errorCode: getLogErrorCode(error),
+            }),
         );
       }
     };
   }, [commentCidsKey, account?.id, onlyIfCached, autoUpdate]);
 
   if (account && commentCids?.length) {
-    log("useComments", {
-      commentCids,
-      commentsStoreComments,
-      commentsStore: useCommentsStore.getState().comments,
-      account,
-    });
+    log("useComments", { commentCids });
   }
 
   // if comment from community pages exists and is fresher (or current missing), use it instead

@@ -2,7 +2,8 @@ import { useEffect, useState, useMemo } from "react";
 import { useAccount } from "./accounts";
 import validator from "../lib/validator";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:replies:hooks");
+import { getLogErrorCode, withLogTags } from "../lib/log-tags";
+const log = Logger({ namespace: "bitsocial-react-hooks:replies:hooks" });
 import assert from "../lib/assert";
 import { UseRepliesOptions, UseRepliesResult } from "../types";
 import { addCommentModerationToComments } from "../lib/utils/comment-moderation";
@@ -54,6 +55,13 @@ export function useReplies(options?: UseRepliesOptions): UseRepliesResult {
     filter,
   );
 
+  const parentCid = comment?.cid;
+  const publicKey = comment?.communityPublicKey;
+  const repliesLog = useMemo(
+    () => withLogTags(log, { parentCid, publicKey }),
+    [parentCid, publicKey],
+  );
+
   // add replies to store
   const account = useAccount({ accountName });
   const accountVotes = useAccountsStore((state: any) =>
@@ -99,11 +107,9 @@ export function useReplies(options?: UseRepliesOptions): UseRepliesResult {
       return;
     }
     addFeedToStoreOrUpdateComment(comment, feedOptions).catch((error: unknown) =>
-      log.error("useReplies addFeedToStoreOrUpdateComment error", {
+      repliesLog.error("useReplies addFeedToStoreOrUpdateComment error", {
         repliesFeedName,
-        comment,
-        feedOptions,
-        error,
+        errorCode: getLogErrorCode(error),
       }),
     );
   }, [repliesFeedName, comment]);
@@ -137,7 +143,10 @@ export function useReplies(options?: UseRepliesOptions): UseRepliesResult {
       } catch (error) {
         // infinite scroll calls loadMore before the replies feed or its current page has loaded,
         // the store refuses the page increment and that isn't a replies error
-        log("useReplies loadMore before the replies page loaded", { repliesFeedName, error });
+        repliesLog("useReplies loadMore before the replies page loaded", {
+          repliesFeedName,
+          errorCode: getLogErrorCode(error),
+        });
         await new Promise((r) => setTimeout(r, 50));
       }
     } catch (e: any) {
@@ -182,16 +191,13 @@ export function useReplies(options?: UseRepliesOptions): UseRepliesResult {
   }
 
   if (account && comment?.cid) {
-    log("useReplies", {
+    repliesLog("useReplies", {
       repliesLength: replies?.length || 0,
       hasMore,
-      comment,
       sortType,
       onlyIfCached,
       flat,
       flatDepth,
-      repliesStoreOptions: useRepliesStore.getState().feedsOptions,
-      repliesStore: useRepliesStore.getState(),
       invalidFlatDepth,
     });
   }

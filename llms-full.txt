@@ -91,6 +91,8 @@ The package initializes a local account automatically. You can also identify a c
 
 Feeds and replies can contain removed or deleted comments: communities choose per sort whether to publish them, and the hooks do not filter them. Check `comment.removed` and `comment.deleted` before rendering a comment, whichever hook returned it.
 
+Version 0.7.0 exposes the signer as `author.publicKey` and checks the normalized spelling of author and community names. Clients can show a spelling suggestion from `error.details.normalizedName` and an `unconfirmed` status while a publish awaits recovery. See the [client migration guide](docs/clients.md#migrating-to-070).
+
 The NFT avatar APIs (`useAuthorAvatar` and `setAuthorAvatarsWhitelistedTokenAddresses`) are deprecated and retained for compatibility. For profile avatars, use `suggested.avatarUrl` from the verified [BSIP-14 author community](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-14.md#finding-a-profile) at the author's signer key. Discover profiles on demand and reuse cached profiles for inline avatars; see the [migration guidance](docs/reference.md#legacy-nft-avatar-apis).
 
 ## Explore the docs
@@ -395,7 +397,7 @@ useExportCommunity(options?: UseExportCommunityOptions): {
 
 Each `publishComment()`, `publishVote()`, `publishCommentEdit()`, `publishCommentModeration()` or `publishCommunityEdit()` call starts a new result: the previous publication's `challenge`, `challengeVerification`, `publishChallengeAnswers`, `state`, `error` and `errors` are cleared, and `state` becomes `"failed"` if the call rejects before anything is published, for example because the community's challenge settings don't load. When a failed challenge answer makes the publication publish again automatically, its new `challenge` clears the failed `challengeVerification`. If `usePublishComment` or `usePublishVote` publishes again before its previous publication finished, only the newest publication updates the result and `abandonPublish()` abandons the newest one; `usePublishComment` also passes `onChallenge` a third argument that abandons the publication the challenge belongs to, so code that spreads `onChallenge`'s arguments into an array and appends its own value now finds that value at index 3 instead of 2. `usePublishCommentEdit`, `usePublishCommentModeration` and `usePublishCommunityEdit` also update the result only from the newest publication; an earlier one that is still running keeps calling the app's `onChallenge`, `onChallengeVerification` and `onError` with its own publication, so a late failure of an earlier edit reaches `onError` but does not change the newer edit's `state`, `error` or `errors`. `abandonPublish()` resets `state` and the challenge fields and stops the publication if it is still in progress, deleting the pending comment or restoring the previous vote in the account that published it. It leaves a comment alone once its publication succeeded or failed, and a vote once it was verified (use `deleteComment` to remove the comment). While a comment publishes, `index` follows it when deleting an earlier comment of the account shifts it. `exportCommunity()` likewise clears the previous `communityExports` and errors, and only the latest call's result is shown.
 
-**Final and recoverable publish errors.** The publish hooks and the store's `accountsActions.publish*` actions call `onError(error, publication, info)`, where `info` is a `PublishErrorInfo`, `{final: boolean}`. `final` is `true` when the error ended the publish: pkc-js stopped the publication with it (for example the community never answered, every pubsub provider failed, or the RPC server failed the publish), `publish()` rejected (for example signing or the RPC publish call failed), or a hook's publish action rejected, for example while loading the community's challenge settings, in which case `publication` is `undefined` (the store actions reject instead of calling `onError` then). `final` is `false` for any other error: one pkc-js recovers from, for example a challenge it could not decrypt or parse, after which the publication keeps publishing and can still get a challenge and succeed, one a stopped publication emits while it is torn down, for example a failed pubsub unsubscribe before the error that ended the publish, or one emitted after the challenge verification arrived, which decided the outcome. At most one error per publication is final. Run terminal side effects, such as counting a failed post, forgetting a kept password, deleting a temporary account or showing a "failed" alert, only for a final error. A recoverable error is still added to the hook's `error` and `errors`, and to a pending account comment's `error` and `errors`, but leaves the comment `pending`, keeps a pending comment edit, moderation or community edit, and does not change the hook's `state`: pkc-js reports `publishingState` `"failed"` for it too, and the hook keeps its previous `state` until the publication ends. A final error sets the hook's `state` to `"failed"`, also when `publish()` rejected before pkc-js reported any publishing state, and a publishing state pkc-js reports after it, such as an RPC server's `"stopped"`, does not replace it. Each error is reported once, also when pkc-js both emits it and rejects `publish()` with it. A challenge answer that could not be published is not an `onError` call: `publishChallengeAnswers()` rejects, pkc-js keeps the publication waiting so the answers can be published again, and the hook's `state` stays on its last value. `onError(error)` and `onError(error, publication)` keep working. In TypeScript, the second and third parameters are declared optional so the publish options stay assignable to `Options`; annotate `info` as `PublishErrorInfo` or read `info?.final`.
+**Final and recoverable publish errors.** The publish hooks and the store's `accountsActions.publish*` actions call `onError(error, publication, info)`, where `info` is a `PublishErrorInfo`, `{final: boolean}`. `final` is `true` when the error ended the publish: pkc-js stopped the publication with it (for example the replay also timed out, every pubsub provider failed, or the RPC server failed the publish), `publish()` rejected (for example signing or the RPC publish call failed), or a hook's publish action rejected, for example while loading the community's challenge settings, in which case `publication` is `undefined` (the store actions reject instead of calling `onError` then). `final` is `false` for any other error: one pkc-js recovers from, for example a challenge it could not decrypt or parse, after which the publication keeps publishing and can still get a challenge and succeed, one a stopped publication emits while it is torn down, for example a failed pubsub unsubscribe before the error that ended the publish, or one emitted after the challenge verification arrived, which decided the outcome. At most one error per publication is final. Run terminal side effects, such as counting a failed post, forgetting a kept password, deleting a temporary account or showing a "failed" alert, only for a final error. A recoverable error is still added to the hook's `error` and `errors`, and to a pending account comment's `error` and `errors`, but leaves the comment `pending`, keeps a pending comment edit, moderation or community edit, and does not change the hook's `state`: pkc-js reports `publishingState` `"failed"` for it too, and the hook keeps its previous `state` until the publication ends. A final error sets the hook's `state` to `"failed"`, also when `publish()` rejected before pkc-js reported any publishing state, and a publishing state pkc-js reports after it, such as an RPC server's `"stopped"`, does not replace it. Each error is reported once, also when pkc-js both emits it and rejects `publish()` with it. A challenge answer that could not be published is not an `onError` call: `publishChallengeAnswers()` rejects, pkc-js keeps the publication waiting so the answers can be published again, and the hook's `state` stays on its last value. `onError(error)` and `onError(error, publication)` keep working. In TypeScript, the second and third parameters are declared optional so the publish options stay assignable to `Options`; annotate `info` as `PublishErrorInfo` or read `info?.final`.
 
 ```jsx
 const onError = (error, publication, info) => {
@@ -515,8 +517,8 @@ verifies the author's signature, that `raw.comment` hashes to `cid`, and that th
 initialize. Pass the community loaded with `useCommunity` as `community` to check the update
 against its current signing key; the comment must then name that community, or carry its public key when
 either side has no name. Without it, the update must be signed by the `communityPublicKey` in the
-author-signed comment, which fails for communities whose signing key changed and for old
-records that only carry a domain `subplebbitAddress`. Without
+author-signed comment, which fails for communities whose signing key changed. Pre-rename records
+containing `subplebbitAddress` are invalid with or without a loaded community. Without
 `community` it does not check which community you expected, so compare `raw.comment.communityPublicKey`
 with the public key of the community you are displaying; `raw.comment.communityName` alone is only
 the author's claim.
@@ -1021,6 +1023,10 @@ await publishComment();
 
 A publication signed by another signer doesn't carry the account's `author.wallets`: their proofs name the account's signing key, and pkc-js refuses to publish them under another one. To publish a wallet with it, pass `author.wallets` signed for that signer's address.
 
+#### Recover a publication after a timeout
+
+When a challenge request reached pubsub and the community did not answer in time, the publish hook reports `unconfirmed`. It replays the original signed comment, vote, edit or moderation once, including its challenge-request data. The replay can prompt for a challenge. A successful verification saves the returned CID. A second timeout is final. If a replay receives an explicit duplicate response, the hook reports success with `alreadyPublished: true` and the original `duplicateEvidence`. A comment can therefore be accepted before its CID is known. The timeout replay preserves the original timestamp and signature and skips `onBeforeRepublish`.
+
 #### Re-sign a comment before an automatic republish
 
 After a wrong challenge answer, the comment is republished automatically with `timestamp` set to the current time, which is the same as the last timestamp if the republish happens within the same second. A client that signs over its publish options, such as a proof in `author.displayName`, re-signs them in `onBeforeRepublish`.
@@ -1400,10 +1406,9 @@ const editedAccount = {
 
 await setAccount(editedAccount)
 
-// domain names must be lowercase: setAccount throws an error with code 'ERR_AUTHOR_NAME_HAS_CAPITAL_LETTER'
-// when author.name or author.address is set to a name like 'Username.bso', and createCommunity and
-// publishCommunityEdit throw 'ERR_COMMUNITY_NAME_HAS_CAPITAL_LETTER' for a community name like 'MyBoard.bso'
-
+// A named account has author.name and author.publicKey. Its display address is name || publicKey.
+// setAccount validates a changed name. A spelling error carries ERR_AUTHOR_NAME_NOT_NORMALIZED
+// and may include error.details.normalizedName. Display that suggestion for the user to enter.
 // check if the user has set their .bso author name properly, use {cache: false} or it won't update
 const author = {...account.author, address: 'username.bso'}
 // authorAddress should equal to account.signer.address
@@ -1546,9 +1551,8 @@ const { replies: repliesWithLimit } = useReplies({
 #### Determine if a comment is your own
 
 ```jsx
-const account = useAccount();
 const comment = useComment({ commentCid });
-const isMyOwnComment = account?.author.address === comment?.author.address;
+const isMyOwnComment = useIsAccountComment({ comment });
 ```
 
 #### Get account notifications
@@ -2623,6 +2627,24 @@ repliesPagesStore {
 Source: https://github.com/bitsocialnet/bitsocial-react-hooks/blob/master/docs/clients.md
 
 ```markdown
+#### Migrating to 0.7.0
+
+5chan, Seedit and Bitsocial App can continue reading `account.author.address` for display. Use `author.publicKey` for signer identity, `author.name` for a claimed domain, and `useIsAccountComment` to recognize an account's own comment. Existing accounts and backups acquire these fields on load. A public record with `author.nameResolved === false` has a rejected name. Show its signing key and clear any verification or pending indicator.
+
+Name inputs for communities, authors, roles, challenge excludes and whitelist/blacklist entries use these error codes.
+
+| Input | Code |
+| --- | --- |
+| Community name | `ERR_COMMUNITY_NAME_NOT_NORMALIZED` |
+| Author name | `ERR_AUTHOR_NAME_NOT_NORMALIZED` |
+| Role name | `ERR_ROLE_ADDRESS_NAME_NOT_NORMALIZED` |
+| Challenge exclude name | `ERR_CHALLENGE_EXCLUDE_NAME_NOT_NORMALIZED` |
+| Whitelist or blacklist address | `ERR_CHALLENGE_ADDRESS_LIST_NAME_NOT_NORMALIZED` |
+
+Replace handlers for the old `*_HAS_CAPITAL_LETTER` codes. Show `error.details?.normalizedName` as a suggestion when available and let the user confirm the spelling. Hooks form-validation messages include the suggestion. Keep the original signed record intact. When using pkc-js over RPC, creation can succeed and the spelling error can arrive at `publish()`. Handle final publish errors as well as form-validation errors. Local communities previously stored under an invalid spelling cannot be loaded by this pkc-js version.
+
+A publish in the `unconfirmed` state may already have reached the community. Keep the current attempt visible while hooks replay its signed record. See [publication recovery](reference.md#recover-a-publication-after-a-timeout).
+
 #### Upgrading to 0.5.0
 
 Use the current `.bso` names from the BSIP-13 registry or community public keys for links, subscriptions, and feed configuration. Update any app code that relied on the old `.eth` aliases or the internal helpers that merged those identities. The `eth` chain settings still configure the Ethereum RPCs used for `.bso` resolution.
@@ -3630,8 +3652,11 @@ AccountVote extends Vote {
   previousAccountVoteCid: string // needed to scroll to every vote an account has published
 }
 Author {
-  displayName: string
-  address: string
+  displayName?: string
+  publicKey: string // key address of the signer
+  name?: string // signed domain, when one was claimed
+  address: string // runtime display value, name || publicKey
+  nameResolved?: boolean // protocol verdict on a record's name
 }
 Signer {
   privateKey?: string | buffer
@@ -3736,6 +3761,8 @@ corepack yarn exec vitest run --config config/vitest.config.js --maxWorkers=2
 ```
 
 Append a test path/name filter for a focused run. `DEBUG=bitsocial-react-hooks:*` enables library logs; select a narrower namespace when possible. `yarn test:coverage` uses the configured single worker, and `node scripts/coverage-triage.mjs` reports hook/store gaps. Coverage is advisory.
+
+For browser diagnostics, enable `bitsocial-react-hooks:*` and the pkc-js namespaces in `localStorage.debug`. Filter the console by `publicKey=<community key>`, `cid=<comment CID>`, or `parentCid=<parent CID>`. Shared hook and store logs use the default logger and appear in the console. Each account's `pkc.getLogs()` reads the buffer owned by that PKC instance.
 
 ## Browser tests
 
@@ -4100,6 +4127,7 @@ Statuses: **Open** means acceptance criteria remain unmet; **In progress** requi
 | 2026-12-08 | V1-06 | 0.5.2 is a compatible dependency update with no API change: pkc-js 0.0.171 to 0.0.174. Communities on pkc-js 0.0.173 or later stop publishing `pseudonymityAuthorTag` ([pkcprotocol/pkc-js#662](https://github.com/pkcprotocol/pkc-js/pull/662)), so `useIsAccountComment` and `isAccountComment` match a tag only on boards that have not upgraded; history and signing-key matches are unchanged, and the [API reference](../reference.md) states this. pkc-js also runs start, update, stop, edit and delete of a local community one at a time, ends challenge exchanges still being decided when the community is edited or stopped, migrates local community databases to DB_VERSION 51, and computes CIDv0 without ipfs-only-hash. | Verified locally at `07c21fc0`: 1,829 unit tests passed (five skipped); type-check, lint (warnings only), Knip and build passed, and the build matched the committed `dist`. The browser suites ran only in CI for the PR. The action contracts in V1-06 are unchanged, so V1-06 stays open. |
 | 2026-12-09 | V1-04 | 0.6.0 is a compatible feature milestone ([#220](https://github.com/bitsocialnet/bitsocial-react-hooks/pull/220)): `useNotifications` also tells authors when mods approve, disapprove or remove one of their comments. Every notification gains a `type` (`reply`, `commentApproved`, `commentDisapproved` or `commentRemoved`, the exported `NotificationType`), and `markAsRead`, `markAsUnread` and `deleteNotification` accept a notification object, as a moderation notification's `cid` is the account's own comment. `NotificationTarget` is widened so existing calls with a comment, a `cid` or a custom object still type-check. The state is stored on the account comment, and comments still pending approval keep updating beyond the 10 newest. A comment disapproved with only `approved: false` is purged by pkc-js, so its author is not notified; the [API reference](../reference.md) states this. | Verified locally at the PR head: 1,846 unit tests passed (five skipped), including the races between a comment update and a read-state change, which fail without the fix, a restore whose write is queued behind the removal's, which lost the stored removal before the fix, a second removal after a restore that a deleted first removal hid before the fix, a notification's `comment` following later updates of that comment, and consumer compilation checks of the `type` narrowing. Type-check, lint (warnings only), Knip and build passed. At `6e76cdd4`, before the review fixes to that write and to the notifications cache, the real browser suite (56) passed in Chromium against pkc-js 0.0.174 through PKC RPC, including approval, disapproval with a reason and removal notifications from a real community, as did the mock (15 passed, one skipped) and mock-content (6) suites, in the locally installed Playwright Chromium 1254 build; CI runs them, and Firefox, on the PR head. Seedit, linked to that build, rendered all three types in both inboxes. `Notification` stays an open type, so broader V1-04 criteria remain open. |
 | 2026-12-09 | V1-06 | 0.6.1 is a compatible fix (closes [#221](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/221)): until the referenced comment loads, `useCrosspost` adds the fields pkc-js derives from the embedded signed record, `author.address`, `author.publicKey`, `author.shortAddress`, `communityAddress` and `shortCommunityAddress`, instead of returning the wire record without them, as the [API reference](../reference.md) now states. Fields the store provides once the comment loads take precedence. | Verified locally: the comment and crosspost tests pass, including a new test of the derived fields for a key-only and a named author and community; type-check, lint (warnings only) and build pass. The browser suites run only in CI for the PR. The other action contracts in V1-06 are unchanged, so V1-06 stays open. |
+| 2026-12-12 | V1-06 | The 0.7.0 candidate changes the public name-validation codes, exposes signer-bound account identities, and introduces `unconfirmed` while replaying a signed publication. The [client migration guide](../clients.md#migrating-to-070) describes how to handle these changes. | The local Chromium and Firefox suites passed against pkc-js 0.0.178. A local per-post pseudonymous community held its automatic challenge past the publisher deadline. One replay kept the signature and recovered the CID stored by the community. Unit tests also cover a second timeout and a duplicate response. V1-06 remains open for the other documented action contracts. |
 
 0.1.64 compatibility correction (2026-10-31, V1-04): restored the open `Comment`, `PublishCommentOptions` and `CreateCommentOptions` aliases after 0.1.63 introduced weak-target assignment errors in 5chan. `CommentGalleryItem` and `UsePublishCommentOptions.gallery` remain available. The new consumer-compilation regression reproduces the incompatible scalar, array and publication-input assignments; it passes with the correction, as do the hooks build and 5chan type-check using the corrected declarations. Broader V1-04 criteria remain open.
 
@@ -4142,6 +4170,15 @@ Native references: [Codex hooks](https://learn.chatgpt.com/docs/hooks), [Claude 
 Source: https://github.com/bitsocialnet/bitsocial-react-hooks/blob/master/CHANGELOG.md
 
 ```markdown
+## [0.6.1](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.6.0...v0.6.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **crosspost:** derive author and community addresses from the embedded record, and prepare 0.6.1 ([#222](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/222)) ([3765e38](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/3765e38499cf9a9792fd57448d7f6a6f85e8ff4c)), closes [#221](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/221)
+
+
+
 # [0.6.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.5.2...v0.6.0) (2026-12-09)
 
 

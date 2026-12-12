@@ -1,3 +1,4 @@
+import { resolveAuthorNameWithProtocol } from "../../lib/pkc-compat";
 import {
   Account,
   Role,
@@ -15,7 +16,7 @@ import {
 } from "../../types";
 import assert from "../../lib/assert";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:accounts:stores");
+const log = Logger({ namespace: "bitsocial-react-hooks:accounts:stores" });
 import commentsStore from "../comments";
 import repliesPagesStore from "../replies-pages";
 import communitiesPagesStore from "../communities-pages";
@@ -23,32 +24,59 @@ import repliesCommentsStore from "../replies/replies-comments-store";
 import PkcJs from "../../lib/pkc-js";
 import { getCommentVoteCountsVersion } from "../../lib/utils/optimistic-vote-counts";
 
-const getAuthorAddressRolesFromCommunities = (authorAddress: string, communities: Communities) => {
-  const roles: { [communityAddress: string]: Role } = {};
-  for (const communityAddress in communities) {
-    const role = communities[communityAddress]?.roles?.[authorAddress];
-    if (role) {
-      roles[communityAddress] = role;
-    }
-  }
-  return roles;
+// A role keyed by a domain belongs to its resolved signer. Only look it up when
+// the account claims that exact name and the community lists it.
+const roleRank: Record<Role["role"], number> = { moderator: 1, admin: 2, owner: 3 };
+export const getAccountRole = async (
+  account: Account,
+  community: Communities[string],
+  resolveName: () => Promise<boolean>,
+): Promise<Role | undefined> => {
+  const { name, publicKey } = account.author;
+  const keyRole: Role | undefined = publicKey ? community.roles?.[publicKey] : undefined;
+  const nameRole: Role | undefined = name ? community.roles?.[name] : undefined;
+  if (
+    nameRole &&
+    (!keyRole || roleRank[nameRole.role] > roleRank[keyRole.role]) &&
+    (await resolveName())
+  )
+    return nameRole;
+  return keyRole;
 };
 
-export const getAccountCommunities = (account: Account, communities: Communities) => {
+export const verifyAccountRoleName = async (account: Account) => {
+  try {
+    const resolved = await resolveAuthorNameWithProtocol(account.pkc, {
+      name: account.author.name,
+      cache: { maxAge: 0 },
+    });
+    return resolved === account.author.publicKey;
+  } catch {
+    return false;
+  }
+};
+
+export const getAccountCommunities = async (account: Account, communities: Communities) => {
   assert(
-    account?.author?.address && typeof account?.author?.address === "string",
-    `accountsStore utils getAccountCommunities invalid account.author.address '${account?.author?.address}'`,
+    typeof account.author?.publicKey === "string",
+    `accountsStore utils getAccountCommunities invalid account.author.publicKey '${account.author?.publicKey}'`,
   );
   assert(
     communities && typeof communities === "object",
     `accountsStore utils getAccountCommunities invalid communities '${communities}'`,
   );
-
-  const roles = getAuthorAddressRolesFromCommunities(account.author.address, communities);
   const accountCommunities = { ...account.communities };
-  for (const communityAddress in roles) {
-    accountCommunities[communityAddress] = { ...accountCommunities[communityAddress] };
-    accountCommunities[communityAddress].role = roles[communityAddress];
+  let verification: Promise<boolean> | undefined;
+  for (const [address, community] of Object.entries(communities)) {
+    if (!community) continue;
+    const role = await getAccountRole(
+      account,
+      community,
+      () => (verification ??= verifyAccountRoleName(account)),
+    );
+    const key = community.address || address;
+    if (role) accountCommunities[key] = { ...accountCommunities[key], role };
+    else if (community.roles) delete accountCommunities[key];
   }
   return accountCommunities;
 };
@@ -97,6 +125,9 @@ const compactStoredCommentAuthor = (author: any) => {
   }
 
   const compactAuthor = cloneWithoutFunctions({
+    publicKey: author.publicKey,
+    name: author.name,
+    nameResolved: author.nameResolved,
     address: author.address,
     shortAddress: author.shortAddress,
     displayName: author.displayName,

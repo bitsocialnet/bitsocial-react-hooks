@@ -1,7 +1,8 @@
+import { getLogErrorCode } from "../../lib/log-tags";
 import { useEffect, useState, useMemo } from "react";
 import { useAccount } from "../accounts";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:authors:hooks");
+const log = Logger({ namespace: "bitsocial-react-hooks:authors:hooks" });
 import assert from "../../lib/assert";
 import { Nft, ChainProviders, Author } from "../../types";
 import { getNftMetadataUrl, getNftImageUrl, getNftOwner } from "../../lib/chain";
@@ -61,10 +62,9 @@ export function useNftMetadataUrl(nft?: Nft, accountName?: string) {
           setResult({ inputs: getNftMetadataUrlArgs, error });
         }
         log.error("useNftMetadataUrl getNftMetadataUrl error", {
-          nft,
-          ipfsGatewayUrl,
-          chainProviders,
-          error,
+          chainTicker: nft.chainTicker,
+          address: nft.address,
+          errorCode: getLogErrorCode(error),
         });
       }
     })();
@@ -114,7 +114,7 @@ export function useNftImageUrl(nftMetadataUrl?: string, accountName?: string) {
         if (!cancelled) {
           setResult({ inputs, error });
         }
-        log.error("useNftImageUrl getNftImageUrl error", { nftMetadataUrl, ipfsGatewayUrl, error });
+        log.error("useNftImageUrl getNftImageUrl error", { errorCode: getLogErrorCode(error) });
       }
     })();
     return () => {
@@ -160,9 +160,8 @@ export function useVerifiedAuthorAvatarSignature(author?: Author, accountName?: 
           setResult({ inputs, error });
         }
         log.error("useVerifiedAuthorAvatarSignature verifyAuthorAvatarSignature error", {
-          author,
-          chainProviders,
-          error,
+          authorAddress: author.address,
+          errorCode: getLogErrorCode(error),
         });
       }
     })();

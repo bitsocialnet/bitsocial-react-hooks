@@ -1,3 +1,4 @@
+import { getLogErrorCode } from "../../lib/log-tags";
 import PkcJs from "../../lib/pkc-js";
 import validator from "../../lib/validator";
 import chain from "../../lib/chain";
@@ -10,7 +11,7 @@ import {
   withProtocolAliases,
 } from "../../lib/pkc-compat";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:accounts:stores");
+const log = Logger({ namespace: "bitsocial-react-hooks:accounts:stores" });
 
 export const DEFAULT_ETH_RPC_URL = "https://ethereum-rpc.publicnode.com";
 export const DEFAULT_ETH_RPC_URLS = [
@@ -135,11 +136,14 @@ const generateDefaultAccount = async () => {
   // handle errors or error events are uncaught
   // no need to log them because pkc-js already logs them
   pkc.on("error", (error: any) =>
-    log.error("uncaught pkc instance error, should never happen", { error }),
+    log.error("uncaught pkc instance error, should never happen", {
+      errorCode: getLogErrorCode(error),
+    }),
   );
 
   const signer = await pkc.createSigner();
   const author = {
+    publicKey: signer.address,
     address: signer.address,
     wallets: {
       eth: await chain.getEthWalletFromPkcPrivateKey(signer.privateKey, signer.address),

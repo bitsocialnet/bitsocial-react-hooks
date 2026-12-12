@@ -604,6 +604,7 @@ describe("replies pages store", () => {
       }
     };
 
+    const childSpy = vi.spyOn(log, "child").mockReturnValue(log);
     const logSpy = vi.spyOn(log, "error").mockImplementation(() => {});
     try {
       await act(async () => {
@@ -620,9 +621,10 @@ describe("replies pages store", () => {
 
       expect(logSpy).toHaveBeenCalledWith(
         expect.stringContaining("failed comment.replies.getPage"),
-        expect.any(Error),
+        { errorCode: "Error" },
       );
     } finally {
+      childSpy.mockRestore();
       logSpy.mockRestore();
       (utils.default as any).retryInfinity = retryOrig;
       MockPages.prototype.getPage = getPageOrig;
@@ -639,6 +641,7 @@ describe("replies pages store", () => {
 
     const mockComment = await mockAccount.pkc.createComment({ cid: "addcid-reject-cid" });
     const sortType = "new";
+    const childSpy = vi.spyOn(log, "child").mockReturnValue(log);
     const logSpy = vi.spyOn(log, "error").mockImplementation(() => {});
 
     act(() => {
@@ -650,9 +653,10 @@ describe("replies pages store", () => {
 
     expect(logSpy).toHaveBeenCalledWith(
       "repliesPagesStore.addNextRepliesPageToStore addCidToAccountComment error",
-      expect.objectContaining({ comment: expect.anything(), error: expect.any(Error) }),
+      expect.objectContaining({ commentCid: expect.any(String), errorCode: "Error" }),
     );
 
+    childSpy.mockRestore();
     logSpy.mockRestore();
     (accountsStore as any).getState = accountsGetState;
   });
@@ -769,8 +773,10 @@ describe("replies pages store", () => {
     utils.retryInfinityMaxTimeout = retryTimeout;
     const accountsGetState = accountsStore.getState;
     (accountsStore as any).getState = () => ({ ...accountsGetState(), accounts: getAccounts() });
+    const childSpy = vi.spyOn(log, "child").mockReturnValue(log);
     const logSpy = vi.spyOn(log, "error").mockImplementation(() => {});
     const restore = () => {
+      childSpy.mockRestore();
       logSpy.mockRestore();
       (accountsStore as any).getState = accountsGetState;
       utils.retryInfinityMinTimeout = retryInfinityMinTimeout;

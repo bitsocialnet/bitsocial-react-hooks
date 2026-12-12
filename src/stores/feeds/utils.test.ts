@@ -481,8 +481,25 @@ describe("feeds utils", () => {
       expect(feeds.enabled.map((post: any) => post.cid)).toEqual(["c2", "c1"]);
     });
 
-    test("skips post when author address is blocked", () => {
-      const blockedAuthorAddr = "blocked-author-addr";
+    test.each([
+      { label: "legacy address", author: { address: "muted.bso" }, block: "muted.bso" },
+      {
+        label: "unresolved name",
+        author: { publicKey: "key", name: "muted.bso" },
+        block: "muted.bso",
+      },
+      {
+        label: "rejected name",
+        author: { publicKey: "key", name: "muted.bso", nameResolved: false },
+        block: "muted.bso",
+      },
+      {
+        label: "verified name",
+        author: { publicKey: "key", name: "muted.bso", nameResolved: true },
+        block: "muted.bso",
+      },
+      { label: "signing key", author: { publicKey: "key", name: "other.bso" }, block: "key" },
+    ])("applies local feed blocks to the $label", ({ author, block }) => {
       const communities = {
         sub1: {
           address: "sub1",
@@ -495,7 +512,7 @@ describe("feeds utils", () => {
                     cid: "c1",
                     communityAddress: "sub1",
                     timestamp: 1,
-                    author: { address: blockedAuthorAddr },
+                    author,
                   },
                   { cid: "c2", communityAddress: "sub1", timestamp: 2 },
                 ],
@@ -512,7 +529,7 @@ describe("feeds utils", () => {
         },
       };
       const accounts = makeMockAccounts({
-        blockedAddresses: { [blockedAuthorAddr]: true },
+        blockedAddresses: { [block]: true },
       });
       const feeds = getFilteredSortedFeeds(feedsOptions, communities, {}, accounts);
       expect(feeds.feed1.map((p: any) => p.cid)).not.toContain("c1");

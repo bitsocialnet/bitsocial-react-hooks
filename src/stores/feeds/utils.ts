@@ -1,3 +1,4 @@
+import { authorIsBlocked } from "../../lib/author-identity";
 import assert from "../../lib/assert";
 import {
   Comment,
@@ -36,7 +37,7 @@ import {
   isPostSortTypeUnavailable,
   resolvePostSortType,
 } from "../../lib/page-sorts";
-const log = Logger("bitsocial-react-hooks:feeds:stores");
+const log = Logger({ namespace: "bitsocial-react-hooks:feeds:stores" });
 
 const getFeedCommunityRefs = (feedOptions: Partial<FeedOptions>): CommunityLookupRef[] =>
   feedOptions.communities || [];
@@ -283,7 +284,7 @@ export const getFilteredSortedFeeds = (
       // address is blocked
       if (
         accounts[accountId]?.blockedAddresses[getCommentCommunityAddress(post) || ""] ||
-        (post.author?.address && accounts[accountId]?.blockedAddresses[post.author.address])
+        authorIsBlocked(post.author, (value) => !!accounts[accountId]?.blockedAddresses[value])
       ) {
         continue;
       }
@@ -1063,7 +1064,7 @@ export const feedsHaveChangedBlockedAddresses = (
   const changedBlockedAddressesSet = new Set(changedBlockedAddresses);
   for (const feedName in bufferedFeeds) {
     for (const post of bufferedFeeds[feedName] || []) {
-      if (post?.author?.address && changedBlockedAddressesSet.has(post.author.address)) {
+      if (authorIsBlocked(post?.author, (value) => changedBlockedAddressesSet.has(value))) {
         return true;
       }
     }

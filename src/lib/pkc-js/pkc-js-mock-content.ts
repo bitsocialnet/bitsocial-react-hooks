@@ -337,6 +337,13 @@ const getAuthor = async (seed: string) => {
   const author: any = {
     address: await getAuthorAddress(authorNumberSeed.increment()),
   };
+  if (isBsoName(author.address)) {
+    author.name = author.address;
+    author.nameResolved = true;
+    author.publicKey = await seedToCid(await getNumberHash(author.name));
+  } else {
+    author.publicKey = author.address;
+  }
   author.shortAddress = isBsoName(author.address)
     ? author.address
     : author.address.substring(8, 20);

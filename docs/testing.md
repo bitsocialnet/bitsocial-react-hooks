@@ -12,6 +12,8 @@ corepack yarn exec vitest run --config config/vitest.config.js --maxWorkers=2
 
 Append a test path/name filter for a focused run. `DEBUG=bitsocial-react-hooks:*` enables library logs; select a narrower namespace when possible. `yarn test:coverage` uses the configured single worker, and `node scripts/coverage-triage.mjs` reports hook/store gaps. Coverage is advisory.
 
+For browser diagnostics, enable `bitsocial-react-hooks:*` and the pkc-js namespaces in `localStorage.debug`. Filter the console by `publicKey=<community key>`, `cid=<comment CID>`, or `parentCid=<parent CID>`. Shared hook and store logs use the default logger and appear in the console. Each account's `pkc.getLogs()` reads the buffer owned by that PKC instance.
+
 ## Browser tests
 
 The browser suite uses Vitest's Playwright provider in `config/vitest-e2e.config.js`, with one worker. Browser tests import `dist/`, so run `yarn build` after relevant source changes before testing. Do not commit local `dist/` rebuilds; preserve preexisting edits when cleaning up task-owned output.

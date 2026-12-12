@@ -3875,11 +3875,12 @@ describe("accounts", () => {
       // don't use the same setup or test doesnt work
 
       // mock the roles on a new community
-      const moderatorAuthorAddress = "author address";
+      const state = accountsStore.getState();
+      const moderatorPublicKey = state.accounts[state.activeAccountId!].signer.address;
       const moderatingCommunityAddress = "moderating community address";
       const rolesToGet = Community.prototype.rolesToGet;
       Community.prototype.rolesToGet = () => ({
-        [moderatorAuthorAddress]: { role: "moderator" },
+        [moderatorPublicKey]: { role: "moderator" },
       });
 
       const rendered = renderHook<any, any>((communityAddress) => {
@@ -3896,12 +3897,10 @@ describe("accounts", () => {
       await act(async () => {
         await rendered.result.current.setAccount({
           ...rendered.result.current.account,
-          author: { address: moderatorAuthorAddress },
+          author: { ...rendered.result.current.account.author, name: "moderator.bso" },
         });
       });
-      await waitFor(
-        () => rendered.result.current.account.author.address === moderatorAuthorAddress,
-      );
+      await waitFor(() => rendered.result.current.account.author.name === "moderator.bso");
       // account communities are not yet added, will be added after we fetch the sub
       expect(rendered.result.current.accountCommunities[moderatingCommunityAddress]).toBe(
         undefined,
@@ -4052,7 +4051,7 @@ describe("accounts", () => {
       const otherCommunityAddress = "moderating community address";
       // every community the account fetches gives it a moderator role
       const role = { role: "moderator" };
-      const authorAddress = rendered.result.current.account.author.address;
+      const authorAddress = rendered.result.current.account.signer.address;
       const rolesToGet = Community.prototype.rolesToGet;
       Community.prototype.rolesToGet = () => ({ [authorAddress]: role });
       try {

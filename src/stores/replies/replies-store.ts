@@ -1,6 +1,7 @@
 import assert from "../../lib/assert";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:replies:stores");
+import { getLogErrorCode, withLogTags } from "../../lib/log-tags";
+const log = Logger({ namespace: "bitsocial-react-hooks:replies:stores" });
 import {
   Feed,
   Feeds,
@@ -225,13 +226,14 @@ const repliesStore = createStore<RepliesState>((setState: Function, getState: Fu
       .getState()
       .addCommentsToStoreOrUpdateComments(commentsToAddToStoreOrUpdate);
     if (feedsChanged) {
-      log("repliesStore.addFeedToStoreOrUpdateComment", {
-        comment,
-        feedOptions,
-        sortType,
-        feedsToAddToStore,
-        commentsToAddToStoreOrUpdate,
-      });
+      withLogTags(log, { parentCid: comment.cid, publicKey: comment.communityPublicKey })(
+        "repliesStore.addFeedToStoreOrUpdateComment",
+        {
+          sortType,
+          feedCount: feedsToAddToStore.length,
+          commentCount: commentsToAddToStoreOrUpdate.length,
+        },
+      );
       updateFeeds();
     }
   },
@@ -242,7 +244,10 @@ const repliesStore = createStore<RepliesState>((setState: Function, getState: Fu
       feedsOptions[feedName],
       `repliesStore.incrementFeedPageNumber feed name '${feedName}' does not exist in feeds store`,
     );
-    log("repliesStore.incrementFeedPageNumber", { feedName });
+    withLogTags(log, { parentCid: feedsOptions[feedName].commentCid })(
+      "repliesStore.incrementFeedPageNumber",
+      { feedName },
+    );
 
     // TODO: fix design issue, pageNumber shouldnt be increased when loadMore is called and repliesPerPage not reached
     // assert(
@@ -286,7 +291,9 @@ const repliesStore = createStore<RepliesState>((setState: Function, getState: Fu
       feedsOptions[feedName].pageNumber >= 1,
       `repliesStore.resetFeed cannot reset feed page number '${feedsOptions[feedName].pageNumber}' lower than 1`,
     );
-    log("repliesStore.resetFeed", { feedName });
+    withLogTags(log, { parentCid: feedsOptions[feedName].commentCid })("repliesStore.resetFeed", {
+      feedName,
+    });
 
     setState(({ feedsOptions, loadedFeeds, updatedFeeds }: any) => {
       const feedOptions = {
@@ -414,16 +421,7 @@ const repliesStore = createStore<RepliesState>((setState: Function, getState: Fu
         updatedFeeds,
         feedsHaveMore,
       }));
-      log("repliesStore.updateFeeds", {
-        feedsOptions,
-        bufferedFeeds,
-        loadedFeeds,
-        bufferedFeedsReplyCounts,
-        updatedFeeds,
-        feedsHaveMore,
-        comments,
-        repliesPages,
-      });
+      log("repliesStore.updateFeeds", { feedsHaveMore, bufferedFeedsReplyCounts });
 
       updateFeedsPending = false;
 
@@ -531,11 +529,13 @@ const addRepliesPagesOnLowBufferedFeedsReplyCounts = (repliesStoreState: any) =>
     // comment replies count is low, fetch next replies page
     if (feedReplyCount <= commentRepliesLeftBeforeNextPage) {
       addNextRepliesPageToStore(comments[commentCid], sortType, account).catch((error: unknown) =>
-        log.error("repliesStore repliesPagesStore.addNextRepliesPageToStore error", {
+        withLogTags(log, {
+          parentCid: commentCid,
+          publicKey: comments[commentCid]?.communityPublicKey,
+        }).error("repliesStore repliesPagesStore.addNextRepliesPageToStore error", {
           commentCid,
-          comment: comments[commentCid],
           sortType,
-          error,
+          errorCode: getLogErrorCode(error),
         }),
       );
     }

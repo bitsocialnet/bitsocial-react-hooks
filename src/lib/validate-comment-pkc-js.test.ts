@@ -103,7 +103,7 @@ describe("validateComment offline pkc instance", () => {
       ["valid comment", commentA, {}, true],
       ["valid comment without replies", commentA, { validateReplies: false }, true],
       ["valid comment with its community", commentA, { community }, true],
-      ["valid legacy comment", fixture.legacyComment, {}, true],
+      ["pre-rename comment", fixture.legacyComment, {}, false],
       ["forged comment signature", forgedComment, {}, false],
       ["forged commentUpdate signature", forgedUpdate, {}, false],
       ["wrong cid", wrongCid, {}, false],

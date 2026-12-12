@@ -67,7 +67,8 @@ class MockCommunity extends EventEmitter {
 const mockAccount: any = {
   id: "mock account id",
   pkc: {
-    createCommunity: async ({ address }: any) => new MockCommunity({ address }),
+    createCommunity: async ({ address, name, publicKey }: any) =>
+      new MockCommunity({ address: address ?? name ?? publicKey }),
     getCommunity: async (options: { address: string }) =>
       new MockCommunity({ address: options?.address }),
     communities: [],

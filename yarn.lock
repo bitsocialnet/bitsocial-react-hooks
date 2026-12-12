@@ -318,13 +318,12 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "@bitsocial/bitsocial-react-hooks@workspace:."
   dependencies:
-    "@bitsocial/bso-resolver": "npm:0.2.0"
+    "@bitsocial/bso-resolver": "npm:0.3.1"
     "@bitsocial/wordfilter-challenge": "npm:0.5.0"
     "@noble/curves": "npm:2.4.0"
     "@noble/hashes": "npm:2.4.0"
-    "@pkcprotocol/pkc-js": "npm:0.0.174"
-    "@pkcprotocol/pkc-logger": "npm:0.1.0"
-    "@pkcprotocol/pkc-logger-v3": "npm:@pkcprotocol/pkc-logger@0.3.1"
+    "@pkcprotocol/pkc-js": "npm:0.0.178"
+    "@pkcprotocol/pkc-logger": "npm:0.3.1"
     "@testing-library/dom": "npm:10.4.1"
     "@testing-library/react": "npm:16.3.2"
     "@tsconfig/recommended": "npm:1.0.13"
@@ -372,17 +371,17 @@ __metadata:
   languageName: unknown
   linkType: soft
 
-"@bitsocial/bso-resolver@npm:0.2.0":
-  version: 0.2.0
-  resolution: "@bitsocial/bso-resolver@npm:0.2.0"
+"@bitsocial/bso-resolver@npm:0.3.1":
+  version: 0.3.1
+  resolution: "@bitsocial/bso-resolver@npm:0.3.1"
   dependencies:
     viem: "npm:2.58.8"
   peerDependencies:
-    "@pkcprotocol/pkc-js": ">=0.0.165"
+    "@pkcprotocol/pkc-js": ">=0.0.175"
   peerDependenciesMeta:
     "@pkcprotocol/pkc-js":
       optional: true
-  checksum: 10c0/4cb1cb7b8e450143bda399a32480db7ad405b1ae62d35e5392427ea6122a078becfe899efdab86ef29b86ba80ec304690c8ff41daa027ac5eac7f7fea7cd723b
+  checksum: 10c0/b36541d629b94b7a12ea5c77acd02e05759bbf526053cda511ac06f8ff404cda04df6a17255826784a98261f7256c9e435537e627ee9643329726cf21683aaed
   languageName: node
   linkType: hard
 
@@ -3925,9 +3924,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@pkcprotocol/pkc-js@npm:0.0.174":
-  version: 0.0.174
-  resolution: "@pkcprotocol/pkc-js@npm:0.0.174"
+"@pkcprotocol/pkc-js@npm:0.0.178":
+  version: 0.0.178
+  resolution: "@pkcprotocol/pkc-js@npm:0.0.178"
   dependencies:
     "@enhances/with-resolvers": "npm:0.0.5"
     "@helia/bitswap": "npm:4.0.20"
@@ -3976,7 +3975,7 @@ __metadata:
     localforage: "npm:1.10.0"
     lodash.merge: "npm:4.6.2"
     multiformats: "npm:14.0.7"
-    node-forge: "npm:1.4.2"
+    node-forge: "npm:1.4.4"
     open-graph-scraper: "npm:6.11.0"
     p-limit: "npm:7.3.0"
     p-retry: "npm:8.0.0"
@@ -3993,27 +3992,18 @@ __metadata:
     uint8arrays: "npm:6.1.1"
     undici: "npm:8.12.3"
     uuid: "npm:14.0.3"
-    ws: "npm:8.22.0"
+    ws: "npm:8.23.1"
     zod: "npm:4.6.7"
-  checksum: 10c0/3459409ee8fcb096640a61771fb094849395d20df6c46fb88f1cafc650a588390232dee73412b8f50681868a1c03f94f67a5bdd38d5127321e83ddcf6911a62f
+  checksum: 10c0/2df3acad4a4753dfb6d5949e72ac62be70cff0c2dae398bb88adba233c9f773006c68d2442c952077e7c5aef3893e052258ea27b04b358ef074dc03bfd7b07fe
   languageName: node
   linkType: hard
 
-"@pkcprotocol/pkc-logger-v3@npm:@pkcprotocol/pkc-logger@0.3.1, @pkcprotocol/pkc-logger@npm:0.3.1":
+"@pkcprotocol/pkc-logger@npm:0.3.1":
   version: 0.3.1
   resolution: "@pkcprotocol/pkc-logger@npm:0.3.1"
   dependencies:
     debug: "npm:4.4.3"
   checksum: 10c0/902aefb362b36801234d52c466401ae9d300750d5ac89ee7a48e0c1ee3c64612f6db92f40d81d9093de7b1b45e3b5bc69630f30fa1d375815d7053e9ddd43220
-  languageName: node
-  linkType: hard
-
-"@pkcprotocol/pkc-logger@npm:0.1.0":
-  version: 0.1.0
-  resolution: "@pkcprotocol/pkc-logger@npm:0.1.0"
-  dependencies:
-    debug: "npm:4.4.3"
-  checksum: 10c0/f37dad95e940685d0afa5f3dbecf6dd172bcb9985890807d5d1d09151516e7b8c58f551daaa5c7830e56b9a674fe6b3f4ec4d882d2d9e84a34031a73ed24aa31
   languageName: node
   linkType: hard
 
@@ -10194,6 +10184,13 @@ __metadata:
   version: 1.4.2
   resolution: "node-forge@npm:1.4.2"
   checksum: 10c0/fb80d5eac8018f413647e17e6278876d0bfff8b32e8e51c4132584ddcef6b1881cc647a278072af3c2611744397e7844fc0f87f940ed818ec423f4d0c48db10a
+  languageName: node
+  linkType: hard
+
+"node-forge@npm:1.4.4":
+  version: 1.4.4
+  resolution: "node-forge@npm:1.4.4"
+  checksum: 10c0/91916e521451b6d4b469213a8f17900d42cb13d49063a8401b6cf5456a4aec973917d8f41ee84edcf55b8f7f0ad77ba1852c01e3de59e023a2e1318f3973531f
   languageName: node
   linkType: hard
 

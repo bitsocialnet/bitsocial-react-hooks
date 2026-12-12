@@ -85,6 +85,25 @@ describe("accounts utils", () => {
       expect(result.current[0].cid).toBe("reply6");
     });
 
+    test("applies local reply notification blocks to signed names and signing keys", () => {
+      const account = { id: "account", blockedAddresses: { "muted.bso": true, "muted-key": true } };
+      const authors = [
+        { publicKey: "key", name: "muted.bso" },
+        { publicKey: "key", name: "muted.bso", nameResolved: false },
+        { publicKey: "key", name: "muted.bso", nameResolved: true },
+        { publicKey: "muted-key", name: "other.bso" },
+        { publicKey: "visible-key", name: "visible.bso", address: "muted.bso" },
+      ];
+      const replies = Object.fromEntries(
+        authors.map((author, index) => [
+          `reply-${index}`,
+          { cid: `reply-${index}`, timestamp: index + 1, author },
+        ]),
+      );
+      const { result } = renderHook(() => useCalculatedNotifications(account, replies as any));
+      expect(result.current.map((notification) => notification.cid)).toEqual(["reply-4"]);
+    });
+
     test("excludes notifications present in accountDeletedNotifications", () => {
       const account = {
         id: "id1",

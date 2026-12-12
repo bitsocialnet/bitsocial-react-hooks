@@ -53,6 +53,8 @@ The package initializes a local account automatically. You can also identify a c
 
 Feeds and replies can contain removed or deleted comments: communities choose per sort whether to publish them, and the hooks do not filter them. Check `comment.removed` and `comment.deleted` before rendering a comment, whichever hook returned it.
 
+Version 0.7.0 exposes the signer as `author.publicKey` and checks the normalized spelling of author and community names. Clients can show a spelling suggestion from `error.details.normalizedName` and an `unconfirmed` status while a publish awaits recovery. See the [client migration guide](docs/clients.md#migrating-to-070).
+
 The NFT avatar APIs (`useAuthorAvatar` and `setAuthorAvatarsWhitelistedTokenAddresses`) are deprecated and retained for compatibility. For profile avatars, use `suggested.avatarUrl` from the verified [BSIP-14 author community](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-14.md#finding-a-profile) at the author's signer key. Discover profiles on demand and reuse cached profiles for inline avatars; see the [migration guidance](docs/reference.md#legacy-nft-avatar-apis).
 
 ## Explore the docs

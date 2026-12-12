@@ -52,13 +52,7 @@ export const getEmbeddedCommentRuntimeFields = (record: Record<string, any> | un
     } catch {}
   }
   const wireAuthor = record.author && typeof record.author === "object" ? record.author : {};
-  // Old signed records put a name in author.address; newer ones use author.name.
-  const authorName =
-    typeof wireAuthor.name === "string"
-      ? wireAuthor.name
-      : typeof wireAuthor.address === "string" && wireAuthor.address.includes(".")
-        ? wireAuthor.address
-        : undefined;
+  const authorName = typeof wireAuthor.name === "string" ? wireAuthor.name : undefined;
   const authorAddress = authorName || authorPublicKey;
   const author = authorAddress
     ? {

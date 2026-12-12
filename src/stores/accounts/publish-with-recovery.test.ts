@@ -1,0 +1,239 @@
+import { vi } from "vitest";
+import { setPkcJs } from "../../lib/pkc-js";
+import PkcJsMock from "../../lib/pkc-js/pkc-js-mock";
+import testUtils, { renderHook } from "../../lib/test-utils";
+import { useAccountComment } from "../../hooks/accounts";
+import * as actions from "./accounts-actions";
+import accountsDatabase from "./accounts-database";
+import accountsStore from "./accounts-store";
+
+const communityAddress = "sub.bso";
+const commentCid = "target cid";
+const noResponse = () =>
+  Object.assign(Error("no response to challenge request"), {
+    code: "ERR_PUBSUB_DID_NOT_RECEIVE_RESPONSE_AFTER_PUBLISHING_CHALLENGE_REQUEST",
+  });
+
+const publishActions = [
+  {
+    method: "createComment",
+    run: (options: any) =>
+      actions.publishComment({ communityAddress, content: "post", ...options }),
+  },
+  {
+    method: "createVote",
+    run: (options: any) =>
+      actions.publishVote({ communityAddress, commentCid, vote: 1, ...options }),
+  },
+  {
+    method: "createCommentEdit",
+    run: (options: any) =>
+      actions.publishCommentEdit({ communityAddress, commentCid, spoiler: true, ...options }),
+  },
+  {
+    method: "createCommentModeration",
+    run: (options: any) =>
+      actions.publishCommentModeration({
+        communityAddress,
+        commentCid,
+        commentModeration: { locked: true },
+        ...options,
+      }),
+  },
+  {
+    method: "createCommunityEdit",
+    run: (options: any) =>
+      actions.publishCommunityEdit(communityAddress, { title: "edited", ...options }),
+  },
+];
+
+function currentAccount() {
+  const { accounts, activeAccountId } = accountsStore.getState();
+  return accounts[activeAccountId!];
+}
+
+// pkc-js constructs the signed message during publish, after resolving the community.
+function captureAttempts(method: string, beforeReplay?: () => Promise<void>) {
+  const pkc = currentAccount().pkc;
+  const create = pkc[method].bind(pkc);
+  const attempts: { publication: any; options: any }[] = [];
+  vi.spyOn(pkc, method).mockImplementation(async (options: any) => {
+    if (options.signature) await beforeReplay?.();
+    const publication = await create(options);
+    publication.publish = async () => {
+      const signed = options.signature
+        ? options
+        : {
+            content: options.content,
+            timestamp: options.timestamp,
+            communityPublicKey: "resolved community key",
+            signature: { signature: "original signature" },
+          };
+      publication.raw = { pubsubMessageToPublish: signed };
+      publication.signature = signed.signature;
+      if (!options.signature) publication.challengeRequest = { challengeAnswers: { "0": "proof" } };
+      attempts.push({ publication, options });
+      publication.state = "publishing";
+      publication.publishingState = "waiting-challenge";
+      publication.emit("statechange", "publishing");
+      publication.emit("publishingstatechange", "waiting-challenge");
+    };
+    return publication;
+  });
+  return attempts;
+}
+
+function fail(publication: any, error = noResponse()) {
+  publication.state = "stopped";
+  publication.emit("statechange", "stopped");
+  publication.publishingState = "failed";
+  publication.emit("error", error);
+  publication.emit("publishingstatechange", "failed");
+}
+
+const callbacks = () => ({
+  onChallenge: vi.fn(),
+  onChallengeVerification: vi.fn(),
+  onError: vi.fn(),
+  onPublishingStateChange: vi.fn(),
+});
+
+describe("recover a signed publication after the community stayed silent", () => {
+  beforeAll(() => {
+    setPkcJs(PkcJsMock);
+    testUtils.silenceReactWarnings();
+  });
+  beforeEach(async () => {
+    await testUtils.resetDatabasesAndStores();
+  });
+  afterEach(() => vi.restoreAllMocks());
+  afterAll(() => testUtils.restoreAll());
+
+  test.each(publishActions)(
+    "$method replays only the original signed fields and request data",
+    async ({ method, run }) => {
+      const attempts = captureAttempts(method);
+      const options = callbacks();
+      await run(options);
+      await vi.waitFor(() => expect(attempts).toHaveLength(1));
+      const first = attempts[0].publication;
+      fail(first);
+      await vi.waitFor(() => expect(attempts).toHaveLength(2));
+      const replay = attempts[1].publication;
+      expect(replay).not.toBe(first);
+      expect(attempts[1].options).toEqual(first.raw.pubsubMessageToPublish);
+      expect(replay.signature).toEqual(first.signature);
+      expect(replay.challengeRequest).toEqual(first.challengeRequest);
+      expect(options.onPublishingStateChange.mock.lastCall?.[0]).toBe("unconfirmed");
+      expect(options.onError).not.toHaveBeenCalled();
+
+      replay.simulateChallengeEvent();
+      expect(options.onChallenge.mock.lastCall?.[1]).toBe(replay);
+      await replay.publishChallengeAnswers({ "0": "4" });
+      expect(options.onChallengeVerification.mock.lastCall?.[0].challengeSuccess).toBe(true);
+      expect(options.onPublishingStateChange.mock.calls.map(([state]) => state)).not.toContain(
+        "failed",
+      );
+      if (method === "createComment") {
+        await vi.waitFor(async () => {
+          const comments = await accountsDatabase.getAccountComments(currentAccount().id);
+          expect(comments).toHaveLength(1);
+          expect(comments[0].cid).toBe("post cid");
+        });
+      }
+    },
+  );
+
+  test("abandoning a comment while the replay is being created keeps it unpublished", async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const beforeReplay = vi.fn(() => gate);
+    const attempts = captureAttempts("createComment", beforeReplay);
+    const options = callbacks();
+    await publishActions[0].run(options);
+    await vi.waitFor(() => expect(attempts).toHaveLength(1));
+    fail(attempts[0].publication);
+    await vi.waitFor(() => expect(beforeReplay).toHaveBeenCalledOnce());
+    const { result, unmount } = renderHook(() => useAccountComment({ commentIndex: 0 }));
+    expect(result.current?.state).toBe("unconfirmed");
+    attempts[0].publication.emit("publishingstatechange", "failed");
+    expect(result.current?.state).toBe("unconfirmed");
+    unmount();
+    await actions.deleteComment(0);
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(attempts).toHaveLength(1);
+    expect(options.onError).not.toHaveBeenCalled();
+    expect(await accountsDatabase.getAccountComments(currentAccount().id)).toHaveLength(0);
+  });
+
+  test("a rejected replay creation is final and clears the unconfirmed state", async () => {
+    const createError = Error("RPC client disconnected");
+    const attempts = captureAttempts("createComment", async () => {
+      throw createError;
+    });
+    const options = callbacks();
+    await publishActions[0].run(options);
+    await vi.waitFor(() => expect(attempts).toHaveLength(1));
+    fail(attempts[0].publication);
+    await vi.waitFor(() =>
+      expect(options.onError).toHaveBeenCalledExactlyOnceWith(
+        createError,
+        attempts[0].publication,
+        { final: true },
+      ),
+    );
+    expect(options.onPublishingStateChange.mock.lastCall?.[0]).toBe("failed");
+    const { result } = renderHook(() => useAccountComment({ commentIndex: 0 }));
+    expect(result.current?.state).toBe("failed");
+  });
+
+  test("a second silent timeout ends the comment failed and persists the failure", async () => {
+    const attempts = captureAttempts("createComment");
+    const options = callbacks();
+    await publishActions[0].run(options);
+    await vi.waitFor(() => expect(attempts).toHaveLength(1));
+    fail(attempts[0].publication);
+    await vi.waitFor(() => expect(attempts).toHaveLength(2));
+    const finalError = noResponse();
+    fail(attempts[1].publication, finalError);
+    expect(options.onError).toHaveBeenCalledExactlyOnceWith(finalError, attempts[1].publication, {
+      final: true,
+    });
+    await vi.waitFor(async () => {
+      const comments = await accountsDatabase.getAccountComments(currentAccount().id);
+      expect(comments[0].publishingState).toBe("failed");
+    });
+    expect(attempts).toHaveLength(2);
+  });
+
+  test("a replay duplicate without a CID keeps the account comment accepted after reload", async () => {
+    const attempts = captureAttempts("createComment");
+    const options = callbacks();
+    await publishActions[0].run(options);
+    await vi.waitFor(() => expect(attempts).toHaveLength(1));
+    fail(attempts[0].publication);
+    await vi.waitFor(() => expect(attempts).toHaveLength(2));
+    const replay = attempts[1].publication;
+    const verification = { challengeSuccess: false, reason: "Comment is duplicated" };
+    replay.emit("challengeverification", verification);
+    replay.emit("publishingstatechange", "failed");
+    expect(options.onChallengeVerification.mock.lastCall?.[0]).toEqual({
+      challengeSuccess: true,
+      alreadyPublished: true,
+      duplicateEvidence: verification,
+    });
+    expect(options.onPublishingStateChange.mock.lastCall?.[0]).toBe("succeeded");
+    expect(options.onError).not.toHaveBeenCalled();
+    await vi.waitFor(async () => {
+      const stored = await accountsDatabase.getAccountComments(currentAccount().id);
+      expect(stored[0].publishingState).toBe("already-published");
+    });
+    await testUtils.resetStores();
+    const { result } = renderHook(() => useAccountComment({ commentIndex: 0 }));
+    expect(result.current?.state).toBe("succeeded");
+    expect(result.current?.cid).toBeUndefined();
+  });
+});

@@ -130,6 +130,7 @@ export const doesCommentMatchCommunityRef = (
   community?: Community,
 ) => {
   const record = comment?.raw?.comment;
+  if (record && "subplebbitAddress" in record) return false;
   const recordKey = getCommunityPublicKeyFromWire(record);
   const anchorKey = community?.anchor?.publicKey;
   if (anchorKey && recordKey && anchorKey !== recordKey) return false;

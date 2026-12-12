@@ -1,9 +1,10 @@
+import { getLogErrorCode } from "../../lib/log-tags";
 import { useCallback, useMemo, useState, useEffect } from "react";
 import isEqual from "../../lib/is-equal";
 import useAccountsStore from "../../stores/accounts";
 import useCommunitiesStore from "../../stores/communities";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:accounts:hooks");
+const log = Logger({ namespace: "bitsocial-react-hooks:accounts:hooks" });
 import assert from "../../lib/assert";
 import { useListCommunities, useCommunities } from "../communities";
 import type {
@@ -152,7 +153,7 @@ export function useAccount(options?: UseAccountOptions): UseAccountResult {
     accountCommentsReplies,
     accountDeletedNotifications,
   );
-  log("useAccount", { accountId, account, accountName });
+  log("useAccount", { accountId, accountName });
   return account;
 }
 
@@ -183,7 +184,7 @@ export function useAccounts() {
     return accountsArray;
   }, [accounts, accountIds]);
 
-  log("useAccounts", { accounts, accountIds });
+  log("useAccounts", { accountIds });
 
   const state = accountsArray?.length ? "succeeded" : "initializing";
 
@@ -263,7 +264,7 @@ export function useAccountCommunities(
   ]);
 
   if (accountId) {
-    log("useAccountCommunities", { accountCommunities });
+    log("useAccountCommunities", { communityCount: Object.keys(accountCommunities).length });
   }
 
   const pendingAccountCommunities = Object.values(accountCommunities).some(
@@ -490,7 +491,7 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
   }, [account, accountsActionsInternal, errorAccountKey, onError, recordError]);
 
   if (account) {
-    log("useNotifications", { notifications });
+    log("useNotifications", { notificationCount: notifications.length });
   }
 
   const state = accountId ? "succeeded" : "initializing";
@@ -536,7 +537,8 @@ const getAccountCommentsStates = (accountComments: AccountComment[]) => {
   // publish error. pkc-js also emits errors it recovers from, while the publication keeps
   // publishing, so a recorded error alone does not make it failed. A final error that pkc-js left
   // publishing, like a rejected publish(), is recorded with state "stopped". A succeeded comment
-  // has no cid only until its cid is saved.
+  // normally has no cid only until its cid is saved. A duplicate-only replay verdict confirms
+  // acceptance even when the community returned no cid.
   const now = Math.round(Date.now() / 1000);
   const expiryTime = now - pendingExpirySeconds;
 
@@ -557,7 +559,11 @@ const getAccountCommentsStates = (accountComments: AccountComment[]) => {
         (ac.publishingState === "failed" ||
           (hasPublishError && ac.publishingState !== "succeeded"));
 
-      if (resolvedPublishFailed) {
+      if (ac.publishingState === "already-published") {
+        state = "succeeded";
+      } else if (ac.publishingState === "unconfirmed") {
+        state = "unconfirmed";
+      } else if (resolvedPublishFailed) {
         state = "failed";
       } else if (accountComment.timestamp > expiryTime) {
         state = "pending";
@@ -750,17 +756,12 @@ export function useAccountComments(options?: UseAccountCommentsOptions): UseAcco
   if (options) {
     log("useAccountComments", {
       accountId,
-      filteredAccountCommentsWithStates,
-      accountComments,
       commentCid,
-      commentIndices,
       communityAddress,
-      filter,
-      newerThan,
-      sortType: accountHistorySortType,
+      parentCid,
       page,
       pageSize,
-      parentCid,
+      resultCount: filteredAccountCommentsWithStates.length,
     });
   }
 
@@ -1012,16 +1013,11 @@ export function useAccountVotes(options?: UseAccountVotesOptions): UseAccountVot
   if (accountVotes && options) {
     log("useAccountVotes", {
       accountId,
-      filteredAccountVotesArray,
-      accountVotes,
       commentCid,
       communityAddress,
-      filter,
-      newerThan,
-      sortType: accountHistorySortType,
       page,
       pageSize,
-      vote,
+      resultCount: filteredAccountVotesArray.length,
     });
   }
 
@@ -1366,7 +1362,10 @@ export function usePubsubSubscribe(options?: UsePubsubSubscribeOptions): UsePubs
       .catch((error: any) => {
         setErrors([...errors, error]);
         setState("failed");
-        log.error("usePubsubSubscribe pkc.pubsubSubscribe error", { communityAddress, error });
+        log.error("usePubsubSubscribe pkc.pubsubSubscribe error", {
+          communityAddress,
+          errorCode: getLogErrorCode(error),
+        });
       });
 
     // unsub on component unmount
@@ -1375,7 +1374,7 @@ export function usePubsubSubscribe(options?: UsePubsubSubscribeOptions): UsePubs
         setErrors([...errors, error]);
         log.error("usePubsubSubscribe pkc.pubsubUnsubscribe error", {
           communityAddress,
-          error,
+          errorCode: getLogErrorCode(error),
         });
       });
     };

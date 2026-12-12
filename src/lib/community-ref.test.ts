@@ -24,7 +24,7 @@ describe("community refs", () => {
     };
     expect(doesCommentMatchCommunityRef(comment, community, community)).toBe(false);
     comment.raw.comment.subplebbitAddress = "board.bso";
-    expect(doesCommentMatchCommunityRef(comment, community, community)).toBe(true);
+    expect(doesCommentMatchCommunityRef(comment, community, community)).toBe(false);
   });
   test("keeps name-only community refs as names for resolver-backed lookups", () => {
     expect(getCommunityLookupOptions({ name: "blog.bitsocial.bso" })).toEqual({

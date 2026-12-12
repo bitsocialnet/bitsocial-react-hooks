@@ -1,7 +1,8 @@
 import utils from "../../lib/utils";
 import Logger from "@pkcprotocol/pkc-logger";
+import { getLogErrorCode, withLogTags } from "../../lib/log-tags";
 // include communities pages store with feeds for debugging
-export const log = Logger("bitsocial-react-hooks:feeds:stores");
+export const log = Logger({ namespace: "bitsocial-react-hooks:feeds:stores" });
 import {
   Community,
   CommunityPage,
@@ -124,9 +125,6 @@ const removeUnlinkedCommunityPages = (communitiesPages: CommunitiesPages, commun
   }
 };
 
-// reset all event listeners in between tests
-const listeners: any = [];
-
 type CommunitiesPagesState = {
   communitiesPages: CommunitiesPages;
   comments: Comments;
@@ -165,6 +163,7 @@ const communitiesPagesStore = createStore<CommunitiesPagesState>(
         `communitiesPagesStore.addNextCommunityPageToStore modQueue '${modQueue}' invalid`,
       );
 
+      const communityLog = withLogTags(log, { publicKey: community.publicKey });
       let pageType = "posts";
       if (modQueue?.[0]) {
         // TODO: allow multiple modQueue at once, fow now only use first in array
@@ -176,7 +175,7 @@ const communitiesPagesStore = createStore<CommunitiesPagesState>(
       // check the preloaded posts on community.posts.pages first, then the community.posts.pageCids
       const communityFirstPageCid = getCommunityFirstPageCid(community, sortType, pageType);
       if (!communityFirstPageCid) {
-        log(
+        communityLog(
           `communitiesPagesStore.addNextCommunityPageToStore community '${community?.address}' sortType '${sortType}' no communityFirstPageCid`,
         );
         return;
@@ -201,10 +200,9 @@ const communitiesPagesStore = createStore<CommunitiesPagesState>(
         const nextCid = communityPages[communityPages.length - 1]?.nextCid;
         // if last nextCid is undefined, reached end of pages
         if (!nextCid) {
-          log.trace("communitiesPagesStore.addNextCommunityPageToStore no more pages", {
+          communityLog.trace("communitiesPagesStore.addNextCommunityPageToStore no more pages", {
             communityAddress: community.address,
             sortType,
-            account,
           });
           return;
         }
@@ -228,12 +226,14 @@ const communitiesPagesStore = createStore<CommunitiesPagesState>(
       ];
       let page: CommunityPage;
       try {
-        page = await fetchPage(pageCidToAdd, community.address, account, pageType, pendingFetch);
-        log.trace("communitiesPagesStore.addNextCommunityPageToStore community.posts.getPage", {
-          pageCid: pageCidToAdd,
-          communityAddress: community.address,
-          account,
-        });
+        page = await fetchPage(pageCidToAdd, community, account, pageType, pendingFetch);
+        communityLog.trace(
+          "communitiesPagesStore.addNextCommunityPageToStore community.posts.getPage",
+          {
+            pageCid: pageCidToAdd,
+            communityAddress: community.address,
+          },
+        );
       } catch (e) {
         throw e;
       } finally {
@@ -275,12 +275,11 @@ const communitiesPagesStore = createStore<CommunitiesPagesState>(
         }
         return newState;
       });
-      log("communitiesPagesStore.addNextCommunityPageToStore", {
+      communityLog("communitiesPagesStore.addNextCommunityPageToStore", {
         pageCid: pageCidToAdd,
         communityAddress: community.address,
         sortType,
-        page,
-        account,
+        commentCount: page.comments?.length,
       });
 
       // when publishing a comment, you don't yet know its CID
@@ -293,9 +292,13 @@ const communitiesPagesStore = createStore<CommunitiesPagesState>(
             normalizeCommentCommunityAddress(comment) as Comment,
           )
           .catch((error: unknown) =>
-            log.error(
+            withLogTags(log, {
+              publicKey: community.publicKey,
+              cid: comment.cid,
+              parentCid: comment.parentCid,
+            }).error(
               "communitiesPagesStore.addNextCommunityPageToStore addCidToAccountComment error",
-              { comment, error },
+              { commentCid: comment.cid, errorCode: getLogErrorCode(error) },
             ),
           );
       }
@@ -386,36 +389,151 @@ const communitiesPagesStore = createStore<CommunitiesPagesState>(
       setState(({ comments }: any) => {
         return { comments: { ...comments, ...newComments } };
       });
-      log("communitiesPagesStore.addCommunityPageCommentsToStore", { community, newComments });
+      withLogTags(log, { publicKey: community?.publicKey })(
+        "communitiesPagesStore.addCommunityPageCommentsToStore",
+        { communityAddress: community.address, commentCount: flattenedComments.length },
+      );
     },
   }),
 );
 
 // set clients states on communities store so the frontend can display it, dont persist in db because a reload cancels updating
-const onCommunityPostsClientsStateChange =
-  (communityAddress: string) =>
-  (clientState: string, clientType: string, sortType: string, clientUrl: string) => {
+const onCommunityPageClientStateChange = (community: Community, pageType: string) => {
+  // A named community can be stored under its name or the key used to look it up.
+  const { address, publicKey } = community;
+  const keys = new Set([address, publicKey, community.anchor?.publicKey]);
+  return (clientState: string, clientType: string, sortType: string, clientUrl: string) => {
     communitiesStore.setState((state: CommunitiesState) => {
-      // make sure not undefined, sometimes happens in e2e tests
-      if (!state.communities[communityAddress]) {
-        return {};
+      let communities = state.communities;
+      for (const key of keys) {
+        const stored = key && communities[key];
+        if (
+          !stored ||
+          stored.address !== address ||
+          (stored.publicKey && publicKey && publicKey !== stored.publicKey)
+        )
+          continue;
+        if (communities === state.communities) communities = { ...communities };
+        const pages = stored[pageType];
+        const clients = pages?.clients;
+        communities[key] = {
+          ...stored,
+          [pageType]: {
+            ...pages,
+            clients: {
+              ...clients,
+              [clientType]: {
+                ...clients?.[clientType],
+                [sortType]: {
+                  ...clients?.[clientType]?.[sortType],
+                  [clientUrl]: { state: clientState },
+                },
+              },
+            },
+          },
+        };
       }
-      const client = { state: clientState };
-      const community = { ...state.communities[communityAddress] };
-      community.posts = { ...community.posts };
-      community.posts.clients = { ...community.posts.clients };
-      community.posts.clients[clientType] = { ...community.posts.clients[clientType] };
-      community.posts.clients[clientType][sortType] = {
-        ...community.posts.clients[clientType][sortType],
-      };
-      community.posts.clients[clientType][sortType][clientUrl] = client;
-      return { communities: { ...state.communities, [community.address]: community } };
+      return communities === state.communities ? state : { communities };
     });
   };
+};
 
-const fetchPageCommunities: {
-  [accountId: string]: { pkc: any; communities: { [communityAddress: string]: any } };
-} = {}; // cache created community clients per account because creating them can be slow
+type PageFetchCommunity = {
+  recordId: unknown;
+  publicKey?: string;
+  instance: Promise<Community>;
+  subscriptions: Map<object, () => void>;
+};
+const fetchPageCommunities = new Map<
+  string,
+  { pkc: any; communities: Map<string, PageFetchCommunity> }
+>();
+
+const clearPageClientListeners = (entry: PageFetchCommunity) => {
+  for (const unsubscribe of entry.subscriptions.values()) unsubscribe();
+  entry.subscriptions.clear();
+};
+
+const getPageCommunityRecord = (community: Community) =>
+  community.raw?.communityIpfs ?? community.raw?.localCommunity;
+
+// A retry can start with just a ref and receive the full record while the page is still pending.
+const getPageCommunitySnapshot = (community: Community) => {
+  if (getPageCommunityRecord(community)) return community;
+  const stored = communitiesStore.getState().communities;
+  for (const key of [community.address, community.publicKey]) {
+    const candidate = key && stored[key];
+    if (
+      candidate?.address === community.address &&
+      (!community.publicKey || community.publicKey === candidate.publicKey) &&
+      getPageCommunityRecord(candidate)
+    )
+      return candidate;
+  }
+  return community;
+};
+
+const getPageFetchCommunity = (community: Community, account: Account) => {
+  let cache = fetchPageCommunities.get(account.id);
+  if (!cache || cache.pkc !== account.pkc) {
+    cache?.communities.forEach(clearPageClientListeners);
+    cache = { pkc: account.pkc, communities: new Map() };
+    fetchPageCommunities.set(account.id, cache);
+  }
+  const { communities } = cache;
+  const record = getPageCommunityRecord(community);
+  const recordId = record && (community.updateCid ?? community.signature?.signature ?? record);
+  const cached = communities.get(community.address);
+  if (
+    cached &&
+    (!record || recordId === cached.recordId) &&
+    (!community.publicKey || community.publicKey === cached.publicKey)
+  )
+    return cached;
+  if (cached) clearPageClientListeners(cached);
+
+  // A cloned record gives pkc-js the IPNS topic, page CIDs and custom sorts on a cold start.
+  // Partial records can still identify a named community by its public key.
+  // pkc-js computes address as name || publicKey and recognizes a name by its dot.
+  const addressIsName = community.address.includes(".");
+  const name =
+    (typeof community.name === "string" && community.name) ||
+    (addressIsName ? community.address : undefined);
+  const publicKey =
+    (typeof community.publicKey === "string" && community.publicKey) ||
+    (addressIsName ? undefined : community.address);
+  const lookup = { ...(name && { name }), ...(publicKey && { publicKey }) };
+  const createInstance = async () => {
+    if (record) {
+      try {
+        const options = utils.clone(community);
+        delete options.fetchedAt;
+        const instance = await createPkcCommunity(account.pkc, options);
+        // A daemon can return an uninitialized local instance when given another account's remote snapshot.
+        if (instance.address || !Object.keys(account.pkc.clients?.pkcRpcClients || {}).length)
+          return instance;
+      } catch (error) {
+        // Older cached records can contain embedded pages the current client cannot hydrate.
+        withLogTags(log, { publicKey }).trace("failed to hydrate community for page fetch", {
+          errorCode: getLogErrorCode(error),
+        });
+      }
+    }
+    return createPkcCommunity(account.pkc, lookup);
+  };
+  const entry: PageFetchCommunity = {
+    recordId,
+    publicKey: community.publicKey,
+    instance: createInstance().catch((error) => {
+      if (communities.get(community.address) === entry) communities.delete(community.address);
+      throw error;
+    }),
+    subscriptions: new Map(),
+  };
+  communities.set(community.address, entry);
+  return entry;
+};
+
 // the page fetches in progress per page store key, with the pkc client each uses. A new fetch waits
 // for one with the same client, or with another client until that one fails, so an account's
 // failing or replaced client doesn't keep the page from other clients
@@ -455,11 +573,12 @@ const getAccountWithNewPkc = (
 };
 const fetchPage = async (
   pageCid: string,
-  communityAddress: string,
+  community: Community,
   account: Account,
   pageType: string,
   pendingFetch?: PendingPageFetch,
 ): Promise<CommunityPage> => {
+  const communityAddress = community.address;
   const shouldRetry = getShouldRetryPageFetch(account);
   // community page is cached
   const pageStoreKey = getCommunityPageStoreKey(pageCid, pageType, account.id);
@@ -467,38 +586,46 @@ const fetchPage = async (
   if (cachedCommunityPage) {
     return cachedCommunityPage;
   }
-  if (!fetchPageCommunities[account.id] || fetchPageCommunities[account.id].pkc !== account.pkc) {
-    fetchPageCommunities[account.id] = { pkc: account.pkc, communities: {} };
-  }
-  const accountCommunities = fetchPageCommunities[account.id].communities;
-  if (!accountCommunities[communityAddress]) {
-    accountCommunities[communityAddress] = await createPkcCommunity(account.pkc, {
-      address: communityAddress,
-    });
-    listeners.push(accountCommunities[communityAddress]);
-
-    // set clients states on communities store so the frontend can display it
-    utils.pageClientsOnStateChange(
-      accountCommunities[communityAddress][pageType]?.clients,
-      onCommunityPostsClientsStateChange(communityAddress),
-    );
-  }
+  let snapshot = getPageCommunitySnapshot(community);
+  let entry = getPageFetchCommunity(snapshot, account);
+  let pages = (await entry.instance)[pageType];
+  const fetchWithCurrentRecord = async () => {
+    // A second request for this CID is deduplicated while the failed attempt is retrying.
+    if (!getPageCommunityRecord(snapshot)) {
+      const stored = getPageCommunitySnapshot(community);
+      if (getPageCommunityRecord(stored)) {
+        entry = getPageFetchCommunity(stored, account);
+        pages = (await entry.instance)[pageType];
+        snapshot = stored;
+      }
+    }
+    const onStateChange = onCommunityPageClientStateChange(snapshot, pageType);
+    const subscribe = () => {
+      if (fetchPageCommunities.get(account.id)?.communities.get(communityAddress) === entry) {
+        utils.pageClientsOnStateChange(pages?.clients, onStateChange, entry.subscriptions);
+      }
+    };
+    subscribe();
+    const result = pages.getPage({ cid: pageCid });
+    subscribe(); // pkc-js allocates some sort clients as the fetch starts
+    return result;
+  };
 
   const onError = (error: any) => {
     if (pendingFetch) {
       pendingFetch.failed = true;
     }
-    log.error(
+    withLogTags(log, { publicKey: community?.publicKey }).error(
       `communitiesPagesStore community '${communityAddress}' failed community.posts.getPage page cid '${pageCid}':`,
-      error,
+      { errorCode: getLogErrorCode(error) },
     );
   };
   let fetchedCommunityPage: CommunityPage;
   try {
-    fetchedCommunityPage = await utils.retryInfinity(
-      () => accountCommunities[communityAddress][pageType].getPage({ cid: pageCid }),
-      { onError, shouldRetry },
-    );
+    fetchedCommunityPage = await utils.retryInfinity(fetchWithCurrentRecord, {
+      onError,
+      shouldRetry,
+    });
   } catch (error) {
     const accountWithNewPkc = getAccountWithNewPkc(account, pageStoreKey, pendingFetch);
     if (!accountWithNewPkc) {
@@ -509,7 +636,7 @@ const fetchPage = async (
       pendingFetch.pkc = accountWithNewPkc.pkc;
       pendingFetch.failed = false;
     }
-    return fetchPage(pageCid, communityAddress, accountWithNewPkc, pageType, pendingFetch);
+    return fetchPage(pageCid, community, accountWithNewPkc, pageType, pendingFetch);
   }
   await communitiesPagesDatabase.setItem(pageStoreKey, utils.clone(fetchedCommunityPage));
   return fetchedCommunityPage;
@@ -589,12 +716,10 @@ const originalState = communitiesPagesStore.getState();
 export const resetCommunitiesPagesStore = async () => {
   fetchPagePending = {};
   storedCommunityPageKeys = {};
-  for (const accountId in fetchPageCommunities) {
-    delete fetchPageCommunities[accountId];
+  for (const { communities } of fetchPageCommunities.values()) {
+    communities.forEach(clearPageClientListeners);
   }
-  // remove all event listeners
-  listeners.forEach((listener: any) => listener.removeAllListeners());
-  listeners.length = 0;
+  fetchPageCommunities.clear();
   // destroy all component subscriptions to the store
   communitiesPagesStore.destroy();
   // restore original state

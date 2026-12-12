@@ -25,7 +25,7 @@ import {
   isPinnedFirstReplySortType,
   resolveReplySortType,
 } from "../../lib/page-sorts";
-const log = Logger("bitsocial-react-hooks:replies:stores");
+const log = Logger({ namespace: "bitsocial-react-hooks:replies:stores" });
 
 /**
  * Calculate the feeds from all the loaded replies pages, filter and sort them
