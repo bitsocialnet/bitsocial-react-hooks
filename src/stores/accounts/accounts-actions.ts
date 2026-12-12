@@ -1075,7 +1075,11 @@ const getAccountWithSameSigner = (
 // between two copies. The account's own name and settings stay as they are. New comments wait
 // in the append queue until the merged ones are in the store, so a comment published meanwhile
 // gets the index after them, the one the database gives it.
-export const mergeImportedAccountHistory = (account: Account, imported: any) =>
+export const mergeImportedAccountHistory = (
+  account: Account,
+  imported: any,
+  { sync = false } = {},
+) =>
   queueAccountCommentAppend(account.id, async () => {
     if (isAccountDeleted(account.id)) {
       throw Error(`accountsActions.importAccount account '${account.id}' was deleted`);
@@ -1094,6 +1098,7 @@ export const mergeImportedAccountHistory = (account: Account, imported: any) =>
         accountEdits: imported.accountEdits || [],
       },
       {
+        sync,
         // runs before an edit queued after the merge is written, so that edit's summary update
         // lands after this one
         onEditsSummaryChanged: (changedAccountEditsSummary) =>

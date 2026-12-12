@@ -110,7 +110,7 @@ describe("encrypted account sync across devices", () => {
       content: "private history",
       timestamp: 1000,
       challengeAnswers: ["local-only answer"],
-      author: { publicKey: "alias" },
+      author: { publicKey: "alias", wallets: { eth: { signature: "local login proof" } } },
       signature: { publicKey: "alias" },
     };
     const target = { commentCid: cid, communityAddress };
@@ -177,6 +177,10 @@ describe("encrypted account sync across devices", () => {
     );
     expect(synced.accountsComments[phone.id]).toHaveLength(1);
     expect(synced.accountsComments[phone.id][0]).not.toHaveProperty("challengeAnswers");
+    expect(synced.accountsComments[phone.id][0].author).not.toHaveProperty("wallets");
+    expect(JSON.parse(staleDesktop).accountComments[0].author.wallets.eth.signature).toBe(
+      "local login proof",
+    );
     expect(synced.accountsVotes[phone.id][cid].vote).toBe(1);
     expect(synced.accountsEditsSummaries[phone.id][cid].content.value).toBe("edited text");
 
@@ -203,6 +207,62 @@ describe("encrypted account sync across devices", () => {
     expect(saved.accountComments).toEqual([]);
     expect(saved.accountVotes).toHaveLength(1);
     expect(saved.accountEdits).toHaveLength(1);
+  });
+
+  test("same-second votes and edits converge without changing a device's submission order", async () => {
+    const { syncUrl, state } = relay;
+    const target = { commentCid: "thread", communityAddress: "forum.bso", timestamp: 100 };
+    const up = { ...target, vote: 1 };
+    const down = { ...target, vote: -1 };
+    const first = { ...target, clientId: "z", content: "first" };
+    const second = { ...target, clientId: "a", content: "second" };
+    const other = { ...target, clientId: "b", content: "phone" };
+
+    const desktop = await device("desktop");
+    await importAccount(
+      JSON.stringify({
+        account: JSON.parse(await exportAccount(desktop.name)).account,
+        accountVotes: [down, up],
+        accountEdits: [first, second],
+      }),
+    );
+    await syncAccount({ syncUrl, accountName: desktop.name });
+    const oldDesktop = await exportAccount(desktop.name);
+
+    // This device already has the committed vote in its history, but it isn't the latest.
+    const phone = await device("phone");
+    await importAccount(
+      JSON.stringify({
+        account: JSON.parse(await exportAccount(phone.name)).account,
+        accountVotes: [up, down],
+        accountEdits: [other],
+      }),
+    );
+    expect(accountsStore.getState().accountsVotes[phone.id].thread.vote).toBe(-1);
+    await syncAccount({ syncUrl, accountName: phone.name });
+    expect(state.writes).toBe(2);
+    const savedPhone = await exportAccount(phone.name);
+    expect(JSON.parse(savedPhone).accountEdits).toEqual([first, second, other]);
+    expect(accountsStore.getState().accountsVotes[phone.id].thread.vote).toBe(1);
+    expect(accountsStore.getState().accountsEditsSummaries[phone.id].thread.content.value).toBe(
+      "phone",
+    );
+
+    for (const backup of [oldDesktop, savedPhone]) {
+      await testUtils.resetDatabasesAndStores();
+      const restored = await importAccount(backup);
+      await syncAccount({ syncUrl, accountName: restored.name });
+      await testUtils.resetStores();
+      const current = accountsStore.getState();
+      expect(current.accountsVotes[restored.id].thread.vote).toBe(1);
+      expect(current.accountsEditsSummaries[restored.id].thread.content.value).toBe("phone");
+      expect(JSON.parse(await exportAccount(restored.name)).accountEdits).toEqual([
+        first,
+        second,
+        other,
+      ]);
+      expect(state.writes).toBe(2);
+    }
   });
 
   test("a pre-v8 seed is rejected before contacting the server", async () => {

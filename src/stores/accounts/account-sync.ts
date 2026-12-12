@@ -71,6 +71,7 @@ function parseSnapshot(data: unknown): Snapshot {
 const localFields = new Set([
   "signer",
   "privateKey",
+  "wallets",
   "clients",
   "accountId",
   "index",
@@ -92,7 +93,10 @@ const stripLocalFields = (value: unknown) =>
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const byTime = (a: HistoryRow, b: HistoryRow) =>
   (a.timestamp ?? 0) - (b.timestamp ?? 0) ||
-  compare(a.cid ?? a.clientId ?? a.commentCid ?? "", b.cid ?? b.clientId ?? b.commentCid ?? "");
+  compare(
+    a.cid ?? a.commentCid ?? a.communityAddress ?? "",
+    b.cid ?? b.commentCid ?? b.communityAddress ?? "",
+  );
 
 const snapshotOf = (backup: any, remote?: Snapshot) => {
   const metadata = getSyncMetadata(backup.account);
@@ -102,6 +106,12 @@ const snapshotOf = (backup: any, remote?: Snapshot) => {
   // The last appended vote wins locally, including a rollback to an older verified vote.
   const votes = new Map<string, HistoryRow>();
   for (const vote of backup.accountVotes) votes.set(vote.commentCid, vote);
+  // Two devices can cache different local fields for the same effective vote.
+  for (const vote of remote?.accountVotes ?? []) {
+    const current = votes.get(vote.commentCid);
+    if (current && current.timestamp === vote.timestamp && current.vote === vote.vote)
+      votes.set(vote.commentCid, vote);
+  }
   // A previously synced CID identifies the same post on every device. Don't rewrite it
   // on every poll because of device-local vote counts or updates to cached data.
   const known = new Map(
@@ -116,6 +126,7 @@ const snapshotOf = (backup: any, remote?: Snapshot) => {
         .map((item: HistoryRow) => known.get(item.cid) ?? item)
         .sort(byTime),
       accountVotes: [...votes.values()].sort(byTime),
+      // Stable sort keeps the last submission for a target last, even within one second.
       accountEdits: backup.accountEdits.sort(byTime),
     }),
   );
@@ -183,10 +194,14 @@ async function exchange(account: Account, syncUrl: string, signal: AbortSignal) 
           return local;
         const deleted = await applySyncSettings(account, remote.metadata);
         ensureCurrent();
-        await mergeImportedAccountHistory(account, {
-          ...remote,
-          accountComments: remote.accountComments.filter((item) => !wasDeleted(deleted, item)),
-        });
+        await mergeImportedAccountHistory(
+          account,
+          {
+            ...remote,
+            accountComments: remote.accountComments.filter((item) => !wasDeleted(deleted, item)),
+          },
+          { sync: true },
+        );
       }
       const merged = snapshotOf(await read(), remote);
       ensureCurrent();

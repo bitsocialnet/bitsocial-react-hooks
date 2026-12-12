@@ -2049,6 +2049,11 @@ create per-entry removal records. The latest device timestamp wins, with removal
 Clock skew can affect the result. Comment deletions win over copies in older snapshots. Removal
 records have no expiry. Disconnecting or deleting an account locally does not erase a remote copy.
 
+Each device syncs the last vote it kept after any local rollbacks. The later vote timestamp wins
+across devices. If two different votes have the same timestamp, the vote already in the store wins.
+For edits to the same target in the same second, sync preserves the store’s order and appends
+unseen local edits in submission order. The last edit to each field wins.
+
 ### Experimental v1 store contract
 
 - Choose HTTPS or HTTP on loopback. A URL may contain a private path. Queries, fragments, embedded username/password and redirects are rejected. The client omits credentials and referrers. Configure cross-origin stores to allow GET, PUT and the conditional headers, and expose ETag.

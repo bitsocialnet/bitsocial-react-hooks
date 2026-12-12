@@ -381,7 +381,7 @@ const getExportedAccountJson = async (accountId: string) => {
   const [accountComments, accountVotes, accountEdits] = await Promise.all([
     getDatabaseAsArray(accountCommentsDatabase),
     getDatabaseAsArray(accountVotesDatabase),
-    getDatabaseAsArray(accountEditsDatabase),
+    getOrderedEditRows(accountEditsDatabase),
   ]);
   return JSON.stringify({ account, accountComments, accountVotes, accountEdits });
 };
@@ -480,7 +480,12 @@ const rebuildVotesLatestIndex = (votes: any[]) => {
   return latestIndexByCommentCid;
 };
 
-const rebuildEditsTargetIndexes = (edits: any[]) => {
+type EditIndexes = Record<string, number[]>;
+const rebuildEditsTargetIndexes = (
+  edits: any[],
+  previous?: EditIndexes,
+  remoteOrder?: Map<number, number>,
+) => {
   const targetToIndices: Record<string, number[]> = {};
   for (const [index, edit] of edits.entries()) {
     const editTarget = getAccountEditTarget(edit);
@@ -492,7 +497,51 @@ const rebuildEditsTargetIndexes = (edits: any[]) => {
     }
     targetToIndices[editTarget].push(index);
   }
+  // Preserve submission order for same-second edits. The store serializes competing
+  // uploads with ETags, so its established sequence precedes unseen local edits.
+  // Only reorder the target index, never swap durable rows across separate writes.
+  if (previous || remoteOrder) {
+    for (const [target, indices] of Object.entries(targetToIndices)) {
+      if (indices.length < 2) continue;
+      const localOrder = new Map(previous?.[target]?.map((index, rank) => [index, rank]));
+      const byTime = new Map<number, number[]>();
+      indices.forEach((index, slot) => {
+        const timestamp = edits[index].timestamp;
+        if (!byTime.has(timestamp)) byTime.set(timestamp, []);
+        byTime.get(timestamp)!.push(slot);
+      });
+      for (const slots of byTime.values()) {
+        if (slots.length < 2) continue;
+        const ordered = slots
+          .map((slot) => indices[slot])
+          .sort(
+            (a, b) =>
+              (remoteOrder?.get(a) ?? Infinity) - (remoteOrder?.get(b) ?? Infinity) ||
+              (localOrder.get(a) ?? Infinity) - (localOrder.get(b) ?? Infinity),
+          );
+        slots.forEach((slot, rank) => {
+          indices[slot] = ordered[rank];
+        });
+      }
+    }
+  }
   return targetToIndices;
+};
+
+// Export and rollback consume the same tie order as the live summary, retaining
+// each target's original positions relative to unrelated history.
+const getOrderedEditRows = async (database: LocalForage) => {
+  const edits = await getDatabaseAsArray(database);
+  const previous = await database.getItem<EditIndexes>(editsTargetToIndicesKey);
+  if (!previous) return edits;
+  const ordered = [...edits];
+  for (const indices of Object.values(rebuildEditsTargetIndexes(edits, previous))) {
+    const slots = [...indices].sort((a, b) => a - b);
+    indices.forEach((index, i) => {
+      ordered[slots[i]] = edits[index];
+    });
+  }
+  return ordered;
 };
 
 // addAccount and removeAccount read the accountIds and accountNamesToAccountIds lists, await other
@@ -1274,9 +1323,12 @@ const getAccountEditsDatabase = (accountId: string) => {
 const getAccountEditTarget = (edit: AccountEdit) =>
   edit?.commentCid || edit?.communityAddress || edit?.communityAddress;
 
-const persistAccountEditsIndexes = async (accountId: string, edits: AccountEdit[]) => {
+const persistAccountEditsIndexes = async (
+  accountId: string,
+  edits: AccountEdit[],
+  targetToIndices = rebuildEditsTargetIndexes(edits),
+) => {
   const accountEditsDatabase = getAccountEditsDatabase(accountId);
-  const targetToIndices = rebuildEditsTargetIndexes(edits);
   const summary = getAccountsEditsSummary(
     Object.fromEntries(
       Object.entries(targetToIndices).map(([target, indices]) => [
@@ -1336,6 +1388,10 @@ const addAccountEditUnqueued = async (
   const { targetToIndices } = await persistAccountEditsIndexes(
     accountId,
     existingEdits as AccountEdit[],
+    rebuildEditsTargetIndexes(
+      existingEdits,
+      await accountEditsDatabase.getItem(editsTargetToIndicesKey),
+    ),
   );
   // An edit can fail before lazy history loads. Retain just this target's rows so
   // rollback can recover the previous edit without fetching the entire account.
@@ -1356,7 +1412,7 @@ const deleteAccountEditUnqueued = async (accountId: string, editToDelete: Create
   const accountEditsDatabase = getAccountEditsDatabase(accountId);
   await ensureAccountEditsDatabaseLayout(accountId);
   const length = (await accountEditsDatabase.getItem("length")) || 0;
-  const items = await getDatabaseAsArray(accountEditsDatabase);
+  const items = await getOrderedEditRows(accountEditsDatabase);
 
   let deletedEdit = false;
   const nextItems = items.filter((item) => {
@@ -1624,7 +1680,7 @@ const getAccountVoteMatchKey = (vote: any) =>
 // stored one only if this device does not have it yet and it is newer, and a comment's latest vote
 // is appended again when a vote from the backup lands after it. Returns the votes that are now the
 // latest on their comment, with the ones they replace.
-const mergeAccountVotes = (accountId: string, importedVotes: any[]) =>
+const mergeAccountVotes = (accountId: string, importedVotes: any[], sync: boolean) =>
   queueAccountVotesMutation(accountId, async () => {
     const accountVotesDatabase = getAccountVotesDatabase(accountId);
     await ensureAccountVotesDatabaseLayout(accountId);
@@ -1640,11 +1696,24 @@ const mergeAccountVotes = (accountId: string, importedVotes: any[]) =>
     const indexesByMatchKey = createIndexesByKey(getAccountVoteMatchKey);
     votes.forEach(indexesByMatchKey.add);
 
+    // A sync snapshot holds one effective vote per comment after local rollbacks.
+    // The first committed snapshot breaks equal-second ties across devices, even
+    // if its winning vote already appears earlier in this device's history.
+    if (sync) {
+      importedVotes = importedVotes.filter((vote) => {
+        const current = votes[storedLatestIndexByCommentCid[vote.commentCid]];
+        return (
+          !current ||
+          vote.timestamp > current.timestamp ||
+          (vote.timestamp === current.timestamp && vote.vote !== current.vote)
+        );
+      });
+    }
     const mergedIndexes = importedVotes.map((importedVote) => {
       const index = indexesByMatchKey
         .get(importedVote)
         .find((index) => isEqual(votes[index], importedVote));
-      if (index !== undefined) {
+      if (!sync && index !== undefined) {
         return index;
       }
       indexesByMatchKey.add(importedVote, votes.length);
@@ -1666,7 +1735,8 @@ const mergeAccountVotes = (accountId: string, importedVotes: any[]) =>
       const storedIndex = latestIndexByCommentCid[commentCid];
       if (
         index >= storedLength &&
-        (storedIndex === undefined ||
+        (sync ||
+          storedIndex === undefined ||
           (votes[index]?.timestamp || 0) > (votes[storedIndex]?.timestamp || 0))
       ) {
         latestIndexByCommentCid[commentCid] = index;
@@ -1701,7 +1771,11 @@ const getAccountEditMatchKey = (edit: any) =>
 
 // Appends the backup's edits this device does not have. Returns the edits summary of the targets
 // that got new edits.
-const mergeAccountEditsUnqueued = async (accountId: string, importedEdits: any[]) => {
+const mergeAccountEditsUnqueued = async (
+  accountId: string,
+  importedEdits: any[],
+  sync: boolean,
+) => {
   const accountEditsDatabase = getAccountEditsDatabase(accountId);
   await ensureAccountEditsDatabaseLayout(accountId);
   const edits = await getDatabaseAsArray(accountEditsDatabase);
@@ -1710,34 +1784,35 @@ const mergeAccountEditsUnqueued = async (accountId: string, importedEdits: any[]
   edits.forEach(indexesByMatchKey.add);
 
   const changedTargets = new Set<string>();
+  const remoteOrder = sync ? new Map<number, number>() : undefined;
   for (const importedEdit of importedEdits) {
-    if (
-      indexesByMatchKey
-        .get(importedEdit)
-        .some((index) => doesStoredAccountEditMatch(edits[index], importedEdit))
-    ) {
-      continue;
+    let index = indexesByMatchKey
+      .get(importedEdit)
+      .find((index) => doesStoredAccountEditMatch(edits[index], importedEdit));
+    if (index === undefined) {
+      index = edits.length;
+      indexesByMatchKey.add(importedEdit, index);
+      edits.push(importedEdit);
+      changedTargets.add(getAccountEditTarget(importedEdit as AccountEdit));
     }
-    indexesByMatchKey.add(importedEdit, edits.length);
-    edits.push(importedEdit);
-    changedTargets.add(getAccountEditTarget(importedEdit as AccountEdit));
-  }
-  if (changedTargets.size === 0) {
-    // repair indexes an interrupted write left out of date
-    const storedTargetToIndices = await accountEditsDatabase.getItem(editsTargetToIndicesKey);
-    if (isEqual(storedTargetToIndices, rebuildEditsTargetIndexes(edits))) {
-      return {};
-    }
-    return (await persistAccountEditsIndexes(accountId, edits as AccountEdit[])).summary;
+    remoteOrder?.set(index, remoteOrder.size);
   }
 
-  await writeMergedDatabaseRows(
-    accountEditsDatabase,
-    edits,
-    getIndexesFrom(storedLength, edits.length),
-    {},
-  );
-  const { summary } = await persistAccountEditsIndexes(accountId, edits as AccountEdit[]);
+  const previous = await accountEditsDatabase.getItem(editsTargetToIndicesKey);
+  const indices = rebuildEditsTargetIndexes(edits, previous, remoteOrder);
+  if (isEqual(previous, indices) && edits.length === storedLength) return {};
+  for (const [target, order] of Object.entries(indices)) {
+    if (!isEqual(previous?.[target], order)) changedTargets.add(target);
+  }
+  if (edits.length !== storedLength) {
+    await writeMergedDatabaseRows(
+      accountEditsDatabase,
+      edits,
+      getIndexesFrom(storedLength, edits.length),
+      {},
+    );
+  }
+  const { summary } = await persistAccountEditsIndexes(accountId, edits as AccountEdit[], indices);
   return Object.fromEntries(
     [...changedTargets]
       .filter((target) => summary[target])
@@ -1750,10 +1825,15 @@ const mergeAccountEditsUnqueued = async (accountId: string, importedEdits: any[]
 const mergeAccountEdits = (
   accountId: string,
   importedEdits: any[],
+  sync: boolean,
   onEditsSummaryChanged?: (changedAccountEditsSummary: Record<string, any>) => void,
 ) =>
   queueAccountEditsMutation(accountId, async () => {
-    const changedAccountEditsSummary = await mergeAccountEditsUnqueued(accountId, importedEdits);
+    const changedAccountEditsSummary = await mergeAccountEditsUnqueued(
+      accountId,
+      importedEdits,
+      sync,
+    );
     if (Object.keys(changedAccountEditsSummary).length > 0) {
       onEditsSummaryChanged?.(changedAccountEditsSummary);
     }
@@ -1771,14 +1851,15 @@ const mergeAccountHistory = async (
   accountId: string,
   accountHistory: ImportedAccountHistory,
   {
+    sync = false,
     onEditsSummaryChanged,
-  }: { onEditsSummaryChanged?: (summary: Record<string, any>) => void } = {},
+  }: { sync?: boolean; onEditsSummaryChanged?: (summary: Record<string, any>) => void } = {},
 ) => {
   const { storedComments, storedVotes, storedEdits } = getStoredAccountHistory(accountHistory);
   const [comments, votes, edits] = await Promise.allSettled([
     mergeAccountComments(accountId, storedComments),
-    mergeAccountVotes(accountId, storedVotes),
-    mergeAccountEdits(accountId, storedEdits, onEditsSummaryChanged),
+    mergeAccountVotes(accountId, storedVotes, sync),
+    mergeAccountEdits(accountId, storedEdits, sync, onEditsSummaryChanged),
   ]);
   const failure = [comments, votes, edits].find(
     (result): result is PromiseRejectedResult => result.status === "rejected",
