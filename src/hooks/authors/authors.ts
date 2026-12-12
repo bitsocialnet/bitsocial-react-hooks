@@ -1,6 +1,7 @@
 import { withClient } from "../../stores/accounts/client-lifecycle";
 import { getLogErrorCode } from "../../lib/log-tags";
 import { matchesAuthorIdentifier } from "../../lib/author-identity";
+import isEqual from "../../lib/is-equal";
 import { useEffect, useState, useMemo, useRef } from "react";
 import useInterval from "../utils/use-interval";
 import { useAccount } from "../accounts";
@@ -10,6 +11,10 @@ import assert from "../../lib/assert";
 import {
   ChainProviders,
   Author,
+  Communities,
+  Community,
+  KnownCommunityRole,
+  Role,
   UseAuthorOptions,
   UseAuthorResult,
   UseAuthorCommentsOptions,
@@ -30,6 +35,7 @@ import {
 import { useComment, useComments } from "../comments";
 import { useAuthorCommentsName, usePkcAddress } from "./utils";
 import useAuthorsCommentsStore from "../../stores/authors-comments";
+import useCommunitiesStore from "../../stores/communities";
 import PkcJs from "../../lib/pkc-js";
 import {
   getChainProviders,
@@ -193,6 +199,54 @@ export function useAuthorComments(options?: UseAuthorCommentsOptions): UseAuthor
   );
 }
 
+const roleRank: Role["role"][] = ["moderator", "admin", "owner"];
+
+function roleAt(community: Community, identifier?: string) {
+  const { roles } = community;
+  if (!identifier || !roles || !Object.prototype.hasOwnProperty.call(roles, identifier)) return;
+  const entry = roles[identifier];
+  if (!entry || !Object.prototype.hasOwnProperty.call(entry, "role")) return;
+  const role: Role["role"] = entry.role;
+  return roleRank.includes(role) ? role : undefined;
+}
+
+function getKnownCommunityRoles(
+  communities: Communities,
+  publicKey?: string,
+  verifiedName?: string,
+): KnownCommunityRole[] {
+  if (!publicKey) return [];
+  // A name and a key can cache the same community. Choose its newest record before
+  // checking roles so a stale alias cannot undo a revocation.
+  const latest = new Map<string, Community>();
+  for (const community of Object.values(communities)) {
+    const key = community?.publicKey || community?.address;
+    if (typeof key !== "string" || !key) continue;
+    const previous = latest.get(key);
+    if (!previous || (community.updatedAt ?? 0) > (previous.updatedAt ?? 0)) {
+      latest.set(key, community);
+    }
+  }
+
+  const known: KnownCommunityRole[] = [];
+  for (const key of [...latest.keys()].sort()) {
+    const community = latest.get(key)!;
+    const byKey = roleAt(community, publicKey);
+    const byName = roleAt(community, verifiedName);
+    const role =
+      byName && (!byKey || roleRank.indexOf(byName) > roleRank.indexOf(byKey)) ? byName : byKey;
+    if (!role) continue;
+    const address = community.nameResolved === true ? community.name : community.address;
+    known.push({
+      communityAddress:
+        community.nameResolved !== false && typeof address === "string" && address ? address : key,
+      ...(community.publicKey ? { communityPublicKey: community.publicKey } : {}),
+      role,
+    });
+  }
+  return known;
+}
+
 /**
  * @param authorAddress - The address of the author
  * @param commentCid - The last known comment cid of the author (not possible to get an author without providing at least 1 comment cid)
@@ -267,6 +321,27 @@ export function useAuthor(options?: UseAuthorOptions): UseAuthorResult {
     author = comment?.author;
   }
 
+  // The display address alone proves neither a signer nor ownership of a name.
+  // Reuse the profile's existing verification, never initiate a lookup for a role.
+  const verifiedKey =
+    author &&
+    authorAddress &&
+    (verifiedHere || matchesAuthorIdentifier(author, authorAddress)) &&
+    typeof author.publicKey === "string" &&
+    !author.publicKey.includes(".")
+      ? author.publicKey
+      : undefined;
+  const verifiedName =
+    (verifiedHere || author?.nameResolved === true) &&
+    typeof author?.name === "string" &&
+    author.name.includes(".")
+      ? author.name
+      : undefined;
+  const knownCommunityRoles = useCommunitiesStore(
+    ({ communities }) => getKnownCommunityRoles(communities, verifiedKey, verifiedName),
+    isEqual,
+  );
+
   // merge comment.errors with useAuthorError
   const errors = useMemo(() => {
     if (useAuthorError) {
@@ -292,11 +367,12 @@ export function useAuthor(options?: UseAuthorOptions): UseAuthorResult {
   return useMemo(
     () => ({
       author,
+      knownCommunityRoles,
       state,
       error: errors[errors.length - 1],
       errors,
     }),
-    [author, errors, state],
+    [author, knownCommunityRoles, errors, state],
   );
 }
 

@@ -57,6 +57,12 @@ Version 0.7.0 exposes the signer as `author.publicKey` and checks the normalized
 
 The NFT avatar APIs (`useAuthorAvatar` and `setAuthorAvatarsWhitelistedTokenAddresses`) are deprecated and retained for compatibility. For profile avatars, use `suggested.avatarUrl` from the verified [BSIP-14 author community](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-14.md#finding-a-profile) at the author's signer key. Discover profiles on demand and reuse cached profiles for inline avatars; see the [migration guidance](docs/reference.md#legacy-nft-avatar-apis).
 
+## Profiles, replies and media
+
+Use `useAccount()?.karmaByCommunity?.[address]` for a breakdown of votes on locally known comments. `useAuthor({ authorAddress, commentCid }).knownCommunityRoles` lists roles found in cached communities. Both depend on what this device has loaded.
+
+`useCommentMedia({ comment })` classifies the primary link and reads the thumbnail without fetching it. `useReplies` can show validated inbox replies before a page arrives. An empty nested list accepts its first replies automatically and buffers later arrivals. See the [comments reference](docs/reference.md#comments-hooks) for streaming options and optimistic edit metadata.
+
 ## Built-in Ethereum wallets
 
 New accounts derive a separate Ethereum key. Existing built-in wallets keep their address so passes stay usable. **Upgrading changes the result of the private-key helper.** Use [the account-aware wallet APIs](docs/reference.md#built-in-ethereum-wallets) for existing accounts. Never import a PKC signer seed into a wallet.

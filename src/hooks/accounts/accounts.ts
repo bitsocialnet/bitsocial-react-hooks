@@ -10,6 +10,7 @@ import assert from "../../lib/assert";
 import { useListCommunities, useCommunities } from "../communities";
 import type {
   AccountComment,
+  AccountEdit,
   AccountComments,
   Account,
   Accounts,
@@ -48,6 +49,7 @@ import {
 } from "./utils";
 import {
   COMMENT_MODERATION_AUTHOR_SUMMARY_KEY,
+  compactStoredOriginalComment,
   getAccountEditPropertySummary,
   addShortCommunityAddressToAccountPublication,
   isModerationNotificationType,
@@ -148,14 +150,15 @@ export function useAccount(options?: UseAccountOptions): UseAccountResult {
   const accountDeletedNotifications = useAccountsStore(
     (state) => state.accountsDeletedNotifications[accountId || ""],
   );
-  const account = useAccountWithCalculatedProperties(
+  const account: Account | undefined = useAccountWithCalculatedProperties(
     accountStore,
     accountComments,
     accountCommentsReplies,
     accountDeletedNotifications,
   );
   log("useAccount", { accountId, accountName });
-  return account;
+  // Preserve the existing public signature while accounts initialize.
+  return account as UseAccountResult;
 }
 
 /**
@@ -1192,20 +1195,14 @@ export function useEditedComment(options?: UseEditedCommentOptions): UseEditedCo
     let pendingEditsExpireAt: number | undefined;
 
     // there are no edits
-    const propertyNameEdits: any =
-      commentEdits?.length > 0 ? getAccountEditPropertySummary(commentEdits) : commentEditSummary;
+    const propertyNameEdits = commentEditSummary ?? getAccountEditPropertySummary(commentEdits);
 
     if (!propertyNameEdits || Object.keys(propertyNameEdits).length === 0) {
       return { editedResult, pendingEditsExpireAt };
     }
 
-    const now = Math.round(Date.now() / 1000);
-    // no longer consider an edit pending ater an expiry time of 20 minutes
-    const expiryTime = pendingExpirySeconds;
-    const expirePendingEditLater = (propertyNameEdit: any) => {
-      const expireAt = propertyNameEdit.timestamp + expiryTime;
-      pendingEditsExpireAt = Math.min(pendingEditsExpireAt ?? expireAt, expireAt);
-    };
+    const now = Date.now() / 1000;
+    let pendingAuthorEdit: AccountEdit | undefined;
 
     // iterate over propertyNameEdits and find if succeeded, pending or failed
     for (const propertyName in propertyNameEdits) {
@@ -1229,72 +1226,45 @@ export function useEditedComment(options?: UseEditedCommentOptions): UseEditedCo
         }
       };
 
-      // Without a newer update we can only treat recent edits as pending. Older edits that never
-      // produced any update are effectively stale and should stop shadowing the live comment.
-      if (!comment?.updatedAt) {
-        if (isCommentEditPropertyApplied(comment, propertyName, propertyNameEdit.value)) {
-          setPropertyNameEditState("succeeded");
-        } else if (propertyNameEdit.timestamp > now - expiryTime) {
-          setPropertyNameEditState("pending");
-          expirePendingEditLater(propertyNameEdit);
-        } else {
-          setPropertyNameEditState("failed");
-        }
-        continue;
-      }
-
-      // comment.updatedAt is older than propertyNameEdit, propertyNameEdit is pending
-      // because we haven't received the update yet and can't evaluate
-      if (comment.updatedAt < propertyNameEdit.timestamp) {
+      // An older update cannot confirm an edit. A missing or non-matching update
+      // must not extend the deadline either. Later protocol updates still win.
+      const { authorEdit, timestamp, value } = propertyNameEdit;
+      const canConfirm = !comment?.updatedAt || comment.updatedAt >= timestamp;
+      const expiresAt = timestamp + pendingExpirySeconds;
+      // pkc-js keeps the author's reason in edit.reason. The top-level reason is the moderator's.
+      const applied =
+        authorEdit && propertyName === "reason"
+          ? comment?.edit?.reason === value
+          : isCommentEditPropertyApplied(comment, propertyName, value);
+      if (canConfirm && applied) {
+        setPropertyNameEditState("succeeded");
+      } else if (expiresAt > now) {
         setPropertyNameEditState("pending");
-        continue;
-      }
-
-      // comment.updatedAt is newer than propertyNameEdit, a comment update
-      // has been received after the edit was published so we can evaluate
-      else {
-        // comment has propertyNameEdit, propertyNameEdit succeeded
-        if (isCommentEditPropertyApplied(comment, propertyName, propertyNameEdit.value)) {
-          setPropertyNameEditState("succeeded");
-          continue;
+        pendingEditsExpireAt = Math.min(pendingEditsExpireAt ?? expiresAt, expiresAt);
+        if (authorEdit && (!pendingAuthorEdit || timestamp >= pendingAuthorEdit.timestamp)) {
+          pendingAuthorEdit = authorEdit;
         }
-
-        // comment does not have propertyNameEdit
-        else {
-          // propertyNameEdit is newer than 20min, it is too recent to evaluate
-          // so we should assume pending
-          if (propertyNameEdit.timestamp > now - expiryTime) {
-            setPropertyNameEditState("pending");
-            expirePendingEditLater(propertyNameEdit);
-            continue;
-          }
-
-          // propertyNameEdit is older than 20min, we can evaluate it
-          else {
-            // comment update was received too shortly after propertyNameEdit was
-            // published, assume pending until a more recent comment update is received
-            const timeSinceUpdate = comment.updatedAt - propertyNameEdit.timestamp;
-            if (timeSinceUpdate < expiryTime) {
-              setPropertyNameEditState("pending");
-              continue;
-            }
-
-            // comment update time is sufficiently distanced from propertyNameEdit
-            // and comment doesn't have propertyNameEdit, assume failed
-            else {
-              setPropertyNameEditState("failed");
-              continue;
-            }
-          }
-        }
+      } else {
+        setPropertyNameEditState("failed");
       }
     }
 
     // define editedComment
     editedResult.editedComment = { ...comment };
+    // Flat properties can come from different edits. Like pkc-js, edit describes
+    // just the most recent applicable author publication, never a moderation.
+    if (pendingAuthorEdit && !(comment?.edit?.timestamp > pendingAuthorEdit.timestamp)) {
+      editedResult.editedComment.edit = { ...pendingAuthorEdit };
+      // A previously edited display value isn't proof of the signed original.
+      editedResult.editedComment.original =
+        comment?.original ??
+        comment?.raw?.comment ??
+        (comment?.edit ? undefined : compactStoredOriginalComment(comment));
+    }
     // add pending and succeeded props so the editor can see his changes right away
     // don't add failed edits to reflect the current state of the edited comment
     for (const propertyName in editedResult.pendingEdits) {
+      if (propertyName === "reason" && propertyNameEdits[propertyName].authorEdit) continue;
       applyEditedCommentProperty(
         editedResult.editedComment,
         propertyName,
@@ -1302,6 +1272,7 @@ export function useEditedComment(options?: UseEditedCommentOptions): UseEditedCo
       );
     }
     for (const propertyName in editedResult.succeededEdits) {
+      if (propertyName === "reason" && propertyNameEdits[propertyName].authorEdit) continue;
       applyEditedCommentProperty(
         editedResult.editedComment,
         propertyName,

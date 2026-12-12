@@ -592,25 +592,7 @@ export const addStoredAccountEditSummaryToState = (
 
   const accountEditsSummary = accountsEditsSummaries[accountId] || {};
   const targetSummary = accountEditsSummary[editTarget] || {};
-  const nextSummary = { ...targetSummary };
-  const normalizedEdit = normalizeStoredAccountEditForSummary(storedAccountEdit);
-
-  for (const propertyName in normalizedEdit) {
-    if (
-      (normalizedEdit[propertyName] === undefined &&
-        propertyName !== COMMENT_MODERATION_AUTHOR_SUMMARY_KEY) ||
-      accountEditNonPropertyNames.has(propertyName)
-    ) {
-      continue;
-    }
-    const previousTimestamp = nextSummary[propertyName]?.timestamp || 0;
-    if ((normalizedEdit.timestamp || 0) >= previousTimestamp) {
-      nextSummary[propertyName] = {
-        timestamp: normalizedEdit.timestamp,
-        value: normalizedEdit[propertyName],
-      };
-    }
-  }
+  const nextSummary = getAccountEditPropertySummary([storedAccountEdit], targetSummary);
 
   return {
     accountsEditsSummaries: {
@@ -710,6 +692,7 @@ export const addStoredAccountEditToState = (
   accountsEdits: Record<string, Record<string, any[]>>,
   accountId: string,
   storedAccountEdit: any,
+  storedTargetEdits?: any[],
 ) => {
   const accountEdits = accountsEdits[accountId] || {};
   const editTarget = getStoredAccountEditTarget(storedAccountEdit);
@@ -722,7 +705,7 @@ export const addStoredAccountEditToState = (
       ...accountsEdits,
       [accountId]: {
         ...accountEdits,
-        [editTarget]: [...commentEdits, storedAccountEdit],
+        [editTarget]: storedTargetEdits ?? [...commentEdits, storedAccountEdit],
       },
     },
   };
@@ -2982,7 +2965,10 @@ const publishCommentEditForAccount = async (
     return rollbackPendingEditPromise;
   };
 
-  await accountsDatabase.addAccountEdit(account.id, storedCreateCommentEditOptions);
+  const targetEdits = await accountsDatabase.addAccountEdit(
+    account.id,
+    storedCreateCommentEditOptions,
+  );
   log("accountsActions.publishCommentEdit", {
     accountId: account.id,
     commentCid: createCommentEditOptions.commentCid,
@@ -2995,7 +2981,7 @@ const publishCommentEditForAccount = async (
     );
     Object.assign(
       nextState,
-      addStoredAccountEditToState(accountsEdits, account.id, storedCommentEdit),
+      addStoredAccountEditToState(accountsEdits, account.id, storedCommentEdit, targetEdits),
     );
     return nextState;
   });
@@ -3218,7 +3204,10 @@ const publishCommentModerationForAccount = async (
 
   publishAndRetryFailedChallengeVerification();
 
-  await accountsDatabase.addAccountEdit(account.id, storedCreateCommentModerationOptions);
+  const targetEdits = await accountsDatabase.addAccountEdit(
+    account.id,
+    storedCreateCommentModerationOptions,
+  );
   log("accountsActions.publishCommentModeration", {
     accountId: account.id,
     commentCid: createCommentModerationOptions.commentCid,
@@ -3231,7 +3220,7 @@ const publishCommentModerationForAccount = async (
     );
     Object.assign(
       nextState,
-      addStoredAccountEditToState(accountsEdits, account.id, storedCommentModeration),
+      addStoredAccountEditToState(accountsEdits, account.id, storedCommentModeration, targetEdits),
     );
     return nextState;
   });

@@ -65,7 +65,8 @@ const editsTargetToIndicesKey = "__targetToIndices";
 const editsSummaryKey = "__summary";
 const commentStorageVersion = 2;
 const voteStorageVersion = 1;
-const editStorageVersion = 1;
+// Version 2 keeps each winning property's author edit for lazy optimistic rendering.
+const editStorageVersion = 2;
 
 // TODO: remove this eventually after everyone has migrated
 // migrate to name with safe prefix
@@ -509,6 +510,8 @@ const serializeAccount = (account: Account) => {
     ...account,
     pkc: undefined,
   });
+  // Hooks derive this from local comments, which can change independently of account settings.
+  delete accountToPutInDatabase.karmaByCommunity;
   const protocolOptions = accountToPutInDatabase.pkcOptions;
   // don't save default protocol options in database in case they change
   if (JSON.stringify(protocolOptions) === JSON.stringify(getDefaultPkcOptions())) {
@@ -1315,7 +1318,13 @@ const addAccountEditUnqueued = async (
     accountEditsDatabase.setItem(storageVersionKey, editStorageVersion),
     accountEditsDatabase.setItem("length", length + 1),
   ]);
-  await persistAccountEditsIndexes(accountId, existingEdits as AccountEdit[]);
+  const { targetToIndices } = await persistAccountEditsIndexes(
+    accountId,
+    existingEdits as AccountEdit[],
+  );
+  // An edit can fail before lazy history loads. Retain just this target's rows so
+  // rollback can recover the previous edit without fetching the entire account.
+  return targetToIndices[editTarget].map((index) => existingEdits[index]);
 };
 
 const addAccountEdit = (accountId: string, createEditOptions: CreateCommentOptions) =>

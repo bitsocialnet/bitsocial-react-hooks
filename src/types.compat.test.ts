@@ -31,7 +31,15 @@ const compileConsumer = (fileName: string, consumer: string) => {
 // consumers whose target shapes have only optional fields.
 test("open protocol types remain assignable to consumers selecting optional fields and arrays", () => {
   const consumer = `
-    import type { Comment, PublishCommentOptions, CreateCommentOptions } from "./types";
+    import type { Account, Comment, PublishCommentOptions, CreateCommentOptions, UseAccountResult, UseAccountsResult } from "./types";
+    declare const account: Account;
+    declare const active: UseAccountResult;
+    declare const all: UseAccountsResult;
+    const byAuthor: { author?: { address?: string } } = account;
+    const byId: { id?: string }[] = all.accounts;
+    const score: number | undefined = active.karmaByCommunity?.["board"]?.replyScore;
+    // @ts-expect-error scores are numeric
+    const invalid: string | undefined = active.karmaByCommunity?.["board"]?.postScore;
     declare const comment: Comment;
     declare const comments: Comment[];
     const byCid: { cid?: string } = comment;

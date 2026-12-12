@@ -14,6 +14,7 @@ import {
 } from "../..";
 import { commentsPerPage } from "../../stores/authors-comments";
 import commentsStore from "../../stores/comments";
+import communitiesStore from "../../stores/communities";
 import {
   useNftMetadataUrl,
   useNftImageUrl,
@@ -887,8 +888,118 @@ describe("authors", () => {
       );
     });
 
+    test("known roles follow the newest cached records without changing the author or fetching communities", async () => {
+      const publicKey = "profile-key";
+      const name = "profile.bso";
+      const read = vi.spyOn(PKC.prototype, "commentToGet").mockReturnValue({
+        author: { publicKey, name, address: name, nameResolved: true },
+      });
+      const createCommunity = vi.spyOn(PKC.prototype, "createCommunity");
+      const resolve = vi.spyOn(PKC.prototype, "resolveAuthorName");
+      try {
+        rendered.rerender({ commentCid: "role-profile", authorAddress: publicKey });
+        await waitFor(() => rendered.result.current.state === "succeeded");
+        expect(rendered.result.current.knownCommunityRoles).toEqual([]);
+        const board = {
+          address: "board.bso",
+          publicKey: "board-key",
+          updatedAt: 10,
+          roles: { [publicKey]: { role: "moderator" }, [name]: { role: "admin" } },
+        };
+        const communities = {
+          "board.bso": board,
+          "board-key": { ...board, updatedAt: 9, roles: { [publicKey]: { role: "owner" } } },
+          second: {
+            address: "second",
+            roles: { [publicKey]: { role: "owner" }, [name]: { role: "moderator" } },
+          },
+          third: { address: "third", roles: { [publicKey]: { role: "not-a-role" } } },
+          fourth: { address: "fourth", roles: Object.create(board.roles) },
+        };
+        act(() => communitiesStore.setState({ communities }));
+        const roles = rendered.result.current.knownCommunityRoles;
+        expect(roles).toEqual([
+          { communityAddress: "board.bso", communityPublicKey: "board-key", role: "admin" },
+          { communityAddress: "second", role: "owner" },
+        ]);
+        expect(rendered.result.current.author).not.toHaveProperty("knownCommunityRoles");
+        act(() =>
+          communitiesStore.setState({
+            communities: {
+              ...communities,
+              "board.bso": { ...board, title: "Renamed" },
+            },
+          }),
+        );
+        expect(rendered.result.current.knownCommunityRoles).toBe(roles);
+
+        // A revocation in the latest copy wins even if an old alias still lists a role.
+        act(() =>
+          communitiesStore.setState({
+            communities: {
+              ...communities,
+              "board-key": { ...board, updatedAt: 11, roles: {} },
+            },
+          }),
+        );
+        expect(rendered.result.current.knownCommunityRoles).toEqual([roles[1]]);
+        act(() => communitiesStore.setState({ communities: {} }));
+        expect(rendered.result.current.knownCommunityRoles).toEqual([]);
+        expect(createCommunity).not.toHaveBeenCalled();
+        expect(resolve).not.toHaveBeenCalled();
+      } finally {
+        createCommunity.mockRestore();
+        resolve.mockRestore();
+        read.mockRestore();
+      }
+    });
+
+    test.each([undefined, false])(
+      "a signer profile cannot claim a role from an unverified name (%s)",
+      async (nameResolved) => {
+        const publicKey = "profile-key";
+        const name = "claimed.bso";
+        const read = vi.spyOn(PKC.prototype, "commentToGet").mockReturnValue({
+          author: { publicKey, name, address: name, nameResolved },
+        });
+        const resolve = vi.spyOn(PKC.prototype, "resolveAuthorName");
+        try {
+          act(() =>
+            communitiesStore.setState({
+              communities: {
+                board: {
+                  publicKey: "board",
+                  roles: { [publicKey]: { role: "moderator" }, [name]: { role: "owner" } },
+                },
+              },
+            }),
+          );
+          rendered.rerender({ commentCid: "claimed-profile", authorAddress: publicKey });
+          await waitFor(() => rendered.result.current.state === "succeeded");
+          expect(rendered.result.current.knownCommunityRoles).toEqual([
+            { communityAddress: "board", communityPublicKey: "board", role: "moderator" },
+          ]);
+          expect(resolve).not.toHaveBeenCalled();
+          rendered.rerender({ commentCid: "claimed-profile", authorAddress: "other-key" });
+          expect(rendered.result.current.state).toBe("failed");
+          expect(rendered.result.current.knownCommunityRoles).toEqual([]);
+        } finally {
+          resolve.mockRestore();
+          read.mockRestore();
+        }
+      },
+    );
+
     test("a new signer for an open name waits for fresh verification", async () => {
       const name = "transferred.bso";
+      const roles = [{ communityAddress: "board", role: "owner" }];
+      act(() =>
+        communitiesStore.setState({
+          communities: {
+            board: { address: "board", roles: { [name]: { role: "owner" } } },
+          },
+        }),
+      );
       let finish!: () => void;
       const resolver = vi
         .spyOn(PKC.prototype, "resolveAuthorName")
@@ -907,13 +1018,17 @@ describe("authors", () => {
       try {
         await waitFor(() => first.result.current?.state === "succeeded");
         expect(first.result.current?.author?.publicKey).toBe("old-key");
+        expect(first.result.current?.knownCommunityRoles).toEqual(roles);
         rendered.rerender({ commentCid: "new", authorAddress: name });
         await waitFor(() => !!finish);
         expect(rendered.result.current.state).toBe("initializing");
+        expect(rendered.result.current.knownCommunityRoles).toEqual([]);
         expect(rendered.result.current.error).toBeUndefined();
         await act(async () => finish());
         expect(rendered.result.current.author?.publicKey).toBe("new-key");
+        expect(rendered.result.current.knownCommunityRoles).toEqual(roles);
         expect(first.result.current?.state).toBe("failed");
+        expect(first.result.current?.knownCommunityRoles).toEqual([]);
         expect(resolver).toHaveBeenCalledTimes(2);
       } finally {
         first.unmount();

@@ -191,6 +191,19 @@ describe("accounts-actions", () => {
       expect(stale.accountsEditsSummaries.acc1["cid-1"].spoiler.value).toBe(true);
     });
 
+    test("incremental edit summaries preserve the latest publication when timestamps tie", () => {
+      const base = { commentCid: "cid", timestamp: 10 };
+      let summaries: Record<string, Record<string, any>> = {};
+      for (const edit of [{ content: "first" }, { spoiler: true }, { content: "last" }]) {
+        summaries = accountsActions.addStoredAccountEditSummaryToState(summaries, "acc", {
+          ...base,
+          ...edit,
+        }).accountsEditsSummaries;
+      }
+      expect(Object.keys(summaries.acc.cid)).toEqual(["spoiler", "content"]);
+      expect(summaries.acc.cid.content.authorEdit).toEqual({ ...base, content: "last" });
+    });
+
     test("addStoredAccountEditSummaryToState preserves comment moderation author unban edits", () => {
       const result = accountsActions.addStoredAccountEditSummaryToState({} as any, "acc1", {
         commentCid: "cid-1",

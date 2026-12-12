@@ -705,6 +705,15 @@ describe("accounts-database", () => {
   });
 
   describe("addAccount", () => {
+    test("does not persist calculated community karma when saving a hook result", async () => {
+      const account = makeAccount({ id: "karma", name: "Karma", karmaByCommunity: {} });
+      await accountsDatabase.addAccount(account);
+      expect(await accountsDatabase.accountsDatabase.getItem(account.id)).not.toHaveProperty(
+        "karmaByCommunity",
+      );
+      expect(account.karmaByCommunity).toEqual({});
+    });
+
     test("sets activeAccountId when adding first account", async () => {
       const acc = makeAccount({ id: "first-acc", name: "First" });
       await accountsDatabase.addAccount(acc);
@@ -1076,13 +1085,34 @@ describe("accounts-database", () => {
       const acc = makeAccount({ id: "ge-missing-index", name: "GEMissingIndex" });
       await accountsDatabase.addAccount(acc);
       const editsDb = createPerAccountDatabase("accountEdits", acc.id);
-      await editsDb.setItem("__storageVersion", 1);
+      await editsDb.setItem("__storageVersion", 2);
 
       const edits = await accountsDatabase.getAccountEdits(acc.id);
       const summary = await accountsDatabase.getAccountEditsSummary(acc.id);
 
       expect(edits).toEqual({});
       expect(summary).toEqual({});
+    });
+
+    test("rebuilds v1 edit summaries with author metadata and keeps same-second write order", async () => {
+      const editsDb = createPerAccountDatabase("accountEdits", "v1-summary");
+      const base = { commentCid: "cid", timestamp: 42 };
+      const edits = [
+        { ...base, content: "first" },
+        { ...base, nsfw: true },
+        { ...base, content: "last" },
+      ];
+      await Promise.all([
+        ...edits.map((edit, index) => editsDb.setItem(String(index), edit)),
+        editsDb.setItem("length", edits.length),
+        editsDb.setItem("__summary", { cid: { content: { timestamp: 42, value: "last" } } }),
+        editsDb.setItem("__storageVersion", 1),
+      ]);
+      const summary = await accountsDatabase.getAccountEditsSummary("v1-summary");
+      expect(await editsDb.getItem("__storageVersion")).toBe(2);
+      expect(Object.keys(summary.cid)).toEqual(["nsfw", "content"]);
+      expect(summary.cid.content.authorEdit).toEqual(edits[2]);
+      expect(await editsDb.getItem("__summary")).toEqual(summary);
     });
 
     test("addAccountVote with multiple votes hits getAccountVotes loop", async () => {
@@ -1344,6 +1374,7 @@ describe("accounts-database", () => {
       expect(imported.accountEditsSummary["edit-target"].content).toEqual({
         timestamp: 2,
         value: "second edit",
+        authorEdit: accountEdits[1],
       });
 
       const exported = JSON.parse(await accountsDatabase.getExportedAccountJson(acc.id));
@@ -1520,6 +1551,12 @@ describe("accounts-database", () => {
       expect(merged.changedAccountEditsSummary.published.content).toEqual({
         timestamp: 6,
         value: "second edit",
+        authorEdit: {
+          commentCid: "published",
+          communityAddress: "board.bso",
+          content: "second edit",
+          timestamp: 6,
+        },
       });
       expect((await accountsDatabase.getAccountEdits(acc.id)).published).toHaveLength(2);
       const exported = JSON.parse(await accountsDatabase.getExportedAccountJson(acc.id));

@@ -19,6 +19,7 @@ import {
 } from "./hooks/accounts";
 
 // comments
+import { getCommentMedia, useCommentMedia } from "./hooks/comment-media";
 import {
   useComment,
   useComments,
@@ -137,6 +138,8 @@ export {
   useNotifications,
   usePubsubSubscribe,
   // comments
+  getCommentMedia,
+  useCommentMedia,
   useComment,
   useComments,
   useCrosspost,
@@ -234,6 +237,8 @@ const hooks = {
   useNotifications,
   usePubsubSubscribe,
   // comments
+  getCommentMedia,
+  useCommentMedia,
   useComment,
   useComments,
   useCrosspost,

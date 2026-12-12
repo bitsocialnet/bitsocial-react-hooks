@@ -159,7 +159,7 @@ const compactStoredCommentAuthor = (author: any) => {
   return compactAuthor && Object.keys(compactAuthor).length > 0 ? compactAuthor : undefined;
 };
 
-const compactStoredOriginalComment = (originalComment: any) => {
+export const compactStoredOriginalComment = (originalComment: any) => {
   if (!originalComment || typeof originalComment !== "object") {
     return undefined;
   }
@@ -174,6 +174,7 @@ const compactStoredOriginalComment = (originalComment: any) => {
     linkHtmlTagName: originalComment.linkHtmlTagName,
     thumbnailUrl: originalComment.thumbnailUrl,
     media: originalComment.media,
+    flairs: originalComment.flairs,
     spoiler: originalComment.spoiler,
     nsfw: originalComment.nsfw,
     deleted: originalComment.deleted,
@@ -293,7 +294,12 @@ const accountEditNonPropertyNames = new Set([
   "clientId",
   "commentCid",
   "communityAddress",
-  "communityAddress",
+  "communityName",
+  "communityPublicKey",
+  "challengeRequest",
+  "challengeAnswers",
+  "signature",
+  "protocolVersion",
   "timestamp",
 ]);
 
@@ -319,10 +325,35 @@ const normalizeAccountEditForSummary = (accountEdit: AccountEdit) => {
   return normalizedAccountEdit;
 };
 
-export const getAccountEditPropertySummary = (accountEdits: AccountEdit[] | undefined) => {
-  const accountEditPropertySummary: AccountEditsSummary[string] = {};
+// Keep only the public author-edit options. A moderation can set some of the same
+// properties, but it isn't the author's edit. Never borrow an older edit's signature.
+const getAuthorEdit = (edit: AccountEdit) => {
+  if (!edit?.commentCid || edit.commentModeration || edit.communityEdit) return;
+  const authorEdit: AccountEdit = { commentCid: edit.commentCid, timestamp: edit.timestamp };
+  for (const field of [
+    "communityAddress",
+    "communityName",
+    "communityPublicKey",
+    "content",
+    "deleted",
+    "flairs",
+    "spoiler",
+    "nsfw",
+    "reason",
+  ]) {
+    if (edit[field] !== undefined) authorEdit[field] = edit[field];
+  }
+  return authorEdit;
+};
+
+export const getAccountEditPropertySummary = (
+  accountEdits: AccountEdit[] | undefined,
+  previous?: AccountEditsSummary[string],
+) => {
+  const accountEditPropertySummary: AccountEditsSummary[string] = { ...previous };
   for (const accountEdit of accountEdits || []) {
     const normalizedAccountEdit = normalizeAccountEditForSummary(accountEdit);
+    const authorEdit = getAuthorEdit(accountEdit);
     for (const propertyName in normalizedAccountEdit) {
       if (
         (normalizedAccountEdit[propertyName] === undefined &&
@@ -333,9 +364,12 @@ export const getAccountEditPropertySummary = (accountEdits: AccountEdit[] | unde
       }
       const previousTimestamp = accountEditPropertySummary[propertyName]?.timestamp || 0;
       if ((normalizedAccountEdit.timestamp || 0) >= previousTimestamp) {
+        // Keep insertion order aligned with publication order for same-second edits.
+        delete accountEditPropertySummary[propertyName];
         accountEditPropertySummary[propertyName] = {
           timestamp: normalizedAccountEdit.timestamp,
           value: normalizedAccountEdit[propertyName],
+          ...(authorEdit?.[propertyName] !== undefined && { authorEdit }),
         };
       }
     }

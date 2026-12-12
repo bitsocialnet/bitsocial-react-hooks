@@ -95,6 +95,12 @@ Version 0.7.0 exposes the signer as `author.publicKey` and checks the normalized
 
 The NFT avatar APIs (`useAuthorAvatar` and `setAuthorAvatarsWhitelistedTokenAddresses`) are deprecated and retained for compatibility. For profile avatars, use `suggested.avatarUrl` from the verified [BSIP-14 author community](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-14.md#finding-a-profile) at the author's signer key. Discover profiles on demand and reuse cached profiles for inline avatars; see the [migration guidance](docs/reference.md#legacy-nft-avatar-apis).
 
+## Profiles, replies and media
+
+Use `useAccount()?.karmaByCommunity?.[address]` for a breakdown of votes on locally known comments. `useAuthor({ authorAddress, commentCid }).knownCommunityRoles` lists roles found in cached communities. Both depend on what this device has loaded.
+
+`useCommentMedia({ comment })` classifies the primary link and reads the thumbnail without fetching it. `useReplies` can show validated inbox replies before a page arrives. An empty nested list accepts its first replies automatically and buffers later arrivals. See the [comments reference](docs/reference.md#comments-hooks) for streaming options and optimistic edit metadata.
+
 ## Built-in Ethereum wallets
 
 New accounts derive a separate Ethereum key. Existing built-in wallets keep their address so passes stay usable. **Upgrading changes the result of the private-key helper.** Use [the account-aware wallet APIs](docs/reference.md#built-in-ethereum-wallets) for existing accounts. Never import a PKC signer seed into a wallet.
@@ -266,20 +272,35 @@ useAccountVotes({filter?: AccountPublicationsFilter, vote?: number, commentCid?:
 useAccountVote({commentCid: string}): Vote // know if you already voted on some comment
 useAccountEdits({filer: AccountPublicationsFilter}):  {accountEdits: AccountEdit[]}
 useAccountCommunities(): {accountCommunities: {[communityAddress: string]: AccountCommunity}, onlyIfCached?: boolean}
-useAccounts(): Account[]
+useAccounts(): {accounts: Account[]}
 useNotifications(): {notifications: Notification[], markAsRead: (notification?: Notification | string) => Promise<void>, markAsUnread: (notification: Notification | string) => Promise<void>, deleteNotification: (notification: Notification | string) => Promise<void>, deleteAllNotifications: () => Promise<void>}
 ```
+
+For the active account or any entry in `useAccounts().accounts`, `account.karmaByCommunity?.[communityAddress]` has the same counts and scores as `account.karma`. Each `AccountKarma` includes `upvoteCount`, `downvoteCount`, and `score` (upvotes minus downvotes), plus the corresponding post and reply fields such as `postUpvoteCount` and `replyScore`.
+
+Both calculations use the latest local vote counts for each account comment, including replies identified by `parentCid`. Missing counts contribute zero. A comment without a recorded address contributes only to the total. Different recorded addresses stay separate even if they refer to the same community. Omit the derived breakdown from editable account settings. A missing entry means there is no local history for that address.
 
 #### Comments Hooks
 
 ```
 useComment({commentCid: string, community?: CommunityIdentifier, initialComment?: Comment, onlyIfCached?: boolean, autoUpdate?: boolean}): Comment & {refresh: Function}
 useCrosspost({crosspost: Crosspost, autoUpdate?: boolean}): Comment & {isCommunityVerified: boolean, refresh: Function}
-useReplies({comment: Comment, onlyIfCached?: boolean, sortType?: string, flat?: boolean, repliesPerPage?: number, filter?: CommentsFilter, accountComments?: {newerThan: number, append?: boolean, limit?: number}}): {replies: Comment[], hasMore: boolean, loadMore: function, reset: function, updatedReplies: Comment[], bufferedReplies: Comment[], sortTypeUnavailable: boolean}
+useReplies({comment: Comment, onlyIfCached?: boolean, streamPage?: boolean, sortType?: string, flat?: boolean, repliesPerPage?: number, filter?: CommentsFilter, accountComments?: {newerThan: number, append?: boolean, limit?: number}}): {replies: Comment[], hasMore: boolean, loadMore: function, reset: function, updatedReplies: Comment[], bufferedReplies: Comment[], sortTypeUnavailable: boolean}
 useComments({commentCids: string[], onlyIfCached?: boolean, autoUpdate?: boolean}): {comments: Comment[], refresh: Function}
-useEditedComment({comment: Comment}): {editedComment: Comment | undefined}
+useEditedComment({comment: Comment}): {state: string, editedComment: Comment | undefined}
+useCommentMedia({comment?: Comment}): CommentMedia
+getCommentMedia(comment?: Comment): CommentMedia
 useValidateComment({comment: Comment, validateReplies?: boolean}): {valid: boolean}
 ```
+
+Use `useCommentMedia({ comment })` in a component or `getCommentMedia(comment)` in a formatter. Both return `{ mediaType, mediaUrl, thumbnailUrl }` for the primary link. The hook reuses the result while the link, HTML tag hint and thumbnail are unchanged. Neither API fetches a URL or creates a provider thumbnail.
+
+- HTTP, HTTPS and IPFS links with a valid CID host for IPFS are supported. Missing, malformed or unsupported links leave both `mediaType` and `mediaUrl` undefined. A valid `thumbnailUrl` can still be present.
+- The tag hint and file path identify `image`, `gif`, `video` or `audio`. Other valid links, including SVG files, are classified as `webpage`. SVG thumbnails are omitted. Apply your own display and embed policies before loading any URL.
+
+`useReplies` includes validated replies known to the selected account through notifications, even before the community page arrives. When that page loads, its copy replaces the inbox copy by CID. Dismissing a notification removes the inbox copy. A page can still contain the reply. On a nested list, omitting `streamPage` allows the first replies to fill an empty list. Once replies are visible, show `bufferedReplies.length` and call `loadMore()` for later arrivals. Pass `false` to keep an initially empty nested list stable or `true` to keep filling the page. Top-level and flat lists keep streaming.
+
+`useEditedComment` combines pending property values across edits. `editedComment.edit` describes the latest applicable author publication, with the last submitted edit winning a timestamp tie. The optimistic metadata carries no signature. Moderation alone does not create an author edit. `editedComment.original` preserves the supplied original, falls back to the raw published comment, or snapshots the unedited fields. If an already edited comment lacks either source, the original stays unknown. An unconfirmed field stops overriding the comment 20 minutes after the edit timestamp, even if no update arrives. A later matching update can still confirm it.
 
 `useComment().state` is `failed` when the comment's last load failed and nothing loaded since: `pkc-js` reported `failed` for a non-retriable error such as an invalid signature, `comment.update()` rejected, or the comment could not be created, for example because `pkc.createComment` threw. It stays `failed` through the `stopped` that follows when the failed comment is stopped, and while `pkc-js` retries a failed CommentUpdate at the community's next update, until a load succeeds. A comment that already has a CommentUpdate (`updatedAt`) stays `succeeded` when a later update fails, and a comment published less than 5 minutes ago is `failed` instead of `succeeded` when its load failed. The account's own published comment, shown from the account (it has an `index`), never becomes `failed` from a failed load, because `failed` with an `index` means its publication failed. Retriable errors, such as a gateway timeout, keep the loading state and only add to `errors`. `useComments().state` is `failed` once none of its comments is still loading and at least one failed; `error` and `errors` then hold the errors of the comments that failed, and stay empty otherwise.
 
@@ -342,11 +363,13 @@ restarts only when one of these hooks mounts, and `useFeed().reset()` fetches a 
 #### Authors Hooks
 
 ```
-useAuthor({authorAddress: string, commentCid: string}): {author: Author | undefined}
+useAuthor({authorAddress: string, commentCid: string}): {author: Author | undefined, knownCommunityRoles: KnownCommunityRole[]}
 useAuthorAddress({comment: Comment}): {authorAddress: string | undefined, shortAuthorAddress: string | undefined, authorAddressChanged: boolean}
 useAuthorComments({authorAddress: string, commentCid: string, filter?: CommentsFilter}): {authorComments: Comment[], hasMore: boolean, loadMore: Promise<void>}
 useResolvedAuthorAddress({author?: Author, cache?: boolean}): {resolvedAddress: string | undefined, nameResolver: NameResolverInfo | undefined} // supports .bso names; use {cache: false} when checking the user's own author address
 ```
+
+`knownCommunityRoles` lists `{ communityAddress, communityPublicKey?, role }` for cached communities matching the verified author key or name. A role is `owner`, `admin` or `moderator`. The newest cached record for a community wins. The role lookup starts no requests. An empty list means no roles are known here. Never use this partial list to grant permissions.
 
 ##### Legacy NFT avatar APIs
 
@@ -633,7 +656,7 @@ await post.refresh();
 // post.replies are not validated, to show replies
 const { replies, hasMore, loadMore } = useReplies({ comment: post });
 
-// only use the comment's preloaded replies plus any reply pages already cached in memory
+// use preloaded and cached pages alongside locally known replies
 // won't fetch missing reply pages; hasMore only reflects cached replies still available to load
 const cachedReplies = useReplies({ comment: post, onlyIfCached: true });
 

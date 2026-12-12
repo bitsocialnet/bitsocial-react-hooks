@@ -24,6 +24,7 @@ import {
 } from "../..";
 import commentsStore from "../../stores/comments";
 import * as accountsActions from "../../stores/accounts/accounts-actions";
+import accountsDatabase from "../../stores/accounts/accounts-database";
 import { COMMENT_MODERATION_AUTHOR_SUMMARY_KEY } from "../../stores/accounts/utils";
 import PkcJsMock, {
   PKC,
@@ -4857,24 +4858,17 @@ describe("accounts", () => {
       expect(Object.keys(rendered.result.current.editedComment.pendingEdits).length).toBe(0);
       expect(Object.keys(rendered.result.current.editedComment.failedEdits).length).toBe(1);
 
-      // edit becomes pending if comment.updatedAt is too old
+      // A stale update that arrived just after the edit cannot restart its pending window.
       let updatedComment = { ...commentsStore.getState().comments[commentCid] };
-      // make updatedAt 1 hour ago but still newer than edit time
       updatedComment.updatedAt = commentEditTimestamp + 1;
       commentsStore.setState(({ comments }) => ({
         comments: { ...comments, [commentCid]: updatedComment },
       }));
 
-      // edit is pending because the comment from store updatedAt is too old
-      await waitFor(() => rendered.result.current.editedComment?.state === "pending");
-      expect(rendered.result.current.editedComment.editedComment).not.toBe(undefined);
-      expect(rendered.result.current.editedComment.state).toBe("pending");
-      expect(rendered.result.current.editedComment.editedComment.spoiler).toBe(true);
-      expect(rendered.result.current.editedComment.pendingEdits.spoiler).toBe(true);
-      // there are no unecessary keys in editedCommentResult.[state]Edits
-      expect(Object.keys(rendered.result.current.editedComment.succeededEdits).length).toBe(0);
-      expect(Object.keys(rendered.result.current.editedComment.pendingEdits).length).toBe(1);
-      expect(Object.keys(rendered.result.current.editedComment.failedEdits).length).toBe(0);
+      await waitFor(() => rendered.result.current.comment.updatedAt === updatedComment.updatedAt);
+      expect(rendered.result.current.editedComment.state).toBe("failed");
+      expect(rendered.result.current.editedComment.failedEdits.spoiler).toBe(true);
+      expect(rendered.result.current.editedComment.pendingEdits).toEqual({});
 
       // add spoiler: true to comment
       updatedComment = { ...commentsStore.getState().comments[commentCid] };
@@ -4949,24 +4943,17 @@ describe("accounts", () => {
       expect(Object.keys(rendered.result.current.editedComment.pendingEdits).length).toBe(0);
       expect(Object.keys(rendered.result.current.editedComment.failedEdits).length).toBe(1);
 
-      // edit becomes pending if comment.updatedAt is too old
+      // A stale update that arrived just after the edit cannot restart its pending window.
       let updatedComment = { ...commentsStore.getState().comments[commentCid] };
-      // make updatedAt 1 hour ago but still newer than edit time
       updatedComment.updatedAt = commentModerationTimestamp + 1;
       commentsStore.setState(({ comments }) => ({
         comments: { ...comments, [commentCid]: updatedComment },
       }));
 
-      // edit is pending because the comment from store updatedAt is too old
-      await waitFor(() => rendered.result.current.editedComment?.state === "pending");
-      expect(rendered.result.current.editedComment.editedComment).not.toBe(undefined);
-      expect(rendered.result.current.editedComment.state).toBe("pending");
-      expect(rendered.result.current.editedComment.editedComment.locked).toBe(true);
-      expect(rendered.result.current.editedComment.pendingEdits.locked).toBe(true);
-      // there are no unecessary keys in editedCommentResult.[state]Edits
-      expect(Object.keys(rendered.result.current.editedComment.succeededEdits).length).toBe(0);
-      expect(Object.keys(rendered.result.current.editedComment.pendingEdits).length).toBe(1);
-      expect(Object.keys(rendered.result.current.editedComment.failedEdits).length).toBe(0);
+      await waitFor(() => rendered.result.current.comment.updatedAt === updatedComment.updatedAt);
+      expect(rendered.result.current.editedComment.state).toBe("failed");
+      expect(rendered.result.current.editedComment.failedEdits.locked).toBe(true);
+      expect(rendered.result.current.editedComment.pendingEdits).toEqual({});
 
       // add locked: true to comment
       updatedComment = { ...commentsStore.getState().comments[commentCid] };
@@ -5122,25 +5109,21 @@ describe("accounts", () => {
       expect(Object.keys(rendered.result.current.editedComment.pendingEdits).length).toBe(0);
       expect(Object.keys(rendered.result.current.editedComment.failedEdits).length).toBe(1);
 
-      // edit becomes pending if comment.updatedAt is too old
+      // A stale update must not reapply a purge after its pending window expired.
       let updatedComment = { ...commentsStore.getState().comments[commentCid] };
       updatedComment.updatedAt = commentModerationTimestamp + 1;
       commentsStore.setState(({ comments }) => ({
         comments: { ...comments, [commentCid]: updatedComment },
       }));
 
-      // edit is pending because the comment from store updatedAt is too old
-      await waitFor(() => rendered.result.current.editedComment?.state === "pending");
-      expect(rendered.result.current.editedComment.editedComment).not.toBe(undefined);
-      expect(rendered.result.current.editedComment.state).toBe("pending");
-      expect(rendered.result.current.editedComment.editedComment.purged).toBe(true);
-      expect(rendered.result.current.editedComment.editedComment.commentModeration?.purged).toBe(
-        true,
-      );
-      expect(rendered.result.current.editedComment.pendingEdits.purged).toBe(true);
-      expect(Object.keys(rendered.result.current.editedComment.succeededEdits).length).toBe(0);
-      expect(Object.keys(rendered.result.current.editedComment.pendingEdits).length).toBe(1);
-      expect(Object.keys(rendered.result.current.editedComment.failedEdits).length).toBe(0);
+      await waitFor(() => rendered.result.current.comment.updatedAt === updatedComment.updatedAt);
+      expect(rendered.result.current.editedComment.state).toBe("failed");
+      expect(rendered.result.current.editedComment.editedComment.purged).toBeUndefined();
+      expect(
+        rendered.result.current.editedComment.editedComment.commentModeration?.purged,
+      ).toBeUndefined();
+      expect(rendered.result.current.editedComment.failedEdits.purged).toBe(true);
+      expect(rendered.result.current.editedComment.pendingEdits).toEqual({});
 
       // add purged: true to comment
       updatedComment = { ...commentsStore.getState().comments[commentCid] };
@@ -5316,6 +5299,136 @@ describe("accounts", () => {
     });
   });
 
+  describe("optimistic author edit metadata", () => {
+    beforeEach(async () => {
+      await testUtils.resetDatabasesAndStores();
+    });
+
+    const target = { communityAddress: "test.bso", commentCid: "edited-cid" };
+    const comment = {
+      cid: target.commentCid,
+      communityAddress: target.communityAddress,
+      content: "initial",
+    };
+    const loadSummaries = async (edits: any[]) => {
+      const id = accountsStore.getState().activeAccountId!;
+      for (const edit of edits) await accountsDatabase.addAccountEdit(id, { ...target, ...edit });
+      await testUtils.resetStores();
+      expect(accountsStore.getState().accountsEditsLoaded[id]).toBe(false);
+      return id;
+    };
+
+    test("the last pending publication supplies edit while all pending fields are shown", async () => {
+      const timestamp = Math.floor(Date.now() / 1000);
+      const latest = { content: "latest", reason: "typo", timestamp };
+      const id = await loadSummaries([
+        { content: "first", timestamp },
+        { spoiler: true, timestamp },
+        latest,
+        { commentModeration: { locked: true }, timestamp: timestamp + 1 },
+      ]);
+      const original = Object.freeze({ content: "signed", title: "title" });
+      const previous = Object.freeze({
+        timestamp: timestamp - 10,
+        content: "initial",
+        signature: { signature: "old" },
+      });
+      const live = Object.freeze({
+        ...comment,
+        original,
+        edit: previous,
+        reason: "moderator's reason",
+      });
+      const rendered = renderHook(() => useEditedComment({ comment: live }));
+      const result = rendered.result.current;
+      expect(result.state).toBe("pending");
+      expect(result.editedComment).toMatchObject({
+        content: "latest",
+        spoiler: true,
+        locked: true,
+        reason: "moderator's reason",
+      });
+      expect(result.editedComment?.edit).toEqual({ ...target, ...latest });
+      expect(result.editedComment?.original).toBe(original);
+      expect(live.edit).toBe(previous);
+      expect(accountsStore.getState().accountsEditsLoaded[id]).toBe(false);
+    });
+
+    test("a moderation alone never invents an author edit or original", async () => {
+      await loadSummaries([
+        { timestamp: Math.floor(Date.now() / 1000), commentModeration: { spoiler: true } },
+      ]);
+      const rendered = renderHook(() => useEditedComment({ comment }));
+      expect(rendered.result.current.editedComment?.spoiler).toBe(true);
+      expect(rendered.result.current.editedComment?.edit).toBeUndefined();
+      expect(rendered.result.current.editedComment?.original).toBeUndefined();
+    });
+
+    test("a first author edit snapshots the unedited comment and defers to signed metadata on success", async () => {
+      const timestamp = Math.floor(Date.now() / 1000);
+      const edit = { ...target, timestamp, content: "changed", reason: "typo" };
+      await loadSummaries([edit]);
+      const rendered = renderHook((live: any = comment) => useEditedComment({ comment: live }));
+      expect(rendered.result.current.editedComment?.original).toEqual(comment);
+      expect(rendered.result.current.editedComment?.edit).toEqual(edit);
+
+      // An older edit may be available without either original or raw.comment.
+      rendered.rerender({ ...comment, edit: { timestamp: timestamp - 1, content: "initial" } });
+      expect(rendered.result.current.editedComment?.original).toBeUndefined();
+      const signedEdit = { ...edit, signature: { signature: "verified" } };
+      rendered.rerender({
+        ...comment,
+        updatedAt: timestamp,
+        content: edit.content,
+        edit: signedEdit,
+      });
+      expect(rendered.result.current.state).toBe("succeeded");
+      expect(rendered.result.current.editedComment?.edit).toBe(signedEdit);
+      expect(rendered.result.current.succeededEdits.reason).toBe(edit.reason);
+    });
+
+    test("a terminal rejection restores the previous author edit even with cold history", async () => {
+      const previous = {
+        ...target,
+        timestamp: Math.floor(Date.now() / 1000) - 10,
+        content: "previous",
+      };
+      const id = await loadSummaries([previous]);
+      const signed = { content: "signed", timestamp: previous.timestamp - 20 };
+      const live = { ...comment, raw: { comment: signed } };
+      const rendered = renderHook(() => useEditedComment({ comment: live }));
+      const pkc = accountsStore.getState().accounts[id].pkc;
+      const publication = await pkc.createCommentEdit(target);
+      vi.spyOn(publication, "publish").mockResolvedValue(undefined);
+      const create = vi.spyOn(pkc, "createCommentEdit").mockResolvedValueOnce(publication);
+      try {
+        await act(async () => {
+          await accountsActions.publishCommentEdit({
+            ...target,
+            content: "rejected",
+            onChallenge: vi.fn(),
+            onChallengeVerification: vi.fn(),
+          });
+        });
+        expect(rendered.result.current.editedComment?.edit.content).toBe("rejected");
+        expect(rendered.result.current.editedComment?.original).toBe(signed);
+        await act(async () => {
+          publication.emit("challengeverification", {
+            challengeSuccess: false,
+            challengeErrors: { edit: "rejected" },
+          });
+        });
+        await vi.waitFor(() =>
+          expect(rendered.result.current.editedComment?.edit).toEqual(previous),
+        );
+        expect(rendered.result.current.editedComment?.content).toBe("previous");
+        expect(accountsStore.getState().accountsEditsLoaded[id]).toBe(false);
+      } finally {
+        create.mockRestore();
+      }
+    });
+  });
+
   describe("coverage edge cases", () => {
     beforeEach(async () => {
       await testUtils.resetDatabasesAndStores();
@@ -5424,38 +5537,55 @@ describe("accounts", () => {
       expect(rendered.result.current.state).toBe("unedited");
     });
 
-    test("useEditedComment turns a stale pending edit failed without another render", async () => {
-      const commentCid = "stalled edit cid";
-      const comment = { cid: commentCid, communityAddress: "test.bso" };
-      const renderedAccount = renderHook(() => useAccount());
-      await testUtils.createWaitFor(renderedAccount)(() => renderedAccount.result.current?.id);
-      vi.useFakeTimers();
-      try {
-        // pending for 30 more seconds, and the comment never receives an update
-        const timestamp = Math.round(Date.now() / 1000) - (20 * 60 - 30);
-        accountsStore.setState((state: any) => {
-          const accountId = state.activeAccountId || Object.keys(state.accounts)[0];
-          return {
-            ...state,
-            accountsEdits: {
-              ...state.accountsEdits,
-              [accountId]: { [commentCid]: [{ timestamp, commentCid, spoiler: true }] },
-            },
+    test.each([
+      ["no update", undefined],
+      ["an update before the edit", -1],
+      ["an update just after the edit", 1],
+    ] as const)(
+      "useEditedComment expires with %s and accepts a later success",
+      async (_, offset) => {
+        const commentCid = "stalled edit cid";
+        const renderedAccount = renderHook(() => useAccount());
+        await testUtils.createWaitFor(renderedAccount)(() => renderedAccount.result.current?.id);
+        vi.useFakeTimers();
+        try {
+          // No store changes during the final 30 seconds of the pending window.
+          const timestamp = Math.round(Date.now() / 1000) - (20 * 60 - 30);
+          const comment = {
+            cid: commentCid,
+            communityAddress: "test.bso",
+            updatedAt: offset === undefined ? undefined : timestamp + offset,
           };
-        });
-        const rendered = renderHook(() => useEditedComment({ comment }));
-        expect(rendered.result.current.state).toBe("pending");
+          accountsStore.setState((state: any) => {
+            const accountId = state.activeAccountId || Object.keys(state.accounts)[0];
+            return {
+              ...state,
+              accountsEdits: {
+                ...state.accountsEdits,
+                [accountId]: { [commentCid]: [{ timestamp, commentCid, spoiler: true }] },
+              },
+            };
+          });
+          const rendered = renderHook((current = comment) =>
+            useEditedComment({ comment: current }),
+          );
+          expect(rendered.result.current.state).toBe("pending");
 
-        await act(async () => {
-          vi.advanceTimersByTime(31 * 1000);
-        });
+          await act(async () => {
+            vi.advanceTimersByTime(31 * 1000);
+          });
 
-        expect(rendered.result.current.state).toBe("failed");
-        expect(rendered.result.current.failedEdits.spoiler).toBe(true);
-      } finally {
-        vi.useRealTimers();
-      }
-    });
+          expect(rendered.result.current.state).toBe("failed");
+          expect(rendered.result.current.failedEdits.spoiler).toBe(true);
+          expect(rendered.result.current.editedComment?.spoiler).toBeUndefined();
+          rendered.rerender({ ...comment, updatedAt: timestamp + 1201, spoiler: true });
+          expect(rendered.result.current.state).toBe("succeeded");
+          expect(rendered.result.current.succeededEdits.spoiler).toBe(true);
+        } finally {
+          vi.useRealTimers();
+        }
+      },
+    );
 
     test("useEditedComment with commentEdit that has commentModeration merges", async () => {
       const rendered = renderHook<any, any>((commentCid?: any) => {

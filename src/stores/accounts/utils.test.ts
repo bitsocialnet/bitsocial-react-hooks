@@ -353,10 +353,32 @@ describe("accountsStore utils", () => {
           communityEdit: { title: "edited title" },
         },
       ] as any);
-      expect(summary.spoiler).toEqual({ timestamp: 15, value: true });
+      expect(summary.spoiler).toEqual({
+        timestamp: 15,
+        value: true,
+        authorEdit: { commentCid: "cid-1", timestamp: 15, spoiler: true },
+      });
       expect(summary.removed).toEqual({ timestamp: 20, value: true });
       expect(summary.title).toEqual({ timestamp: 25, value: "edited title" });
       expect((summary as any).author).toBeUndefined();
+    });
+
+    test("only author publications contribute edit metadata, even for shared moderation fields", () => {
+      const authorEdit = { commentCid: "cid", timestamp: 10, content: "new", spoiler: true };
+      const summary = utils.getAccountEditPropertySummary([
+        {
+          ...authorEdit,
+          signer: { privateKey: "private" },
+          clientId: "local",
+          signature: { signature: "not for this projection" },
+          challengeRequest: { challengeAnswers: ["answer"] },
+        },
+        { commentCid: "cid", timestamp: 11, commentModeration: { spoiler: false } },
+      ]);
+      expect(summary).toEqual({
+        content: { timestamp: 10, value: "new", authorEdit },
+        spoiler: { timestamp: 11, value: false },
+      });
     });
 
     test("getAccountEditPropertySummary preserves comment moderation author ban edits", () => {

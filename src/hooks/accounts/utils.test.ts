@@ -309,6 +309,46 @@ describe("accounts utils", () => {
   });
 
   describe("useAccountWithCalculatedProperties", () => {
+    test("groups local posts and replies by address and replaces counts on update", () => {
+      const account = { id: "a" };
+      const post = {
+        accountId: "a",
+        index: 0,
+        communityAddress: "one",
+        upvoteCount: 5,
+        downvoteCount: 1,
+      };
+      const reply = { ...post, index: 1, parentCid: "post", upvoteCount: 1, downvoteCount: 3 };
+      const other = { ...post, index: 2, communityAddress: "two" };
+      const pending = { accountId: "a", index: 3, communityAddress: "pending" };
+      const unknown = { ...post, index: 4, communityAddress: undefined };
+      let comments = [post, reply, other, pending, unknown];
+      const { result, rerender } = renderHook(() =>
+        useAccountWithCalculatedProperties(account, comments, {}),
+      );
+      const first = result.current!;
+      expect(first.karma).toMatchObject({ score: 10, postScore: 12, replyScore: -2 });
+      expect(Object.keys(first.karmaByCommunity)).toEqual(["one", "two", "pending"]);
+      expect(first.karmaByCommunity.one).toEqual({
+        postUpvoteCount: 5,
+        postDownvoteCount: 1,
+        postScore: 4,
+        replyUpvoteCount: 1,
+        replyDownvoteCount: 3,
+        replyScore: -2,
+        upvoteCount: 6,
+        downvoteCount: 4,
+        score: 2,
+      });
+      expect(first.karmaByCommunity.two.score).toBe(4);
+      expect(first.karmaByCommunity.pending.score).toBe(0);
+      comments = [{ ...post, upvoteCount: 8 }, reply, other, pending, unknown];
+      rerender();
+      expect(result.current?.karmaByCommunity.one.score).toBe(5);
+      expect(result.current?.karma.score).toBe(13);
+      expect(first.karmaByCommunity.one.score).toBe(2);
+    });
+
     test("returns undefined when account undefined", () => {
       const { result } = renderHook(() => useAccountWithCalculatedProperties(undefined, [], {}));
       expect(result.current).toBeUndefined();
@@ -333,6 +373,19 @@ describe("accounts utils", () => {
   });
 
   describe("useAccountsWithCalculatedProperties", () => {
+    test("keeps karma per account and safely handles arbitrary community keys", () => {
+      const accounts = { a: { id: "a" }, b: { id: "b" } };
+      const comments = {
+        a: [{ accountId: "a", index: 0, communityAddress: "__proto__", upvoteCount: 2 }],
+        b: [],
+      };
+      const { result } = renderHook(() =>
+        useAccountsWithCalculatedProperties(accounts, comments, {}),
+      );
+      expect(result.current?.a.karmaByCommunity?.["__proto__"].score).toBe(2);
+      expect(result.current?.b.karmaByCommunity).toEqual({});
+    });
+
     test("returns undefined when accounts undefined", () => {
       const { result } = renderHook(() => useAccountsWithCalculatedProperties(undefined, {}, {}));
       expect(result.current).toBeUndefined();
