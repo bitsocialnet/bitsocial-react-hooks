@@ -613,7 +613,9 @@ describe("authors", () => {
       },
     );
 
-    test("get multiple pages until no more previous comment", async () => {
+    // The five pages require 110 sequential mock fetches. Keep each wait bounded
+    // to five seconds, but give the whole traversal more time under coverage.
+    test("get multiple pages until no more previous comment", { timeout: 15_000 }, async () => {
       // mock the correct author address on the comment
       const commentToGet = PKC.prototype.commentToGet;
       // the author only has 110 comments
@@ -665,7 +667,8 @@ describe("authors", () => {
 
       // change commentCid to lastCommentCid, should do nothing
       rendered.rerender({ commentCid: "other comment cid", authorAddress: "author.bso" });
-      await new Promise((r) => setTimeout(r, 500));
+      await waitFor(() => commentsStore.getState().comments["other comment cid"]?.updatedAt);
+      expect(commentsStore.getState().comments["other comment cid"]?.updatedAt).toBeDefined();
       expect(rendered.result.current.authorComments.length).toBe(commentsPerPage * 3);
       expect(rendered.result.current.hasMore).toBe(true);
 
