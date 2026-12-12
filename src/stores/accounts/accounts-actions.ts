@@ -890,6 +890,12 @@ export const setAccount = async (account: Account) => {
     `cannot set account with account.id '${account.id}' id does not exist in database`,
   );
   const snapshot = accountsDatabase.getAccountSnapshot(accounts[account.id]);
+  // Earlier optimistic writes must settle before we compare against local state. A rollback
+  // from one of them is not a newer edit to replay over this save.
+  const earlierWrites = Array.from(
+    pendingAccountFields.get(account.id)?.values() ?? [],
+    (field) => field.latestWrite,
+  );
 
   const queue: AccountSaveQueue = setAccountMutations.get(account.id) ?? {
     pending: Promise.resolve(),
@@ -897,6 +903,7 @@ export const setAccount = async (account: Account) => {
   const saving = queue.pending
     .catch(() => {})
     .then(async () => {
+      if (earlierWrites.length) await Promise.allSettled(earlierWrites);
       // Saved-comment actions publish their local result after persistence; let prior ones finish
       // before taking the local reconciliation snapshot.
       while (savedCommentMutationQueues.has(account.id)) {
@@ -1343,6 +1350,7 @@ export const exportCommunity = async (
 };
 
 type PendingAccountField = {
+  latestWrite: Promise<Account | null>;
   durableValue: any;
   localValue: any;
   updates: Array<(value: any) => any>;
@@ -1357,12 +1365,23 @@ const persistAccountField = async (
   field: string,
   update: (storedValue: any) => any,
 ) => {
+  const latestWrite = accountsDatabase.updateAccount(account.id, (storedAccount) => ({
+    ...storedAccount,
+    [field]: update(storedAccount[field]),
+  }));
   let fields = pendingAccountFields.get(account.id);
   if (!fields) pendingAccountFields.set(account.id, (fields = new Map()));
   let pending = fields.get(field);
   if (!pending) {
-    pending = { durableValue: account[field], localValue: account[field], updates: [] };
+    pending = {
+      durableValue: account[field],
+      localValue: account[field],
+      updates: [],
+      latestWrite,
+    };
     fields.set(field, pending);
+  } else {
+    pending.latestWrite = latestWrite;
   }
   pending.updates.push(update);
   pending.localValue = updatedAccount[field];
@@ -1370,10 +1389,7 @@ const persistAccountField = async (
     accounts: { ...accounts, [account.id]: updatedAccount },
   }));
   try {
-    const storedAccount = await accountsDatabase.updateAccount(account.id, (storedAccount) => ({
-      ...storedAccount,
-      [field]: update(storedAccount[field]),
-    }));
+    const storedAccount = await latestWrite;
     pending.durableValue = storedAccount![field];
   } finally {
     pending.updates.splice(pending.updates.indexOf(update), 1);
@@ -1420,8 +1436,14 @@ export const subscribe = async (communityAddress: string, accountName?: string) 
 
   const updatedAccount: Account = { ...account, subscriptions };
   log("accountsActions.subscribe", { accountId: updatedAccount.id, communityAddress });
-  await persistAccountField(account, updatedAccount, "subscriptions", (current: string[] = []) =>
-    current.includes(communityAddress) ? current : [...current, communityAddress],
+  await persistAccountField(
+    account,
+    updatedAccount,
+    "subscriptions",
+    (current: string[] | null) => {
+      const list = current ?? [];
+      return list.includes(communityAddress) ? list : [...list, communityAddress];
+    },
   );
 };
 
@@ -1454,8 +1476,8 @@ export const unsubscribe = async (communityAddress: string, accountName?: string
 
   const updatedAccount: Account = { ...account, subscriptions };
   log("accountsActions.unsubscribe", { accountId: updatedAccount.id, communityAddress });
-  await persistAccountField(account, updatedAccount, "subscriptions", (current: string[] = []) =>
-    current.filter((address) => address !== communityAddress),
+  await persistAccountField(account, updatedAccount, "subscriptions", (current: string[] | null) =>
+    (current ?? []).filter((address) => address !== communityAddress),
   );
 };
 
@@ -3289,39 +3311,25 @@ export const deleteCommunity = async (communityAddress: string, accountName?: st
     deletedCommunity?.name,
     deletedCommunity?.publicKey,
   ]);
-  // a saveComment still writing has the database ahead of the store: let it merge first, or the
-  // store snapshot written below drops its saved comment
-  while (savedCommentMutationQueues.has(account.id)) {
-    await savedCommentMutationQueues.get(account.id)?.catch(() => {});
+  for (const identifier of deletedIdentifiers) {
+    if (identifier) accountsActionsInternal.cancelPendingRoleUpdate(account.id, identifier);
   }
-  // the account was deleted while the community was: writing it would restore its record
-  if (isAccountDeleted(account.id)) {
-    return;
-  }
-  let updatedAccount: Account | undefined;
-  accountsStore.setState(({ accounts }) => {
-    const currentAccount = accounts[account.id];
-    const addressesToRemove = Object.keys(currentAccount?.communities || {}).filter((address) =>
+  if (isAccountDeleted(account.id)) return;
+
+  const removeCommunity = (current: Account) => {
+    const addresses = Object.keys(current.communities || {}).filter((address) =>
       deletedIdentifiers.has(address),
     );
-    if (!addressesToRemove.length) {
-      return {};
-    }
-    const communities = { ...currentAccount.communities };
-    for (const address of addressesToRemove) {
-      delete communities[address];
-    }
-    updatedAccount = { ...currentAccount, communities };
-    return { accounts: { ...accounts, [account.id]: updatedAccount } };
+    if (!addresses.length) return;
+    const communities = { ...current.communities };
+    for (const address of addresses) delete communities[address];
+    return { ...current, communities };
+  };
+  accountsStore.setState(({ accounts }) => {
+    const updated = accounts[account.id] && removeCommunity(accounts[account.id]);
+    return updated ? { accounts: { ...accounts, [account.id]: updated } } : {};
   });
-  if (updatedAccount) {
-    await accountsDatabase.updateAccount(account.id, (storedAccount) => {
-      const communities = { ...storedAccount.communities };
-      for (const identifier of deletedIdentifiers) {
-        if (identifier) delete communities[identifier];
-      }
-      return { ...storedAccount, communities };
-    });
-  }
+  // Another tab may have discovered a role missing from this tab's snapshot.
+  await accountsDatabase.updateAccount(account.id, removeCommunity);
   log("accountsActions.deleteCommunity", { communityAddress });
 };

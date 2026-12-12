@@ -1304,7 +1304,13 @@ export const deleteAllNotifications = async (account: Account) => {
 };
 
 // Resolve only domain-keyed roles. A later update may arrive while the name is resolving.
-const pendingRoleUpdates = new Map<string, Set<string>>();
+type RoleUpdate = Map<string, "resolving" | "saving">;
+const pendingRoleUpdates = new Map<string, RoleUpdate>();
+
+export const cancelPendingRoleUpdate = (accountId: string, address: string) => {
+  pendingRoleUpdates.get(address)?.delete(accountId);
+};
+
 export const addCommunityRoleToAccountsCommunities = async (community: Community) => {
   if (!community) return;
   const { accounts } = accountsStore.getState();
@@ -1312,8 +1318,12 @@ export const addCommunityRoleToAccountsCommunities = async (community: Community
   const address = community.address;
   // A newer update supersedes pending lookups, but it may see a role that only exists
   // in memory. Carry those account IDs forward so the latest update finishes the save.
-  const pendingWrites = new Set(pendingRoleUpdates.get(address));
-  pendingRoleUpdates.set(address, pendingWrites);
+  const previous = pendingRoleUpdates.get(address);
+  const pending: RoleUpdate = new Map();
+  for (const id of Object.keys(accounts)) pending.set(id, previous?.get(id) ?? "resolving");
+  pendingRoleUpdates.set(address, pending);
+  const isPending = (accountId: string) =>
+    pendingRoleUpdates.get(address) === pending && pending.has(accountId);
   const storedCommunity = findLoadedCommentCommunity(
     { communityAddress: address },
     communitiesStore.getState().communities,
@@ -1324,7 +1334,7 @@ export const addCommunityRoleToAccountsCommunities = async (community: Community
       role: await resolveAccountRole(account, community),
     })),
   );
-  if (pendingRoleUpdates.get(address) !== pendingWrites) return;
+  if (pendingRoleUpdates.get(address) !== pending) return;
   if (
     storedCommunity &&
     !findLoadedCommentCommunity(
@@ -1342,21 +1352,15 @@ export const addCommunityRoleToAccountsCommunities = async (community: Community
   const persistRole = async ({ account, role }: (typeof roles)[number]) => {
     // Recheck the durable identity inside the transaction. Only resolve a different
     // name outside the transaction, then compare again before committing the role.
-    while (pendingRoleUpdates.get(address) === pendingWrites) {
+    while (isPending(account.id)) {
       const stored = await accountsDatabase.updateAccount(account.id, (current) => {
-        if (pendingRoleUpdates.get(address) !== pendingWrites || !sameIdentity(account, current))
-          return;
+        if (!isPending(account.id) || !sameIdentity(account, current)) return;
         const communities = { ...current.communities };
         if (role) communities[address] = { ...communities[address], role };
         else delete communities[address];
         return { ...current, communities };
       });
-      if (
-        !stored ||
-        sameIdentity(account, stored) ||
-        pendingRoleUpdates.get(address) !== pendingWrites
-      )
-        return;
+      if (!stored || sameIdentity(account, stored) || !isPending(account.id)) return;
       account = { ...stored, pkc: account.pkc };
       role = await resolveAccountRole(account, community);
     }
@@ -1367,7 +1371,7 @@ export const addCommunityRoleToAccountsCommunities = async (community: Community
     let changed = false;
     for (const { account, role } of roles) {
       const current = state.accounts[account.id];
-      if (!current || !sameIdentity(current, account)) continue;
+      if (!current || !isPending(account.id) || !sameIdentity(current, account)) continue;
       const previous = current.communities[address];
       const roleChanged = role ? previous?.role?.role !== role.role : !!previous;
       if (roleChanged) {
@@ -1376,9 +1380,9 @@ export const addCommunityRoleToAccountsCommunities = async (community: Community
         else delete communities[address];
         changed = true;
         nextAccounts[account.id] = { ...current, communities };
-        pendingWrites.add(account.id);
+        pending.set(account.id, "saving");
       }
-      if (!pendingWrites.has(account.id)) continue;
+      if (pending.get(account.id) !== "saving") continue;
       writes.push(
         persistRole({ account, role }).catch((error) =>
           log.error("saving account community role failed", {
@@ -1391,5 +1395,5 @@ export const addCommunityRoleToAccountsCommunities = async (community: Community
     return changed ? { accounts: nextAccounts } : state;
   });
   await Promise.all(writes);
-  if (pendingRoleUpdates.get(address) === pendingWrites) pendingRoleUpdates.delete(address);
+  if (pendingRoleUpdates.get(address) === pending) pendingRoleUpdates.delete(address);
 };

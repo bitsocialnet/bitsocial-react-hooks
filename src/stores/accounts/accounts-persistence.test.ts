@@ -5,6 +5,7 @@ import * as accountsActions from "./accounts-actions";
 import * as accountsActionsInternal from "./accounts-actions-internal";
 import accountsDatabase from "./accounts-database";
 import accountsStore from "./accounts-store";
+import communitiesStore from "../communities";
 
 const currentAccount = () => {
   const { accounts, activeAccountId } = accountsStore.getState();
@@ -221,6 +222,88 @@ describe("account mutations from stale tabs", () => {
     });
     await accountsActions.setAccount({ ...account, mediaIpfsGatewayUrl: "https://changed.test" });
     expect(accountsStore.getState().accounts[account.id]).toBeUndefined();
+  });
+
+  test("a failed subscription cannot roll back a later explicit replacement", async () => {
+    let fail!: (error: Error) => void;
+    const write = new Promise<never>((_, reject) => {
+      fail = reject;
+    });
+    const setItem = vi
+      .spyOn(accountsDatabase.accountsDatabase, "setItem")
+      .mockReturnValueOnce(write);
+    const subscription = accountsActions.subscribe("a.bso");
+    const result = expect(subscription).rejects.toThrow("disk full");
+    const replacement = accountsActions.setAccount({
+      ...currentAccount(),
+      subscriptions: ["b.bso"],
+    });
+    await vi.waitFor(() => expect(setItem).toHaveBeenCalled());
+    fail(Error("disk full"));
+    await Promise.all([result, replacement]);
+    expect((await storedAccount()).subscriptions).toEqual(["b.bso"]);
+    expect(currentAccount().subscriptions).toEqual(["b.bso"]);
+    await accountsActions.unsubscribe("b.bso");
+  });
+
+  test("subscription changes tolerate a null list in an imported record", async () => {
+    const account = await storedAccount();
+    const clear = () =>
+      accountsDatabase.accountsDatabase.setItem(account.id, { ...account, subscriptions: null });
+    await clear();
+    await accountsActions.subscribe("a.bso");
+    expect((await storedAccount()).subscriptions).toEqual(["a.bso"]);
+    await clear();
+    await accountsActions.unsubscribe("a.bso");
+    expect((await storedAccount()).subscriptions).toEqual([]);
+  });
+
+  test("deletion removes a role known only to the other tab", async () => {
+    const local = currentAccount();
+    const role = { role: { role: "moderator" } } as const;
+    await accountsActions.setAccount({
+      ...local,
+      communities: { "removed.bso": role, "kept.bso": role },
+    });
+    restoreAccountSnapshot(local);
+    await accountsActions.deleteCommunity("removed.bso");
+    expect((await storedAccount()).communities).toEqual({ "kept.bso": role });
+  });
+
+  test("deleting a community stops a pending role retry under its public key", async () => {
+    const local = currentAccount();
+    await accountsActions.setAccount({
+      ...local,
+      author: { ...local.author, name: "changed.bso" },
+    });
+    restoreAccountSnapshot(local);
+    const community = { address: "music.bso", name: "music.bso", publicKey: "music-key" };
+    communitiesStore.setState(({ communities }) => ({
+      communities: { ...communities, [community.address]: community as any },
+    }));
+    let resolve!: (result: any) => void;
+    const lookup = vi.spyOn(local.pkc, "resolveAuthorName").mockImplementation(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    const discovering = accountsActionsInternal.addCommunityRoleToAccountsCommunities({
+      address: community.publicKey,
+      roles: {
+        [local.author.publicKey]: { role: "moderator" },
+        "changed.bso": { role: "owner" },
+      },
+    } as any);
+    try {
+      await vi.waitFor(() => expect(lookup).toHaveBeenCalled());
+      await accountsActions.deleteCommunity(community.address);
+    } finally {
+      resolve?.({ resolvedAuthorName: local.author.publicKey });
+      await discovering;
+    }
+    expect(currentAccount().communities[community.publicKey]).toBeUndefined();
+    expect((await storedAccount()).communities[community.publicKey]).toBeUndefined();
   });
 
   test("two failed optimistic subscriptions leave neither subscription behind", async () => {
