@@ -7,10 +7,11 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
         step((generator = generator.apply(thisArg, _arguments || [])).next());
     });
 };
+import { getLogErrorCode } from "../../lib/log-tags.js";
 import { useEffect, useState } from "react";
 import { useAccount } from "../accounts/index.js";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:authors:hooks");
+const log = Logger({ namespace: "bitsocial-react-hooks:authors:hooks" });
 import assert from "../../lib/assert.js";
 import { getNftMetadataUrl, getNftImageUrl, getNftOwner } from "../../lib/chain/index.js";
 import { getChainProviders } from "../../lib/pkc-compat.js";
@@ -60,10 +61,9 @@ export function useNftMetadataUrl(nft, accountName) {
                     setResult({ inputs: getNftMetadataUrlArgs, error });
                 }
                 log.error("useNftMetadataUrl getNftMetadataUrl error", {
-                    nft,
-                    ipfsGatewayUrl,
-                    chainProviders,
-                    error,
+                    chainTicker: nft.chainTicker,
+                    address: nft.address,
+                    errorCode: getLogErrorCode(error),
                 });
             }
         }))();
@@ -106,7 +106,7 @@ export function useNftImageUrl(nftMetadataUrl, accountName) {
                 if (!cancelled) {
                     setResult({ inputs, error });
                 }
-                log.error("useNftImageUrl getNftImageUrl error", { nftMetadataUrl, ipfsGatewayUrl, error });
+                log.error("useNftImageUrl getNftImageUrl error", { errorCode: getLogErrorCode(error) });
             }
         }))();
         return () => {
@@ -144,9 +144,8 @@ export function useVerifiedAuthorAvatarSignature(author, accountName) {
                     setResult({ inputs, error });
                 }
                 log.error("useVerifiedAuthorAvatarSignature verifyAuthorAvatarSignature error", {
-                    author,
-                    chainProviders,
-                    error,
+                    authorAddress: author.address,
+                    errorCode: getLogErrorCode(error),
                 });
             }
         }))();

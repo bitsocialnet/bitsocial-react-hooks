@@ -851,6 +851,10 @@ export type AuthorsComments = {
 };
 export type AuthorCommentsOptions = {
     authorAddress: string;
+    namedIdentity?: {
+        name: string;
+        publicKey: string;
+    };
     pageNumber: number;
     filter?: CommentsFilter;
     accountId: string;

@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:states:hooks");
+const log = Logger({ namespace: "bitsocial-react-hooks:states:hooks" });
 import assert from "../lib/assert.js";
 import validator from "../lib/validator.js";
 import { getPageRpcClients } from "../lib/pkc-compat.js";
@@ -8,6 +8,21 @@ import { useCommunities } from "./communities.js";
 import { communityPostsCacheExpired } from "../lib/utils/index.js";
 // TODO: implement getting peers
 const peers = {};
+const forEachActivePageClient = (source, visit) => {
+    var _a;
+    for (const pages of [source.posts, source.modQueue, source.replies]) {
+        for (const clientType in pages === null || pages === void 0 ? void 0 : pages.clients) {
+            for (const sortType in pages.clients[clientType]) {
+                const clients = pages.clients[clientType][sortType];
+                for (const url in clients) {
+                    const state = (_a = clients[url]) === null || _a === void 0 ? void 0 : _a.state;
+                    if (state && state !== "stopped")
+                        visit(`${state}-page-${sortType}`, url);
+                }
+            }
+        }
+    }
+};
 /**
  * @param comment - The comment to get the states from
  * @param community - The community to get the states from
@@ -68,30 +83,11 @@ export function useClientsStates(options) {
                 addState((_g = clients.nameResolvers[resolverKey]) === null || _g === void 0 ? void 0 : _g.state, resolverKey);
             }
         }
-        // find community pages and comment replies pages states
-        const pages = (commentOrCommunity === null || commentOrCommunity === void 0 ? void 0 : commentOrCommunity.posts) || (commentOrCommunity === null || commentOrCommunity === void 0 ? void 0 : commentOrCommunity.replies);
-        if (pages) {
-            for (const clientType in pages.clients) {
-                for (const sortType in pages.clients[clientType]) {
-                    for (const clientUrl in pages.clients[clientType][sortType]) {
-                        let state = pages.clients[clientType][sortType][clientUrl].state;
-                        if (state === "stopped") {
-                            continue;
-                        }
-                        state += `-page-${sortType}`;
-                        if (!states[state]) {
-                            states[state] = [];
-                        }
-                        states[state].push(clientUrl);
-                    }
-                }
-            }
-        }
+        forEachActivePageClient(commentOrCommunity, addState);
         log("useClientsStates", {
             communityAddress: commentOrCommunity === null || commentOrCommunity === void 0 ? void 0 : commentOrCommunity.address,
             commentCid: commentOrCommunity === null || commentOrCommunity === void 0 ? void 0 : commentOrCommunity.cid,
-            states,
-            commentOrCommunity,
+            activeStates: Object.keys(states),
         });
         return states;
     }, [commentOrCommunity]);
@@ -119,7 +115,6 @@ export function useCommunitiesStates(options) {
     });
     const { communities } = useCommunities({ communities: communitiesInput });
     const states = useMemo(() => {
-        var _a;
         const states = {};
         for (const community of communities) {
             if (!(community === null || community === void 0 ? void 0 : community.updatingState)) {
@@ -162,30 +157,12 @@ export function useCommunitiesStates(options) {
                     }
                 }
             }
-            // find community pages states and client urls
-            const pagesClientsUrls = {};
-            for (const clientType in (_a = community === null || community === void 0 ? void 0 : community.posts) === null || _a === void 0 ? void 0 : _a.clients) {
-                for (const sortType in community.posts.clients[clientType]) {
-                    for (const clientUrl in community.posts.clients[clientType][sortType]) {
-                        let state = community.posts.clients[clientType][sortType][clientUrl].state;
-                        if (state !== "stopped") {
-                            state += `-page-${sortType}`;
-                            if (!pagesClientsUrls[state]) {
-                                pagesClientsUrls[state] = [];
-                            }
-                            pagesClientsUrls[state].push(clientUrl);
-                        }
-                    }
-                }
-            }
-            // add communityAddresses and clientUrls
-            for (const pagesState in pagesClientsUrls) {
-                if (!states[pagesState]) {
-                    states[pagesState] = { communityAddresses: new Set(), clientUrls: new Set() };
-                }
-                states[pagesState].communityAddresses.add(community.address);
-                pagesClientsUrls[pagesState].forEach((clientUrl) => states[pagesState].clientUrls.add(clientUrl));
-            }
+            forEachActivePageClient(community, (pageState, url) => {
+                var _a;
+                (_a = states[pageState]) !== null && _a !== void 0 ? _a : (states[pageState] = { communityAddresses: new Set(), clientUrls: new Set() });
+                states[pageState].communityAddresses.add(community.address);
+                states[pageState].clientUrls.add(url);
+            });
         }
         // convert sets to arrays
         const _states = {};
@@ -196,9 +173,8 @@ export function useCommunitiesStates(options) {
             };
         }
         log("useCommunitiesStates", {
-            requestedCommunities: communitiesInput,
-            states: _states,
-            communities,
+            requestedCommunityCount: communitiesInput === null || communitiesInput === void 0 ? void 0 : communitiesInput.length,
+            activeStates: Object.keys(_states),
         });
         return _states;
     }, [communities]);

@@ -7,6 +7,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
         step((generator = generator.apply(thisArg, _arguments || [])).next());
     });
 };
+import { getPublicationAuthor } from "./author-identity.js";
 import assert from "./assert.js";
 export const getPkcCreateCommunity = (pkc) => pkc === null || pkc === void 0 ? void 0 : pkc.createCommunity;
 export const getPkcGetCommunity = (pkc) => pkc === null || pkc === void 0 ? void 0 : pkc.getCommunity;
@@ -21,7 +22,8 @@ export const getPkcCommunityAddresses = (pkc) => {
         .map((entry) => (typeof entry === "string" ? entry : entry === null || entry === void 0 ? void 0 : entry.address))
         .filter((address) => typeof address === "string");
 };
-export const normalizePublicationOptionsForPkc = (_pkc, options) => options;
+export const normalizePublicationOptionsForPkc = (_pkc, options) => options.signer && options.author
+    ? Object.assign(Object.assign({}, options), { author: getPublicationAuthor(options.author) }) : options;
 export const normalizePublicationOptionsForStore = (options) => options;
 export const normalizeCommunityEditOptionsForPkc = (pkc, options) => {
     const normalized = normalizePublicationOptionsForPkc(pkc, options);

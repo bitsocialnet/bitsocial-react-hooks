@@ -11,7 +11,8 @@ import { useEffect, useState, useMemo, useRef } from "react";
 import { useAccount } from "./accounts/index.js";
 import validator from "../lib/validator.js";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:communities:hooks");
+import { getLogErrorCode, withLogTags } from "../lib/log-tags.js";
+const log = Logger({ namespace: "bitsocial-react-hooks:communities:hooks" });
 import assert from "../lib/assert.js";
 import useInterval from "./utils/use-interval.js";
 import createStore from "zustand";
@@ -91,6 +92,7 @@ const parseFetchedCommunityStats = (fetchedCid) => {
  * the active account.
  */
 export function useCommunity(options) {
+    var _a;
     assert(!options || typeof options === "object", `useCommunity options argument '${options}' not an object`);
     const opts = options !== null && options !== void 0 ? options : {};
     const { community: communityInput, accountName, onlyIfCached, autoUpdate = true } = opts;
@@ -106,6 +108,8 @@ export function useCommunity(options) {
     const addCommunityToStore = useCommunitiesStore((state) => state.addCommunityToStore);
     const startCommunityAutoUpdate = useCommunitiesStore((state) => state.startCommunityAutoUpdate);
     const stopCommunityAutoUpdate = useCommunitiesStore((state) => state.stopCommunityAutoUpdate);
+    const publicKey = (_a = storedCommunity === null || storedCommunity === void 0 ? void 0 : storedCommunity.publicKey) !== null && _a !== void 0 ? _a : communityInput === null || communityInput === void 0 ? void 0 : communityInput.publicKey;
+    const communityLog = useMemo(() => withLogTags(log, { publicKey }), [publicKey]);
     const autoUpdateSubscriptionId = useRef(`useCommunity-${++communityAutoUpdateSubscriptionCount}`);
     const errors = useCommunitiesStore((state) => state.errors[communityKey]);
     const syncStatus = useCommunitiesStore((state) => state.syncStatuses[communityKey]);
@@ -132,25 +136,29 @@ export function useCommunity(options) {
         if (!autoUpdate) {
             // load the community once if it isn't already in store, without keeping it updating
             if (!storedCommunity) {
-                addCommunityToStore(communityInput, account).catch((error) => log.error("useCommunity addCommunityToStore error", { communityInput, error }));
+                addCommunityToStore(communityInput, account).catch((error) => communityLog.error("useCommunity addCommunityToStore error", {
+                    communityKey,
+                    errorCode: getLogErrorCode(error),
+                }));
             }
             return;
         }
         // keep the community updating while mounted, it stops a grace period after the last
         // subscriber unmounts
         const subscriberId = autoUpdateSubscriptionId.current;
-        startCommunityAutoUpdate(communityInput, subscriberId, account).catch((error) => log.error("useCommunity startCommunityAutoUpdate error", { communityInput, error }));
+        startCommunityAutoUpdate(communityInput, subscriberId, account).catch((error) => communityLog.error("useCommunity startCommunityAutoUpdate error", {
+            communityKey,
+            errorCode: getLogErrorCode(error),
+        }));
         return () => {
-            stopCommunityAutoUpdate(communityInput, subscriberId).catch((error) => log.error("useCommunity stopCommunityAutoUpdate error", { communityInput, error }));
+            stopCommunityAutoUpdate(communityInput, subscriberId).catch((error) => communityLog.error("useCommunity stopCommunityAutoUpdate error", {
+                communityKey,
+                errorCode: getLogErrorCode(error),
+            }));
         };
     }, [communityKey, account === null || account === void 0 ? void 0 : account.id, onlyIfCached, autoUpdate]);
     if (account && communityInput) {
-        log("useCommunity", {
-            community: communityInput,
-            communityKey,
-            storedCommunity,
-            account,
-        });
+        communityLog("useCommunity", { communityKey, updatingState: storedCommunity === null || storedCommunity === void 0 ? void 0 : storedCommunity.updatingState });
     }
     const mergedCommunity = useMemo(() => {
         var _a;
@@ -186,6 +194,7 @@ export function useCommunity(options) {
  * the active account.
  */
 export function useCommunityStats(options) {
+    var _a;
     assert(!options || typeof options === "object", `useCommunityStats options argument '${options}' not an object`);
     const opts = options !== null && options !== void 0 ? options : {};
     const { community, accountName, onlyIfCached } = opts;
@@ -197,6 +206,8 @@ export function useCommunityStats(options) {
     const communityKey = community ? getCommunityRefKey(community) : "";
     const fetchedCommunity = useCommunity({ community, onlyIfCached });
     const communityStatsCid = fetchedCommunity === null || fetchedCommunity === void 0 ? void 0 : fetchedCommunity.statsCid;
+    const publicKey = (_a = fetchedCommunity === null || fetchedCommunity === void 0 ? void 0 : fetchedCommunity.publicKey) !== null && _a !== void 0 ? _a : community === null || community === void 0 ? void 0 : community.publicKey;
+    const statsLog = useMemo(() => withLogTags(log, { publicKey }), [publicKey]);
     const communityStats = useCommunitiesStatsStore((state) => state.communitiesStats[communityKey]);
     const setCommunityStats = useCommunitiesStatsStore((state) => state.setCommunityStats);
     const [fetchError, setFetchError] = useState();
@@ -222,13 +233,10 @@ export function useCommunityStats(options) {
                     return;
                 }
                 setFetchError(normalizedError);
-                log.error("useCommunityStats pkc.fetchCid error", {
-                    community,
+                statsLog.error("useCommunityStats pkc.fetchCid error", {
                     communityKey,
                     communityStatsCid,
-                    fetchedCommunity,
-                    fetchedCid,
-                    error: normalizedError,
+                    errorCode: getLogErrorCode(normalizedError),
                 });
             }
         }))();
@@ -237,13 +245,10 @@ export function useCommunityStats(options) {
         };
     }, [communityStatsCid, account === null || account === void 0 ? void 0 : account.id, communityKey, setCommunityStats]);
     if (account && communityStatsCid) {
-        log("useCommunityStats", {
-            community,
+        statsLog("useCommunityStats", {
             communityKey,
             communityStatsCid,
-            communityStats,
-            fetchedCommunity,
-            account,
+            fetched: Boolean(communityStats),
         });
     }
     const state = !communityKey || !account || !communityStatsCid
@@ -298,27 +303,22 @@ export function useCommunities(options) {
         if (!autoUpdate) {
             // load the communities once, without keeping them updating
             for (const communityRef of uniqueCommunityRefs) {
-                addCommunityToStore(communityRef, account).catch((error) => log.error("useCommunities addCommunityToStore error", { communityRef, error }));
+                addCommunityToStore(communityRef, account).catch((error) => withLogTags(log, { publicKey: communityRef.publicKey }).error("useCommunities addCommunityToStore error", { communityKey: getCommunityRefKey(communityRef), errorCode: getLogErrorCode(error) }));
             }
             return;
         }
         const subscriberId = autoUpdateSubscriptionId.current;
         for (const communityRef of uniqueCommunityRefs) {
-            startCommunityAutoUpdate(communityRef, subscriberId, account).catch((error) => log.error("useCommunities startCommunityAutoUpdate error", { communityRef, error }));
+            startCommunityAutoUpdate(communityRef, subscriberId, account).catch((error) => withLogTags(log, { publicKey: communityRef.publicKey }).error("useCommunities startCommunityAutoUpdate error", { communityKey: getCommunityRefKey(communityRef), errorCode: getLogErrorCode(error) }));
         }
         return () => {
             for (const communityRef of uniqueCommunityRefs) {
-                stopCommunityAutoUpdate(communityRef, subscriberId).catch((error) => log.error("useCommunities stopCommunityAutoUpdate error", { communityRef, error }));
+                stopCommunityAutoUpdate(communityRef, subscriberId).catch((error) => withLogTags(log, { publicKey: communityRef.publicKey }).error("useCommunities stopCommunityAutoUpdate error", { communityKey: getCommunityRefKey(communityRef), errorCode: getLogErrorCode(error) }));
             }
         };
     }, [account === null || account === void 0 ? void 0 : account.id, communityKeys.toString(), onlyIfCached, autoUpdate]);
     if (account && normalizedCommunityRefs.length) {
-        log("useCommunities", {
-            requestedCommunities: normalizedCommunityRefs,
-            communityKeys,
-            communities,
-            account,
-        });
+        log("useCommunities", { communityKeys });
     }
     const errors = useMemo(() => communitiesErrors.flatMap((communityErrors) => communityErrors || []), [communitiesErrors]);
     const hasFailedCommunity = communities.some((community, index) => { var _a; return !community && Boolean((_a = communitiesErrors[index]) === null || _a === void 0 ? void 0 : _a.length); });
@@ -489,8 +489,7 @@ export function useResolvedCommunityAddress(options) {
                 setResolvedAddress(undefined);
                 log.error("useResolvedCommunityAddress resolveCommunityAddress error", {
                     communityAddress,
-                    chainProviders,
-                    error,
+                    errorCode: getLogErrorCode(error),
                 });
             }
             finally {

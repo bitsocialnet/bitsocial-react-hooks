@@ -11,7 +11,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAccount } from "./accounts/index.js";
 import validator from "../lib/validator.js";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:comments:hooks");
+import { getLogErrorCode, withLogTags } from "../lib/log-tags.js";
+const log = Logger({ namespace: "bitsocial-react-hooks:comments:hooks" });
 import assert from "../lib/assert.js";
 import useCommentsStore from "../stores/comments/index.js";
 import useAccountsStore from "../stores/accounts/index.js";
@@ -120,7 +121,7 @@ const getCommentCreateCommentData = (commentCid, community, initialComment, ...c
  * the active account.
  */
 export function useComment(options) {
-    var _a, _b, _c;
+    var _a, _b, _c, _d;
     assert(!options || typeof options === "object", `useComment options argument '${options}' not an object`);
     const { commentCid, community, initialComment, accountName, onlyIfCached, autoUpdate = true, } = options !== null && options !== void 0 ? options : {};
     if (community !== undefined) {
@@ -156,6 +157,8 @@ export function useComment(options) {
         repliesPagesComment === null || repliesPagesComment === void 0 ? void 0 : repliesPagesComment.communityName,
         repliesPagesComment === null || repliesPagesComment === void 0 ? void 0 : repliesPagesComment.communityPublicKey,
     ]);
+    const publicKey = (_a = commentFromStore === null || commentFromStore === void 0 ? void 0 : commentFromStore.communityPublicKey) !== null && _a !== void 0 ? _a : createCommentData === null || createCommentData === void 0 ? void 0 : createCommentData.communityPublicKey;
+    const commentLog = useMemo(() => withLogTags(log, { cid: commentCid, publicKey }), [commentCid, publicKey]);
     const autoUpdateSubscriptionId = useRef(`useComment-${++commentAutoUpdateSubscriptionCount}`);
     const currentCommentCidRef = useRef(commentCid);
     currentCommentCidRef.current = commentCid;
@@ -171,7 +174,10 @@ export function useComment(options) {
             const addCommentPromise = createCommentData
                 ? addCommentToStore(commentCid, account, createCommentData)
                 : addCommentToStore(commentCid, account);
-            addCommentPromise.catch((error) => log.error("useComment addCommentToStore error", { commentCid, error }));
+            addCommentPromise.catch((error) => commentLog.error("useComment addCommentToStore error", {
+                commentCid,
+                errorCode: getLogErrorCode(error),
+            }));
         }
     }, [commentCid, account === null || account === void 0 ? void 0 : account.id, onlyIfCached, createCommentData]);
     useEffect(() => {
@@ -181,9 +187,15 @@ export function useComment(options) {
         const startAutoUpdatePromise = createCommentData
             ? startCommentAutoUpdate(commentCid, autoUpdateSubscriptionId.current, account, createCommentData)
             : startCommentAutoUpdate(commentCid, autoUpdateSubscriptionId.current, account);
-        startAutoUpdatePromise.catch((error) => log.error("useComment startCommentAutoUpdate error", { commentCid, error }));
+        startAutoUpdatePromise.catch((error) => commentLog.error("useComment startCommentAutoUpdate error", {
+            commentCid,
+            errorCode: getLogErrorCode(error),
+        }));
         return () => {
-            stopCommentAutoUpdate(commentCid, autoUpdateSubscriptionId.current).catch((error) => log.error("useComment stopCommentAutoUpdate error", { commentCid, error }));
+            stopCommentAutoUpdate(commentCid, autoUpdateSubscriptionId.current).catch((error) => commentLog.error("useComment stopCommentAutoUpdate error", {
+                commentCid,
+                errorCode: getLogErrorCode(error),
+            }));
         };
     }, [commentCid, account === null || account === void 0 ? void 0 : account.id, onlyIfCached, autoUpdate, createCommentData]);
     let selectedComment = commentFromStore;
@@ -209,8 +221,8 @@ export function useComment(options) {
         return commentWithFallback;
     }, [commentCid, commentFromStoreNotLoaded, initialComment, selectedComment]);
     selectedComment = selectedCommentWithFallback;
-    const selectedCommentShortAddress = (_a = selectedComment === null || selectedComment === void 0 ? void 0 : selectedComment.author) === null || _a === void 0 ? void 0 : _a.shortAddress;
-    const initialCommentUpdatePending = Boolean(((_b = initialComment === null || initialComment === void 0 ? void 0 : initialComment.raw) === null || _b === void 0 ? void 0 : _b.comment) && !((_c = selectedComment === null || selectedComment === void 0 ? void 0 : selectedComment.raw) === null || _c === void 0 ? void 0 : _c.commentUpdate));
+    const selectedCommentShortAddress = (_b = selectedComment === null || selectedComment === void 0 ? void 0 : selectedComment.author) === null || _b === void 0 ? void 0 : _b.shortAddress;
+    const initialCommentUpdatePending = Boolean(((_c = initialComment === null || initialComment === void 0 ? void 0 : initialComment.raw) === null || _c === void 0 ? void 0 : _c.comment) && !((_d = selectedComment === null || selectedComment === void 0 ? void 0 : selectedComment.raw) === null || _d === void 0 ? void 0 : _d.commentUpdate));
     // A copy cached on an earlier visit loads before the network. Freeze only once the update this
     // load requested has ended, so a returning visitor sees the current comment.
     const openingUpdateEnded = onlyIfCached || (Boolean(commentFromStore) && !openingUpdatePending);
@@ -297,20 +309,7 @@ export function useComment(options) {
     const isAccountComment = typeof (comment === null || comment === void 0 ? void 0 : comment.index) === "number";
     const { state, replyCount } = getCommentStateAndReplyCount(comment, loadFailed && !isAccountComment);
     if (account && commentCid) {
-        log("useComment", {
-            commentCid,
-            comment,
-            replyCount,
-            state,
-            commentFromStore,
-            communitiesPagesComment,
-            repliesPagesComment,
-            accountComment,
-            commentsStore: useCommentsStore.getState().comments,
-            account,
-            onlyIfCached,
-            autoUpdate,
-        });
+        commentLog("useComment", { commentCid, replyCount, state, onlyIfCached, autoUpdate });
     }
     const refresh = useCallback(() => __awaiter(this, void 0, void 0, function* () {
         if (!commentCid || !account) {
@@ -403,7 +402,10 @@ export function useComments(options) {
         }
         const uniqueCommentCids = new Set(commentCids);
         for (const commentCid of uniqueCommentCids) {
-            addCommentToStore(commentCid, account).catch((error) => log.error("useComments addCommentToStore error", { commentCid, error }));
+            addCommentToStore(commentCid, account).catch((error) => withLogTags(log, { cid: commentCid }).error("useComments addCommentToStore error", {
+                commentCid,
+                errorCode: getLogErrorCode(error),
+            }));
         }
     }, [commentCidsKey, account === null || account === void 0 ? void 0 : account.id, onlyIfCached]);
     useEffect(() => {
@@ -412,21 +414,22 @@ export function useComments(options) {
         }
         const uniqueCommentCids = [...new Set(commentCids)];
         for (const commentCid of uniqueCommentCids) {
-            startCommentAutoUpdate(commentCid, autoUpdateSubscriptionId.current, account).catch((error) => log.error("useComments startCommentAutoUpdate error", { commentCid, error }));
+            startCommentAutoUpdate(commentCid, autoUpdateSubscriptionId.current, account).catch((error) => withLogTags(log, { cid: commentCid }).error("useComments startCommentAutoUpdate error", {
+                commentCid,
+                errorCode: getLogErrorCode(error),
+            }));
         }
         return () => {
             for (const commentCid of uniqueCommentCids) {
-                stopCommentAutoUpdate(commentCid, autoUpdateSubscriptionId.current).catch((error) => log.error("useComments stopCommentAutoUpdate error", { commentCid, error }));
+                stopCommentAutoUpdate(commentCid, autoUpdateSubscriptionId.current).catch((error) => withLogTags(log, { cid: commentCid }).error("useComments stopCommentAutoUpdate error", {
+                    commentCid,
+                    errorCode: getLogErrorCode(error),
+                }));
             }
         };
     }, [commentCidsKey, account === null || account === void 0 ? void 0 : account.id, onlyIfCached, autoUpdate]);
     if (account && (commentCids === null || commentCids === void 0 ? void 0 : commentCids.length)) {
-        log("useComments", {
-            commentCids,
-            commentsStoreComments,
-            commentsStore: useCommentsStore.getState().comments,
-            account,
-        });
+        log("useComments", { commentCids });
     }
     // if comment from community pages exists and is fresher (or current missing), use it instead
     const liveComments = useMemo(() => {

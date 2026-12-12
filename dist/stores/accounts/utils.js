@@ -18,38 +18,84 @@ var __rest = (this && this.__rest) || function (s, e) {
         }
     return t;
 };
+import { resolveAuthorNameWithProtocol } from "../../lib/pkc-compat.js";
 import assert from "../../lib/assert.js";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:accounts:stores");
+const log = Logger({ namespace: "bitsocial-react-hooks:accounts:stores" });
 import commentsStore from "../comments/index.js";
 import repliesPagesStore from "../replies-pages/index.js";
 import communitiesPagesStore from "../communities-pages/index.js";
 import repliesCommentsStore from "../replies/replies-comments-store.js";
 import PkcJs from "../../lib/pkc-js/index.js";
 import { getCommentVoteCountsVersion } from "../../lib/utils/optimistic-vote-counts.js";
-const getAuthorAddressRolesFromCommunities = (authorAddress, communities) => {
+// A role keyed by a domain belongs to its resolved signer. Only look it up when
+// the account claims that exact name and the community lists it.
+const roleRank = { moderator: 1, admin: 2, owner: 3 };
+const getRoleCandidates = (account, community) => {
     var _a, _b;
-    const roles = {};
-    for (const communityAddress in communities) {
-        const role = (_b = (_a = communities[communityAddress]) === null || _a === void 0 ? void 0 : _a.roles) === null || _b === void 0 ? void 0 : _b[authorAddress];
-        if (role) {
-            roles[communityAddress] = role;
-        }
-    }
-    return roles;
+    const { name, publicKey } = account.author;
+    const keyRole = publicKey ? (_a = community.roles) === null || _a === void 0 ? void 0 : _a[publicKey] : undefined;
+    const nameRole = name ? (_b = community.roles) === null || _b === void 0 ? void 0 : _b[name] : undefined;
+    const preferName = nameRole && (!keyRole || roleRank[nameRole.role] > roleRank[keyRole.role]);
+    return { keyRole, nameRole: preferName ? nameRole : undefined };
 };
-export const getAccountCommunities = (account, communities) => {
-    var _a, _b, _c;
-    assert(((_a = account === null || account === void 0 ? void 0 : account.author) === null || _a === void 0 ? void 0 : _a.address) && typeof ((_b = account === null || account === void 0 ? void 0 : account.author) === null || _b === void 0 ? void 0 : _b.address) === "string", `accountsStore utils getAccountCommunities invalid account.author.address '${(_c = account === null || account === void 0 ? void 0 : account.author) === null || _c === void 0 ? void 0 : _c.address}'`);
+export const resolveAccountRole = (account, community) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a;
+    const { keyRole, nameRole } = getRoleCandidates(account, community);
+    if (!nameRole)
+        return keyRole;
+    const verified = yield verifyAccountRoleName(account);
+    if (verified)
+        return nameRole;
+    // Only live updates to the same account identity can retain a listed role during
+    // an outage. Never grant a role from a backup or the account's previous name.
+    const previousRole = (_a = account.communities[community.address]) === null || _a === void 0 ? void 0 : _a.role;
+    if (verified === undefined && (previousRole === null || previousRole === void 0 ? void 0 : previousRole.role) === nameRole.role)
+        return previousRole;
+    return keyRole;
+});
+const verifyAccountRoleName = (account) => __awaiter(void 0, void 0, void 0, function* () {
+    try {
+        const resolved = yield resolveAuthorNameWithProtocol(account.pkc, {
+            name: account.author.name,
+            cache: { maxAge: 0 },
+        });
+        return resolved === account.author.publicKey;
+    }
+    catch (error) {
+        const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+        if (code === "ERR_AUTHOR_NAME_HAS_NO_RECORD" ||
+            code === "ERR_RESOLVED_TEXT_RECORD_TO_NON_IPNS" ||
+            code === "ERR_AUTHOR_NAME_NOT_NORMALIZED" ||
+            code === "ERR_AUTHOR_ADDRESS_IS_NOT_A_DOMAIN_OR_B58")
+            return false;
+        return undefined;
+    }
+});
+export const getAccountCommunities = (account, source) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a, _b;
+    const readCommunities = typeof source === "function" ? source : () => source;
+    const communities = readCommunities();
+    assert(typeof ((_a = account.author) === null || _a === void 0 ? void 0 : _a.publicKey) === "string", `accountsStore utils getAccountCommunities invalid account.author.publicKey '${(_b = account.author) === null || _b === void 0 ? void 0 : _b.publicKey}'`);
     assert(communities && typeof communities === "object", `accountsStore utils getAccountCommunities invalid communities '${communities}'`);
-    const roles = getAuthorAddressRolesFromCommunities(account.author.address, communities);
     const accountCommunities = Object.assign({}, account.communities);
-    for (const communityAddress in roles) {
-        accountCommunities[communityAddress] = Object.assign({}, accountCommunities[communityAddress]);
-        accountCommunities[communityAddress].role = roles[communityAddress];
+    const verified = Object.values(communities).some((community) => community && getRoleCandidates(account, community).nameRole)
+        ? yield verifyAccountRoleName(account)
+        : false;
+    // A role can be revoked while the name lookup is in flight.
+    for (const [address, community] of Object.entries(readCommunities())) {
+        if (!community)
+            continue;
+        const { keyRole, nameRole } = getRoleCandidates(account, community);
+        const role = verified && nameRole ? nameRole : keyRole;
+        const key = community.address || address;
+        if (role)
+            accountCommunities[key] = Object.assign(Object.assign({}, accountCommunities[key]), { role });
+        else if (community.roles)
+            delete accountCommunities[key];
     }
     return accountCommunities;
-};
+});
 export const getCommentCidsToAccountsComments = (accountsComments) => {
     const commentCidsToAccountsComments = {};
     for (const accountId in accountsComments) {
@@ -90,6 +136,9 @@ const compactStoredCommentAuthor = (author) => {
         return undefined;
     }
     const compactAuthor = cloneWithoutFunctions({
+        publicKey: author.publicKey,
+        name: author.name,
+        nameResolved: author.nameResolved,
         address: author.address,
         shortAddress: author.shortAddress,
         displayName: author.displayName,

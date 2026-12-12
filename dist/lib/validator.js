@@ -1,4 +1,14 @@
+var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, generator) {
+    function adopt(value) { return value instanceof P ? value : new P(function (resolve) { resolve(value); }); }
+    return new (P || (P = Promise))(function (resolve, reject) {
+        function fulfilled(value) { try { step(generator.next(value)); } catch (e) { reject(e); } }
+        function rejected(value) { try { step(generator["throw"](value)); } catch (e) { reject(e); } }
+        function step(result) { result.done ? resolve(result.value) : adopt(result.value).then(fulfilled, rejected); }
+        step((generator = generator.apply(thisArg, _arguments || [])).next());
+    });
+};
 import assert from "./assert.js";
+import { assertNormalizedName } from "./name-normalization.js";
 import { assertCommunityRef } from "./community-ref.js";
 const toString = (value) => {
     if (typeof value === "string") {
@@ -79,33 +89,48 @@ const validateAccountsActionsPublishCommentModerationArguments = ({ publishComme
     assert(publishCommentModerationOptions.commentModeration &&
         typeof publishCommentModerationOptions.commentModeration === "object", "publishCommentModeration publishCommentModerationOptions.commentModeration is not an object");
 };
-// communities reject a domain name with an uppercase letter, the same check as pkc-js
-// doesDomainAddressHaveCapitalLetter. public keys have no "." and are case-sensitive, so they are not checked
-const assertDomainNameIsLowercase = (name, code, message) => {
-    if (typeof name === "string" && name.includes(".") && /[A-Z]/.test(name)) {
-        const error = new Error(message);
-        error.code = code;
-        throw error;
+const validateCommunityNames = (options, resolvers) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a, _b, _c;
+    for (const name of [options === null || options === void 0 ? void 0 : options.name, options === null || options === void 0 ? void 0 : options.address]) {
+        yield assertNormalizedName(name, "ERR_COMMUNITY_NAME_NOT_NORMALIZED", { name }, resolvers);
     }
-};
-const validateCommunityNameIsLowercase = (options, optionsName) => {
-    for (const field of ["name", "address"]) {
-        assertDomainNameIsLowercase(options === null || options === void 0 ? void 0 : options[field], "ERR_COMMUNITY_NAME_HAS_CAPITAL_LETTER", `${optionsName}.${field} '${options === null || options === void 0 ? void 0 : options[field]}' has an uppercase letter, community names must be lowercase`);
-    }
-};
-// pkc-js publishes author.name, or author.address when the account stores its domain name there. only a
-// changed name is checked, so a name saved before this check does not block unrelated account edits
-const validateAccountsActionsSetAccountAuthorName = (author, previousAuthor) => {
-    for (const field of ["name", "address"]) {
-        if ((author === null || author === void 0 ? void 0 : author[field]) !== (previousAuthor === null || previousAuthor === void 0 ? void 0 : previousAuthor[field])) {
-            assertDomainNameIsLowercase(author === null || author === void 0 ? void 0 : author[field], "ERR_AUTHOR_NAME_HAS_CAPITAL_LETTER", `setAccount account.author.${field} '${author === null || author === void 0 ? void 0 : author[field]}' has an uppercase letter, author names must be lowercase`);
+    for (const [roleAddress, role] of Object.entries((_a = options === null || options === void 0 ? void 0 : options.roles) !== null && _a !== void 0 ? _a : {})) {
+        if (role != null) {
+            yield assertNormalizedName(roleAddress, "ERR_ROLE_ADDRESS_NAME_NOT_NORMALIZED", { roleAddress }, resolvers);
         }
     }
-};
-const validateAccountsActionsCreateCommunityArguments = (createCommunityOptions) => {
-    validateCommunityNameIsLowercase(createCommunityOptions, "createCommunity createCommunityOptions");
-};
-const validateAccountsActionsPublishCommunityEditArguments = ({ communityAddress, publishCommunityEditOptions, accountName, account, }) => {
+    const challenges = (_b = options === null || options === void 0 ? void 0 : options.settings) === null || _b === void 0 ? void 0 : _b.challenges;
+    if (!Array.isArray(challenges))
+        return;
+    for (const [challengeIndex, challenge] of challenges.entries()) {
+        const exclusions = Array.isArray(challenge === null || challenge === void 0 ? void 0 : challenge.exclude) ? challenge.exclude : [];
+        for (const [excludeIndex, exclude] of exclusions.entries()) {
+            if (!Array.isArray(exclude === null || exclude === void 0 ? void 0 : exclude.names))
+                continue;
+            for (const name of exclude.names) {
+                yield assertNormalizedName(name, "ERR_CHALLENGE_EXCLUDE_NAME_NOT_NORMALIZED", { name, challengeIndex, excludeIndex }, resolvers);
+            }
+        }
+        const addresses = (_c = challenge === null || challenge === void 0 ? void 0 : challenge.options) === null || _c === void 0 ? void 0 : _c.addresses;
+        if (["whitelist", "blacklist"].includes(challenge === null || challenge === void 0 ? void 0 : challenge.name) && typeof addresses === "string") {
+            for (const entry of addresses.split(",")) {
+                const address = entry.trim();
+                yield assertNormalizedName(address, "ERR_CHALLENGE_ADDRESS_LIST_NAME_NOT_NORMALIZED", { address, challengeIndex, challengeName: challenge.name }, resolvers);
+            }
+        }
+    }
+});
+// A previously saved spelling must not prevent unrelated edits to that account.
+const validateAccountsActionsSetAccountAuthorName = (author, previousAuthor, resolvers) => __awaiter(void 0, void 0, void 0, function* () {
+    for (const field of ["name", "address"]) {
+        const name = author === null || author === void 0 ? void 0 : author[field];
+        if (name !== (previousAuthor === null || previousAuthor === void 0 ? void 0 : previousAuthor[field])) {
+            yield assertNormalizedName(name, "ERR_AUTHOR_NAME_NOT_NORMALIZED", { name }, resolvers);
+        }
+    }
+});
+const validateAccountsActionsPublishCommunityEditArguments = (_a) => __awaiter(void 0, [_a], void 0, function* ({ communityAddress, publishCommunityEditOptions, accountName, account, }) {
+    var _b;
     assert(!accountName || typeof accountName === "string", `publishCommunityEdit accountName '${accountName}' not a string`);
     assert(accountName !== "", `publishCommunityEdit accountName argument is empty string`);
     assert(!accountName || account, `publishCommunityEdit no account with name '${accountName}' in accountsStore`);
@@ -118,8 +143,8 @@ const validateAccountsActionsPublishCommunityEditArguments = ({ communityAddress
     assert(typeof communityAddress === "string", "publishCommunityEdit communityAddress not a string");
     assert(!publishCommunityEditOptions.timestamp ||
         typeof publishCommunityEditOptions.timestamp === "number", "publishCommunityEdit publishCommunityEditOptions.timestamp is not a number");
-    validateCommunityNameIsLowercase(publishCommunityEditOptions, "publishCommunityEdit publishCommunityEditOptions");
-};
+    yield validateCommunityNames(publishCommunityEditOptions, (_b = account.pkc) === null || _b === void 0 ? void 0 : _b.nameResolvers);
+});
 const validateAccountsActionsExportAccountArguments = (accountName) => {
     assert(typeof accountName === "string", `exportAccount accountName '${accountName}' not a string`);
     assert(accountName !== "", `exportAccount accountName argument is empty string`);
@@ -288,7 +313,7 @@ const validator = {
     validateAccountsActionsPublishCommentEditArguments,
     validateAccountsActionsPublishCommentModerationArguments,
     validateAccountsActionsPublishCommunityEditArguments,
-    validateAccountsActionsCreateCommunityArguments,
+    validateAccountsActionsCreateCommunityArguments: validateCommunityNames,
     validateAccountsActionsPublishVoteArguments,
     validateAccountsActionsExportAccountArguments,
     validateAccountsActionsSetAccountsOrderArguments,

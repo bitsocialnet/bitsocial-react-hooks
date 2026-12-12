@@ -1,5 +1,4 @@
-import Logger from "@pkcprotocol/pkc-logger";
-export declare const log: Logger;
+export declare const log: import("@pkcprotocol/pkc-logger").Logger;
 import { Comments } from "../../types.js";
 export declare const listeners: any;
 export type CommentsState = {

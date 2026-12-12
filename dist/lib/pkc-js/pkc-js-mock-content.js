@@ -287,6 +287,14 @@ const getAuthor = (seed) => __awaiter(void 0, void 0, void 0, function* () {
     const author = {
         address: yield getAuthorAddress(authorNumberSeed.increment()),
     };
+    if (isBsoName(author.address)) {
+        author.name = author.address;
+        author.nameResolved = true;
+        author.publicKey = yield getCidHash(author.name);
+    }
+    else {
+        author.publicKey = author.address;
+    }
     author.shortAddress = isBsoName(author.address)
         ? author.address
         : author.address.substring(8, 20);
@@ -753,7 +761,7 @@ class PKC extends EventEmitter {
                 resolverClient.state = "stopped";
                 resolverClient.emit("statechange", resolverClient.state);
             }
-            return "resolved author address";
+            return isBsoName(options.address) ? getCidHash(options.address) : "resolved author address";
         });
     }
     resolveAuthorName(options) {

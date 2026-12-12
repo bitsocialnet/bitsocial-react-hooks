@@ -9,8 +9,9 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
 };
 import utils from "../../lib/utils/index.js";
 import Logger from "@pkcprotocol/pkc-logger";
+import { getLogErrorCode, withLogTags } from "../../lib/log-tags.js";
 // include replies pages store with feeds for debugging
-export const log = Logger("bitsocial-react-hooks:replies:stores");
+export const log = Logger({ namespace: "bitsocial-react-hooks:replies:stores" });
 import accountsStore from "../accounts/index.js";
 import commentsStore from "../comments/index.js";
 import { addChildrenRepliesFeedsToAddToStore } from "./utils.js";
@@ -29,7 +30,7 @@ const repliesPagesStore = createStore((setState, getState) => ({
     repliesPages: {},
     comments: {},
     addNextRepliesPageToStore: (comment, sortType, account) => __awaiter(void 0, void 0, void 0, function* () {
-        var _a, _b, _c;
+        var _a, _b, _c, _d;
         assert((comment === null || comment === void 0 ? void 0 : comment.cid) && typeof (comment === null || comment === void 0 ? void 0 : comment.cid) === "string", `repliesPagesStore.addNextRepliesPageToStore comment '${comment}' invalid`);
         assert(sortType === undefined || (typeof sortType === "string" && sortType.length > 0), `repliesPagesStore.addNextRepliesPageToStore sortType '${sortType}' invalid`);
         const resolvedSortType = resolveReplySortType(comment, sortType);
@@ -39,9 +40,13 @@ const repliesPagesStore = createStore((setState, getState) => ({
         sortType = resolvedSortType;
         assert(typeof ((_a = account === null || account === void 0 ? void 0 : account.pkc) === null || _a === void 0 ? void 0 : _a.createComment) === "function", `repliesPagesStore.addNextRepliesPageToStore account '${account}' invalid`);
         // check the preloaded replies on comment.replies.pages first, then the comment.replies.pageCids
+        const repliesLog = withLogTags(log, {
+            parentCid: comment.cid,
+            publicKey: comment.communityPublicKey,
+        });
         const repliesFirstPageCid = getRepliesFirstPageCid(comment, sortType);
         if (!repliesFirstPageCid) {
-            log(`repliesPagesStore.addNextRepliesPageToStore comment '${comment === null || comment === void 0 ? void 0 : comment.cid}' sortType '${sortType}' no repliesFirstPageCid`);
+            repliesLog(`repliesPagesStore.addNextRepliesPageToStore comment '${comment === null || comment === void 0 ? void 0 : comment.cid}' sortType '${sortType}' no repliesFirstPageCid`);
             return;
         }
         // all replies pages in store
@@ -57,10 +62,9 @@ const repliesPagesStore = createStore((setState, getState) => ({
             const nextCid = (_b = repliesPages[repliesPages.length - 1]) === null || _b === void 0 ? void 0 : _b.nextCid;
             // if last nextCid is undefined, reached end of pages
             if (!nextCid) {
-                log.trace("repliesPagesStore.addNextRepliesPageToStore no more pages", {
+                repliesLog.trace("repliesPagesStore.addNextRepliesPageToStore no more pages", {
                     commentCid: comment.cid,
                     sortType,
-                    account,
                 });
                 return;
             }
@@ -77,12 +81,10 @@ const repliesPagesStore = createStore((setState, getState) => ({
         let page;
         try {
             page = yield fetchPage(pageCidToAdd, comment, account, pendingFetch);
-            log.trace("repliesPagesStore.addNextRepliesPageToStore comment.replies.getPage", {
+            repliesLog.trace("repliesPagesStore.addNextRepliesPageToStore comment.replies.getPage", {
                 pageCid: pageCidToAdd,
-                page,
                 commentCid: comment.cid,
                 communityAddress: comment.communityAddress,
-                account,
             });
         }
         catch (e) {
@@ -119,12 +121,11 @@ const repliesPagesStore = createStore((setState, getState) => ({
             }
             return newState;
         });
-        log("repliesPagesStore.addNextRepliesPageToStore", {
+        repliesLog("repliesPagesStore.addNextRepliesPageToStore", {
             pageCid: pageCidToAdd,
             commentCid: comment.cid,
             sortType,
-            page,
-            account,
+            commentCount: (_d = page.comments) === null || _d === void 0 ? void 0 : _d.length,
         });
         // when publishing a comment, you don't yet know its CID
         // so when a new comment is fetched, check to see if it's your own
@@ -133,9 +134,13 @@ const repliesPagesStore = createStore((setState, getState) => ({
             accountsStore
                 .getState()
                 .accountsActionsInternal.addCidToAccountComment(comment)
-                .catch((error) => log.error("repliesPagesStore.addNextRepliesPageToStore addCidToAccountComment error", {
-                comment,
-                error,
+                .catch((error) => withLogTags(log, {
+                cid: comment === null || comment === void 0 ? void 0 : comment.cid,
+                parentCid: comment === null || comment === void 0 ? void 0 : comment.parentCid,
+                publicKey: comment === null || comment === void 0 ? void 0 : comment.communityPublicKey,
+            }).error("repliesPagesStore.addNextRepliesPageToStore addCidToAccountComment error", {
+                commentCid: comment.cid,
+                errorCode: getLogErrorCode(error),
             }));
         }
     }),
@@ -170,7 +175,7 @@ const repliesPagesStore = createStore((setState, getState) => ({
         setState(({ comments }) => {
             return { comments: Object.assign(Object.assign({}, comments), newComments) };
         });
-        log("repliesPagesStore.addRepliesPageCommentsToStore", { comment, newComments });
+        withLogTags(log, { parentCid: comment.cid, publicKey: comment.communityPublicKey })("repliesPagesStore.addRepliesPageCommentsToStore", { commentCid: comment.cid, commentCount: flattenedComments.length });
     },
 }));
 // set clients states on comments store so the frontend can display it, dont persist in db because a reload cancels updating
@@ -247,7 +252,7 @@ const fetchPage = (pageCid, comment, account, pendingFetch) => __awaiter(void 0,
         if (pendingFetch) {
             pendingFetch.failed = true;
         }
-        log.error(`repliesPagesStore comment '${comment.cid}' failed comment.replies.getPage page cid '${pageCid}':`, error);
+        withLogTags(log, { parentCid: comment.cid, publicKey: comment.communityPublicKey }).error(`repliesPagesStore comment '${comment.cid}' failed comment.replies.getPage page cid '${pageCid}':`, { errorCode: getLogErrorCode(error) });
     };
     let fetchedRepliesPage;
     try {

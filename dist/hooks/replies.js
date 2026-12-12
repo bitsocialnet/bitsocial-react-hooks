@@ -11,7 +11,8 @@ import { useEffect, useState, useMemo } from "react";
 import { useAccount } from "./accounts/index.js";
 import validator from "../lib/validator.js";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:replies:hooks");
+import { getLogErrorCode, withLogTags } from "../lib/log-tags.js";
+const log = Logger({ namespace: "bitsocial-react-hooks:replies:hooks" });
 import assert from "../lib/assert.js";
 import { addCommentModerationToComments } from "../lib/utils/comment-moderation.js";
 import useRepliesStore, { feedOptionsToFeedName, getRepliesFirstPageSkipValidation, } from "../stores/replies/index.js";
@@ -31,6 +32,9 @@ export function useReplies(options) {
     validateOptimistically = validateOptimistically !== false;
     const invalidFlatDepth = flat && typeof (comment === null || comment === void 0 ? void 0 : comment.depth) === "number" && flatDepth !== comment.depth;
     validator.validateUseRepliesArguments(comment, sortType, accountName, onlyIfCached, flat, accountComments, repliesPerPage, filter);
+    const parentCid = comment === null || comment === void 0 ? void 0 : comment.cid;
+    const publicKey = comment === null || comment === void 0 ? void 0 : comment.communityPublicKey;
+    const repliesLog = useMemo(() => withLogTags(log, { parentCid, publicKey }), [parentCid, publicKey]);
     // add replies to store
     const account = useAccount({ accountName });
     const accountVotes = useAccountsStore((state) => (account === null || account === void 0 ? void 0 : account.id) ? state.accountsVotes[account.id] : undefined);
@@ -66,11 +70,9 @@ export function useReplies(options) {
         if (!(comment === null || comment === void 0 ? void 0 : comment.cid) || !account || invalidFlatDepth) {
             return;
         }
-        addFeedToStoreOrUpdateComment(comment, feedOptions).catch((error) => log.error("useReplies addFeedToStoreOrUpdateComment error", {
+        addFeedToStoreOrUpdateComment(comment, feedOptions).catch((error) => repliesLog.error("useReplies addFeedToStoreOrUpdateComment error", {
             repliesFeedName,
-            comment,
-            feedOptions,
-            error,
+            errorCode: getLogErrorCode(error),
         }));
     }, [repliesFeedName, comment]);
     let replies = useRepliesStore((state) => state.loadedFeeds[repliesFeedName || ""]);
@@ -94,7 +96,10 @@ export function useReplies(options) {
             catch (error) {
                 // infinite scroll calls loadMore before the replies feed or its current page has loaded,
                 // the store refuses the page increment and that isn't a replies error
-                log("useReplies loadMore before the replies page loaded", { repliesFeedName, error });
+                repliesLog("useReplies loadMore before the replies page loaded", {
+                    repliesFeedName,
+                    errorCode: getLogErrorCode(error),
+                });
                 yield new Promise((r) => setTimeout(r, 50));
             }
         }
@@ -137,16 +142,13 @@ export function useReplies(options) {
         reset = emptyFunction;
     }
     if (account && (comment === null || comment === void 0 ? void 0 : comment.cid)) {
-        log("useReplies", {
+        repliesLog("useReplies", {
             repliesLength: (replies === null || replies === void 0 ? void 0 : replies.length) || 0,
             hasMore,
-            comment,
             sortType,
             onlyIfCached,
             flat,
             flatDepth,
-            repliesStoreOptions: useRepliesStore.getState().feedsOptions,
-            repliesStore: useRepliesStore.getState(),
             invalidFlatDepth,
         });
     }

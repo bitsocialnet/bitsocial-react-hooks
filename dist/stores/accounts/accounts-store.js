@@ -7,9 +7,10 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
         step((generator = generator.apply(thisArg, _arguments || [])).next());
     });
 };
+import { getLogErrorCode } from "../../lib/log-tags.js";
 import assert from "../../lib/assert.js";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:accounts:stores");
+const log = Logger({ namespace: "bitsocial-react-hooks:accounts:stores" });
 import accountsDatabase from "./accounts-database.js";
 import accountGenerator from "./account-generator.js";
 import { preloadAccountChainLibraries } from "../../lib/chain/index.js";
@@ -38,6 +39,17 @@ const accountsStore = createStore((setState, getState) => ({
     accountsActions,
     accountsActionsInternal,
 }));
+// Capture before consumers receive mutable account objects. Resetting the store destroys its
+// subscriptions, so the reset helper reinstalls this internal observer before loading accounts.
+const observeAccountSnapshots = () => accountsStore.subscribe(({ accounts }, previous) => {
+    if (accounts === previous.accounts)
+        return;
+    for (const [accountId, account] of Object.entries(accounts)) {
+        if (account !== previous.accounts[accountId])
+            accountsDatabase.rememberAccountSnapshot(account);
+    }
+});
+observeAccountSnapshots();
 // load accounts from database once on load
 const initializeAccountsStore = () => __awaiter(void 0, void 0, void 0, function* () {
     yield accountsDatabase.migrate();
@@ -107,10 +119,10 @@ const initializeAccountsStore = () => __awaiter(void 0, void 0, void 0, function
             .getState()
             .accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(accountComment, accounts[accountId], accountComment.index)
             .catch((error) => log.error("accountsStore.initializeAccountsStore startUpdatingAccountCommentOnCommentUpdateEvents error", {
-            accountComment,
+            accountId,
+            commentCid: accountComment.cid,
             accountCommentIndex: accountComment.index,
-            accounts,
-            error,
+            errorCode: getLogErrorCode(error),
         }));
     }
 });
@@ -140,10 +152,7 @@ const waitForInitialized = () => __awaiter(void 0, void 0, void 0, function* () 
     }
     catch (error) {
         // initializing can fail in tests when store is being reset at the same time as databases are being deleted
-        log.error("accountsStore.initializeAccountsStore error", {
-            accountsStore: accountsStore.getState(),
-            error,
-        });
+        log.error("accountsStore.initializeAccountsStore error", { errorCode: getLogErrorCode(error) });
     }
     finally {
         // @ts-ignore
@@ -169,6 +178,7 @@ export const resetAccountsStore = () => __awaiter(void 0, void 0, void 0, functi
         (_c = accountsActionsInternal.resetLazyAccountHistoryLoaders) === null || _c === void 0 ? void 0 : _c.call(accountsActionsInternal);
         // destroy all component subscriptions to the store
         accountsStore.destroy();
+        observeAccountSnapshots();
         // restore original state
         accountsStore.setState(originalState);
         // init the store

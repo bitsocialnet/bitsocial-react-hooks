@@ -87,7 +87,7 @@ export const getNftOwner = utils.memo(getNftOwnerNoCache, {
 const resolveBsoPublicKeyNoCache = (name_1, ...args_1) => __awaiter(void 0, [name_1, ...args_1], void 0, function* (name, provider = "viem") {
     const [{ BsoResolver }, { default: Logger }] = yield Promise.all([
         import("@bitsocial/bso-resolver"),
-        import("@pkcprotocol/pkc-logger-v3"),
+        import("@pkcprotocol/pkc-logger"),
     ]);
     const log = Logger({ namespace: "bitsocial-react-hooks:community-name" });
     const resolver = new BsoResolver({ key: "bso-community", provider, batch: false });

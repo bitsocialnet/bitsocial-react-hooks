@@ -1,3 +1,4 @@
+import { type NameResolver } from "./name-normalization.js";
 import type { Challenge, ChallengeAnswersByIndex, PublishChallengeAnswersInput } from "../types.js";
 import type { PkcResolveAuthorName, PkcResolveAuthorNameOptions } from "./pkc-types.js";
 export declare const getProtocolClient: (account: any) => any;
@@ -20,6 +21,7 @@ type LegacyResolveAuthorAddress = (options: {
     address: string;
 }) => Promise<string> | string;
 type AuthorNameProtocolClient = {
+    nameResolvers?: NameResolver[];
     resolveAuthorName?: PkcResolveAuthorName;
     resolveAuthorAddress?: LegacyResolveAuthorAddress;
 };

@@ -14,5 +14,6 @@ export declare const markNotificationAsRead: (account: Account, notificationCid:
 export declare const markNotificationAsUnread: (account: Account, notificationCid: string, notificationType?: ModerationNotificationType) => Promise<void>;
 export declare const deleteNotification: (account: Account, notificationCid: string, notificationType?: ModerationNotificationType) => Promise<void>;
 export declare const deleteAllNotifications: (account: Account) => Promise<void>;
+export declare const cancelPendingRoleUpdate: (accountId: string, address: string) => void;
 export declare const addCommunityRoleToAccountsCommunities: (community: Community) => Promise<void>;
 //# sourceMappingURL=accounts-actions-internal.d.ts.map

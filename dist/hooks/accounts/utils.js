@@ -7,12 +7,13 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
         step((generator = generator.apply(thisArg, _arguments || [])).next());
     });
 };
+import { authorIsBlocked } from "../../lib/author-identity.js";
 import { useMemo, useState, useEffect } from "react";
 import memoize from "../../lib/memoize.js";
 import PkcJs from "../../lib/pkc-js/index.js";
 import Logger from "@pkcprotocol/pkc-logger";
 import { getModerationNotificationKey, moderationNotificationTypes, } from "../../stores/accounts/utils.js";
-const log = Logger("bitsocial-react-hooks:accounts:hooks");
+const log = Logger({ namespace: "bitsocial-react-hooks:accounts:hooks" });
 export const useCalculatedNotifications = (account, accountCommentsReplies, accountDeletedNotifications, accountComments) => {
     const moderationNotifications = getModerationNotifications(accountComments);
     return useMemo(() => {
@@ -174,7 +175,6 @@ const getModerationNotifications = (accountComments) => {
     return moderationNotifications;
 };
 const getReplyNotificationsFromAccountCommentsReplies = (accountCommentsReplies, accountBlockedAddresses, accountBlockedCids, accountDeletedNotifications) => {
-    var _a;
     // get reply notifications
     const replyNotifications = [];
     for (const replyCid in accountCommentsReplies) {
@@ -183,7 +183,7 @@ const getReplyNotificationsFromAccountCommentsReplies = (accountCommentsReplies,
             continue;
         }
         if ((accountBlockedAddresses === null || accountBlockedAddresses === void 0 ? void 0 : accountBlockedAddresses[reply.communityAddress]) ||
-            (accountBlockedAddresses === null || accountBlockedAddresses === void 0 ? void 0 : accountBlockedAddresses[(_a = reply.author) === null || _a === void 0 ? void 0 : _a.address])) {
+            authorIsBlocked(reply.author, (value) => !!(accountBlockedAddresses === null || accountBlockedAddresses === void 0 ? void 0 : accountBlockedAddresses[value]))) {
             continue;
         }
         if ((accountBlockedCids === null || accountBlockedCids === void 0 ? void 0 : accountBlockedCids[reply.cid]) ||

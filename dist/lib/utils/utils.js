@@ -13,7 +13,7 @@ import Logger from "@pkcprotocol/pkc-logger";
 import { doesReplyMatchParentCommunity } from "../community-ref.js";
 import { getCommentCommunityAddress, normalizePublicationOptionsForStore } from "../pkc-compat.js";
 import { getPageRpcClients } from "../pkc-compat.js";
-const log = Logger("bitsocial-react-hooks:utils");
+const log = Logger({ namespace: "bitsocial-react-hooks:utils" });
 const merge = (...args) => {
     // @ts-ignore
     const clonedArgs = args.map((arg) => {
@@ -219,27 +219,27 @@ const clientsOnStateChange = (clients, onStateChange) => {
         (_h = clients === null || clients === void 0 ? void 0 : clients.nameResolvers) === null || _h === void 0 ? void 0 : _h[resolverKey].on("statechange", (state) => onStateChange(state, "nameResolvers", resolverKey));
     }
 };
-const pageClientsOnStateChange = (clients, onStateChange) => {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _j, _k;
-    for (const sortType in clients === null || clients === void 0 ? void 0 : clients.ipfsGateways) {
-        for (const clientUrl in (_a = clients === null || clients === void 0 ? void 0 : clients.ipfsGateways) === null || _a === void 0 ? void 0 : _a[sortType]) {
-            (_c = (_b = clients === null || clients === void 0 ? void 0 : clients.ipfsGateways) === null || _b === void 0 ? void 0 : _b[sortType]) === null || _c === void 0 ? void 0 : _c[clientUrl].on("statechange", (state) => onStateChange(state, "ipfsGateways", sortType, clientUrl));
-        }
-    }
-    for (const sortType in clients === null || clients === void 0 ? void 0 : clients.kuboRpcClients) {
-        for (const clientUrl in (_d = clients === null || clients === void 0 ? void 0 : clients.kuboRpcClients) === null || _d === void 0 ? void 0 : _d[sortType]) {
-            (_f = (_e = clients === null || clients === void 0 ? void 0 : clients.kuboRpcClients) === null || _e === void 0 ? void 0 : _e[sortType]) === null || _f === void 0 ? void 0 : _f[clientUrl].on("statechange", (state) => onStateChange(state, "kuboRpcClients", sortType, clientUrl));
-        }
-    }
-    const rpcPageClients = getPageRpcClients(clients);
-    for (const sortType in rpcPageClients) {
-        for (const clientUrl in rpcPageClients === null || rpcPageClients === void 0 ? void 0 : rpcPageClients[sortType]) {
-            (_g = rpcPageClients === null || rpcPageClients === void 0 ? void 0 : rpcPageClients[sortType]) === null || _g === void 0 ? void 0 : _g[clientUrl].on("statechange", (state) => onStateChange(state, "pkcRpcClients", sortType, clientUrl));
-        }
-    }
-    for (const sortType in clients === null || clients === void 0 ? void 0 : clients.libp2pJsClients) {
-        for (const clientUrl in (_h = clients === null || clients === void 0 ? void 0 : clients.libp2pJsClients) === null || _h === void 0 ? void 0 : _h[sortType]) {
-            (_k = (_j = clients === null || clients === void 0 ? void 0 : clients.libp2pJsClients) === null || _j === void 0 ? void 0 : _j[sortType]) === null || _k === void 0 ? void 0 : _k[clientUrl].on("statechange", (state) => onStateChange(state, "libp2pJsClients", sortType, clientUrl));
+const pageClientsOnStateChange = (clients, onStateChange, subscriptions) => {
+    for (const type of ["ipfsGateways", "kuboRpcClients", "pkcRpcClients", "libp2pJsClients"]) {
+        const sorts = clients === null || clients === void 0 ? void 0 : clients[type];
+        for (const sort of Object.keys(sorts || {})) {
+            for (const url of Object.keys(sorts[sort])) {
+                const client = sorts[sort][url];
+                if (subscriptions === null || subscriptions === void 0 ? void 0 : subscriptions.has(client))
+                    continue;
+                let clearProjection;
+                const onState = (state) => {
+                    clearProjection = onStateChange(state, type, sort, url);
+                };
+                client.on("statechange", onState);
+                subscriptions === null || subscriptions === void 0 ? void 0 : subscriptions.set(client, () => {
+                    client.removeListener("statechange", onState);
+                    clearProjection === null || clearProjection === void 0 ? void 0 : clearProjection();
+                });
+                // getPage can create a custom sort's client and start its fetch in the same call.
+                if (subscriptions && client.state && client.state !== "stopped")
+                    onState(client.state);
+            }
         }
     }
 };

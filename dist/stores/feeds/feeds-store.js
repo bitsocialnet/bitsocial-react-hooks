@@ -20,13 +20,14 @@ var __rest = (this && this.__rest) || function (s, e) {
 };
 import assert from "../../lib/assert.js";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:feeds:stores");
+import { getLogErrorCode, withLogTags } from "../../lib/log-tags.js";
+const log = Logger({ namespace: "bitsocial-react-hooks:feeds:stores" });
 import createStore from "zustand";
 import localForageLru from "../../lib/localforage-lru/index.js";
 import { communityPostsCacheExpired } from "../../lib/utils/index.js";
 import { subscribeToOnlineStatus } from "../../lib/online-status.js";
 import { getPkcGetCommunity } from "../../lib/pkc-compat.js";
-import { getCommunityRefKeys, isCommunityRefBlocked, } from "../../lib/community-ref.js";
+import { getCommunityRefKey, getCommunityRefKeys, isCommunityRefBlocked, } from "../../lib/community-ref.js";
 import accountsStore from "../accounts/index.js";
 import communitiesStore, { COMMUNITY_UPDATE_STOP_GRACE_MS } from "../communities/index.js";
 import communitiesPagesStore from "../communities-pages/index.js";
@@ -70,11 +71,7 @@ const subscribeFeedCommunities = (feedName, feedOptions) => {
     feedsCommunitySubscriptions[feedName] = communities;
     const { startCommunityAutoUpdate } = communitiesStore.getState();
     for (const communityRef of communities) {
-        startCommunityAutoUpdate(communityRef, getFeedCommunitySubscriberId(feedName), account).catch((error) => log.error("feedsStore startCommunityAutoUpdate error", {
-            feedName,
-            communityRef,
-            error,
-        }));
+        startCommunityAutoUpdate(communityRef, getFeedCommunitySubscriberId(feedName), account).catch((error) => withLogTags(log, { publicKey: communityRef.publicKey }).error("feedsStore startCommunityAutoUpdate error", { communityKey: getCommunityRefKey(communityRef), errorCode: getLogErrorCode(error) }));
     }
 };
 const unsubscribeFeedCommunities = (feedName) => {
@@ -85,7 +82,7 @@ const unsubscribeFeedCommunities = (feedName) => {
     delete feedsCommunitySubscriptions[feedName];
     const { stopCommunityAutoUpdate } = communitiesStore.getState();
     for (const communityRef of communities) {
-        stopCommunityAutoUpdate(communityRef, getFeedCommunitySubscriberId(feedName)).catch((error) => log.error("feedsStore stopCommunityAutoUpdate error", { feedName, communityRef, error }));
+        stopCommunityAutoUpdate(communityRef, getFeedCommunitySubscriberId(feedName)).catch((error) => withLogTags(log, { publicKey: communityRef.publicKey }).error("feedsStore stopCommunityAutoUpdate error", { communityKey: getCommunityRefKey(communityRef), errorCode: getLogErrorCode(error) }));
     }
 };
 // a feed whose options changed has no community keys with more until it is calculated again, so
@@ -253,15 +250,10 @@ const feedsStore = createStore((setState, getState) => ({
                     .filter((community) => Boolean(community));
                 yield Promise.all(loadedCommunities.map((community) => invalidateCommunityPages(community, sortType, modQueue, account.id)));
             }
-            yield Promise.all(communities.map((communityRef, communityIndex) => communitiesStore
+            yield Promise.all(communities.map((communityRef) => communitiesStore
                 .getState()
                 .refreshCommunity(communityRef, account)
-                .catch((error) => log.error("feedsStore.resetFeed refreshCommunity error", {
-                feedName,
-                community: communityRef,
-                communityKey: communityKeys[communityIndex],
-                error,
-            }))));
+                .catch((error) => withLogTags(log, { publicKey: communityRef.publicKey }).error("feedsStore.resetFeed refreshCommunity error", { communityKey: getCommunityRefKey(communityRef), errorCode: getLogErrorCode(error) }))));
             updateFeeds();
         });
     },
@@ -313,15 +305,8 @@ const feedsStore = createStore((setState, getState) => ({
                 feedsCommunityKeysWithUnavailableSort,
             }));
             log.trace("feedsStore.updateFeeds", {
-                feedsOptions,
-                bufferedFeeds,
-                loadedFeeds,
-                updatedFeeds,
-                bufferedFeedsCommunitiesPostCounts,
                 feedsHaveMore,
                 feedsCommunityKeysWithMore,
-                communities,
-                communitiesPages,
                 feedsCommunityKeysWithNewerPosts,
             });
             updateFeedsPending = false;
@@ -476,12 +461,7 @@ const addCommunitiesPagesOnLowBufferedFeedsCommunitiesPostCounts = () => {
             }
             // community post count is low, fetch next community page
             if (communitiesPostCounts[communityAddress] <= communityPostsLeftBeforeNextPage) {
-                addNextCommunityPageToStore(community, sortType, account, modQueue).catch((error) => log.error("feedsStore communitiesActions.addNextCommunityPageToStore error", {
-                    communityAddress,
-                    community,
-                    sortType,
-                    error,
-                }));
+                addNextCommunityPageToStore(community, sortType, account, modQueue).catch((error) => withLogTags(log, { publicKey: community === null || community === void 0 ? void 0 : community.publicKey }).error("feedsStore communitiesActions.addNextCommunityPageToStore error", { communityAddress, sortType, errorCode: getLogErrorCode(error) }));
             }
         }
     }
@@ -541,10 +521,7 @@ const updateFeedsOnAccountsCommentsChange = (accountsStoreState) => {
 const addCommunitiesToCommunitiesStore = (communityRefs, account) => {
     const addCommunityToStore = communitiesStore.getState().addCommunityToStore;
     for (const communityRef of communityRefs) {
-        addCommunityToStore(communityRef, account).catch((error) => log.error("feedsStore communitiesActions.addCommunityToStore error", {
-            communityRef,
-            error,
-        }));
+        addCommunityToStore(communityRef, account).catch((error) => withLogTags(log, { publicKey: communityRef.publicKey }).error("feedsStore communitiesActions.addCommunityToStore error", { communityKey: getCommunityRefKey(communityRef), errorCode: getLogErrorCode(error) }));
     }
 };
 // reset store in between tests

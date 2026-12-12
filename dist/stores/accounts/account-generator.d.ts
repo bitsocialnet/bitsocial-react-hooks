@@ -35,6 +35,7 @@ declare const accountGenerator: {
         version: number;
         name: string;
         author: {
+            publicKey: any;
             address: any;
             wallets: {
                 eth: {

@@ -1,5 +1,6 @@
 import { Account, Communities, AccountComment, AccountsComments, AccountsCommentsIndexes, AccountCommentsIndex, CommentCidsToAccountsComments, Comment, AccountEdit, AccountEditsSummary, AccountVote, ModerationNotificationType } from "../../types.js";
-export declare const getAccountCommunities: (account: Account, communities: Communities) => any;
+export declare const resolveAccountRole: (account: Account, community: Communities[string]) => Promise<any>;
+export declare const getAccountCommunities: (account: Account, source: Communities | (() => Communities)) => Promise<any>;
 export declare const getCommentCidsToAccountsComments: (accountsComments: AccountsComments) => CommentCidsToAccountsComments;
 export declare const sanitizeAccountCommentForState: (comment: Comment) => any;
 export declare const sanitizeStoredAccountComment: (comment: Comment) => any;
@@ -32,7 +33,7 @@ export declare const getFreshestLoadedComment: (commentCid: string, ...additiona
 export declare const addShortAddressesToAccountComment: (comment: Comment) => Comment;
 export declare const addShortCommunityAddressToAccountPublication: <Publication extends AccountVote | AccountEdit | undefined>(publication: Publication) => Publication;
 declare const utils: {
-    getAccountCommunities: (account: Account, communities: Communities) => any;
+    getAccountCommunities: (account: Account, source: Communities | (() => Communities)) => Promise<any>;
     getCommentCidsToAccountsComments: (accountsComments: AccountsComments) => CommentCidsToAccountsComments;
     getAccountCommentsIndex: (accountComments: AccountComment[] | undefined) => AccountCommentsIndex;
     getAccountsCommentsIndexes: (accountsComments: AccountsComments) => AccountsCommentsIndexes;

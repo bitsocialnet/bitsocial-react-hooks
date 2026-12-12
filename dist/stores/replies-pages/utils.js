@@ -1,8 +1,9 @@
 import repliesStore from "../replies/index.js";
 import repliesCommentsStore from "../replies/replies-comments-store.js";
 import Logger from "@pkcprotocol/pkc-logger";
+import { withLogTags } from "../../lib/log-tags.js";
 // include replies pages store with feeds for debugging
-const log = Logger("bitsocial-react-hooks:replies:stores");
+const log = Logger({ namespace: "bitsocial-react-hooks:replies:stores" });
 const getSortTypeFromPage = (page) => {
     var _a, _b, _c;
     for (const reply of page.comments || []) {
@@ -33,10 +34,7 @@ export const addChildrenRepliesFeedsToAddToStore = (page, comment) => {
     for (const feedOptions of feedsOptionsToAddToStore) {
         addRepliesFeedsToStoreRecursively(page, feedOptions);
     }
-    log("repliesPagesStore.addChildrenRepliesFeedsToAddToStore", {
-        feedsToAddToStore,
-        commentsToAddToStoreOrUpdate,
-    });
+    withLogTags(log, { parentCid: comment.cid, publicKey: comment.communityPublicKey })("repliesPagesStore.addChildrenRepliesFeedsToAddToStore", { feedCount: feedsToAddToStore.length, commentCount: commentsToAddToStoreOrUpdate.length });
     addFeedsToStore(feedsToAddToStore);
     repliesCommentsStore.getState().addCommentsToStoreOrUpdateComments(commentsToAddToStoreOrUpdate);
 };

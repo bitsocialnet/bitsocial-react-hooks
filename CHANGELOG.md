@@ -1,3 +1,12 @@
+# [0.7.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.6.1...v0.7.0) (2026-12-12)
+
+
+### Bug Fixes
+
+* **stores:** apply wordfilter/v1 with the contract's case folding and limits ([#219](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/219)) ([fd3f1d2](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/fd3f1d214a987f2c34aa2e8ac0c0fe1937e2c44f)), closes [#216](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/216)
+
+
+
 ## [0.6.1](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.6.0...v0.6.1) (2026-12-09)
 
 

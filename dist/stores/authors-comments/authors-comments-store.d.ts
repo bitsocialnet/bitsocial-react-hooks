@@ -1,7 +1,18 @@
+import type { PkcClient } from "../../lib/pkc-types.js";
 import { AuthorCommentsOptions, Comment } from "../../types.js";
 export declare const commentsPerPage = 25;
 export declare const commentBufferSize = 50;
+type ProfileResolution = {
+    request: Promise<string>;
+    subscribers: Map<string, number>;
+    result?: {
+        key?: string;
+        error?: Error;
+    };
+};
 type AuthorsCommentsState = {
+    profileResolutions: Map<PkcClient, Map<string, ProfileResolution>>;
+    subscribeToProfileName: (client: PkcClient, name: string, candidateKey: string) => () => void;
     options: {
         [authorCommentsName: string]: AuthorCommentsOptions;
     };

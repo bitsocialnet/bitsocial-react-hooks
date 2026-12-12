@@ -75,9 +75,16 @@ const getCommunityRefIdentifiers = (communityRef, community) => {
 };
 export const doesAddressMatchCommunityRef = (communityAddress, communityRef, community) => typeof communityAddress === "string" &&
     getCommunityRefIdentifiers(communityRef, community).includes(communityAddress);
+export const hasLegacyCommunityAddress = (comment) => {
+    var _a;
+    const record = (_a = comment === null || comment === void 0 ? void 0 : comment.raw) === null || _a === void 0 ? void 0 : _a.comment;
+    return !!record && typeof record === "object" && "subplebbitAddress" in record;
+};
 export const doesCommentMatchCommunityRef = (comment, communityRef, community) => {
     var _a, _b;
     const record = (_a = comment === null || comment === void 0 ? void 0 : comment.raw) === null || _a === void 0 ? void 0 : _a.comment;
+    if (hasLegacyCommunityAddress(comment))
+        return false;
     const recordKey = getCommunityPublicKeyFromWire(record);
     const anchorKey = (_b = community === null || community === void 0 ? void 0 : community.anchor) === null || _b === void 0 ? void 0 : _b.publicKey;
     if (anchorKey && recordKey && anchorKey !== recordKey)
@@ -102,6 +109,8 @@ export const doesReplyMatchParentCommunity = (reply, parent, community) => {
     if (parentCommunity) {
         return doesCommentMatchCommunityRef(reply, parentCommunity, parentCommunity);
     }
+    if (hasLegacyCommunityAddress(reply))
+        return false;
     const replyRecord = (_b = reply.raw) === null || _b === void 0 ? void 0 : _b.comment;
     const replyAddress = (_d = (_c = getCommunityNameFromWire(replyRecord)) !== null && _c !== void 0 ? _c : getCommunityPublicKeyFromWire(replyRecord)) !== null && _d !== void 0 ? _d : reply.communityAddress;
     return replyAddress === parent.communityAddress;

@@ -10,7 +10,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
 };
 import Logger from "@pkcprotocol/pkc-logger";
 import assert from "../assert.js";
-const log = Logger("bitsocial-react-hooks:pkc-js");
+const log = Logger({ namespace: "bitsocial-react-hooks:pkc-js" });
 let loadedDefaultPkc;
 const getShortAddressValue = (params = {}) => { var _a; return (_a = params.name) !== null && _a !== void 0 ? _a : params.address; };
 const normalizeShortAddressParams = (params = {}) => {

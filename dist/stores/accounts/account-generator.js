@@ -7,6 +7,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
         step((generator = generator.apply(thisArg, _arguments || [])).next());
     });
 };
+import { getLogErrorCode } from "../../lib/log-tags.js";
 import PkcJs from "../../lib/pkc-js/index.js";
 import validator from "../../lib/validator.js";
 import chain from "../../lib/chain/index.js";
@@ -14,7 +15,7 @@ import { v4 as uuid } from "uuid";
 import accountsDatabase from "./accounts-database.js";
 import { getPkcClientOptions, normalizeAccountProtocolConfig, withProtocolAliases, } from "../../lib/pkc-compat.js";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:accounts:stores");
+const log = Logger({ namespace: "bitsocial-react-hooks:accounts:stores" });
 export const DEFAULT_ETH_RPC_URL = "https://ethereum-rpc.publicnode.com";
 export const DEFAULT_ETH_RPC_URLS = [
     DEFAULT_ETH_RPC_URL,
@@ -113,9 +114,12 @@ const generateDefaultAccount = () => __awaiter(void 0, void 0, void 0, function*
     }, pkcOptions));
     // handle errors or error events are uncaught
     // no need to log them because pkc-js already logs them
-    pkc.on("error", (error) => log.error("uncaught pkc instance error, should never happen", { error }));
+    pkc.on("error", (error) => log.error("uncaught pkc instance error, should never happen", {
+        errorCode: getLogErrorCode(error),
+    }));
     const signer = yield pkc.createSigner();
     const author = {
+        publicKey: signer.address,
         address: signer.address,
         wallets: {
             eth: yield chain.getEthWalletFromPkcPrivateKey(signer.privateKey, signer.address),

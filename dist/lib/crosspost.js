@@ -45,12 +45,7 @@ export const getEmbeddedCommentRuntimeFields = (record) => {
         catch (_b) { }
     }
     const wireAuthor = record.author && typeof record.author === "object" ? record.author : {};
-    // Old signed records put a name in author.address; newer ones use author.name.
-    const authorName = typeof wireAuthor.name === "string"
-        ? wireAuthor.name
-        : typeof wireAuthor.address === "string" && wireAuthor.address.includes(".")
-            ? wireAuthor.address
-            : undefined;
+    const authorName = typeof wireAuthor.name === "string" ? wireAuthor.name : undefined;
     const authorAddress = authorName || authorPublicKey;
     const author = authorAddress
         ? Object.assign(Object.assign(Object.assign(Object.assign({}, (authorName ? { name: authorName } : undefined)), { address: authorAddress }), (authorPublicKey ? { publicKey: authorPublicKey } : undefined)), { shortAddress: getShortAddress(authorAddress) }) : undefined;

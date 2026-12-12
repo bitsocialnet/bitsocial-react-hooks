@@ -4,6 +4,10 @@ export declare const replaceDatabaseArraysWithRollback: (replacements: {
     items: any[];
     metadata: Record<string, any>;
 }[]) => Promise<void>;
+type AddAccountOptions = {
+    returnHydratedAccount?: boolean;
+    previousAccount?: Account;
+};
 type ImportedAccountHistory = {
     accountComments?: Comment[];
     accountVotes?: CreateCommentOptions[];
@@ -20,9 +24,10 @@ declare const database: {
     addAccountComment: (accountId: string, comment: CreateCommentOptions | Comment, accountCommentIndex?: number) => Promise<void>;
     updateAccountCommentModerationNotifications: (accountId: string, accountCommentIndex: number, commentCid: string, updateModerationNotifications: (moderationNotifications: AccountCommentModerationNotifications) => AccountCommentModerationNotifications) => Promise<void>;
     deleteAccountComment: (accountId: string, accountCommentIndex: number) => Promise<void>;
-    addAccount: (account: Account, options?: {
-        returnHydratedAccount?: boolean;
-    }) => Promise<Account | undefined>;
+    addAccount: (account: Account, options?: AddAccountOptions) => Promise<Account | undefined>;
+    rememberAccountSnapshot: (account: Account) => void;
+    getAccountSnapshot: (account: Account) => Account;
+    updateAccount: (accountId: string, update: (account: Account) => Account | undefined) => Promise<Account | null>;
     removeAccount: (account: Account) => Promise<void>;
     repairAccountsMetadata: () => Promise<string[]>;
     getExportedAccountJson: (accountId: string) => Promise<string>;

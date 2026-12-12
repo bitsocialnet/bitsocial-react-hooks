@@ -619,6 +619,10 @@ export class Comment extends Publication {
         this.content = (_b = createCommentOptions === null || createCommentOptions === void 0 ? void 0 : createCommentOptions.content) !== null && _b !== void 0 ? _b : rawComment === null || rawComment === void 0 ? void 0 : rawComment.content;
         const author = (_c = createCommentOptions === null || createCommentOptions === void 0 ? void 0 : createCommentOptions.author) !== null && _c !== void 0 ? _c : rawComment === null || rawComment === void 0 ? void 0 : rawComment.author;
         this.author = author ? Object.assign({}, author) : undefined;
+        if (this.author && (createCommentOptions === null || createCommentOptions === void 0 ? void 0 : createCommentOptions.signer)) {
+            this.author.publicKey = createCommentOptions.signer.address;
+            this.author.address = this.author.name || this.author.publicKey;
+        }
         this.timestamp = (_d = createCommentOptions === null || createCommentOptions === void 0 ? void 0 : createCommentOptions.timestamp) !== null && _d !== void 0 ? _d : rawComment === null || rawComment === void 0 ? void 0 : rawComment.timestamp;
         this.parentCid = (_e = createCommentOptions === null || createCommentOptions === void 0 ? void 0 : createCommentOptions.parentCid) !== null && _e !== void 0 ? _e : rawComment === null || rawComment === void 0 ? void 0 : rawComment.parentCid;
         this.communityAddress = (_f = createCommentOptions === null || createCommentOptions === void 0 ? void 0 : createCommentOptions.communityAddress) !== null && _f !== void 0 ? _f : rawComment === null || rawComment === void 0 ? void 0 : rawComment.communityAddress;

@@ -8,6 +8,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
     });
 };
 import assert from "./assert.js";
+import { assertNormalizedName } from "./name-normalization.js";
 import { isBsoName } from "./community-address.js";
 export const getProtocolClient = (account) => account === null || account === void 0 ? void 0 : account.pkc;
 export const getProtocolOptions = (account) => account === null || account === void 0 ? void 0 : account.pkcOptions;
@@ -86,10 +87,16 @@ const normalizeResolvedAuthorName = (result) => {
     if (typeof result === "string") {
         return result;
     }
+    if ((result === null || result === void 0 ? void 0 : result.resolvedAuthorName) === null) {
+        throw Object.assign(new Error("Author name has no record"), {
+            code: "ERR_AUTHOR_NAME_HAS_NO_RECORD",
+        });
+    }
     assert(typeof (result === null || result === void 0 ? void 0 : result.resolvedAuthorName) === "string", "protocol client resolveAuthorName returned invalid resolvedAuthorName");
     return result.resolvedAuthorName;
 };
 export const resolveAuthorNameWithProtocol = (protocolClient, options) => __awaiter(void 0, void 0, void 0, function* () {
+    yield assertNormalizedName(options.name, "ERR_AUTHOR_NAME_NOT_NORMALIZED", { name: options.name }, protocolClient === null || protocolClient === void 0 ? void 0 : protocolClient.nameResolvers);
     const resolveAuthorName = protocolClient === null || protocolClient === void 0 ? void 0 : protocolClient.resolveAuthorName;
     if (typeof resolveAuthorName === "function") {
         return normalizeResolvedAuthorName(yield resolveAuthorName.call(protocolClient, options));

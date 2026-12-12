@@ -13,7 +13,7 @@ declare const utils: {
     retryInfinityMinTimeout: number;
     retryInfinityMaxTimeout: number;
     clientsOnStateChange: (clients: any, onStateChange: Function) => void;
-    pageClientsOnStateChange: (clients: any, onStateChange: Function) => void;
+    pageClientsOnStateChange: (clients: any, onStateChange: Function, subscriptions?: Map<object, () => void>) => void;
     communityPostsCacheExpired: (community: any) => boolean;
     commentIsValid: (comment: Comment, { validateReplies, blockCommunity }: any | undefined, pkc: any) => Promise<boolean>;
     removeInvalidComments: (comments: Comment[], { validateReplies, blockCommunity }: any, pkc: any) => Promise<Comment[]>;
