@@ -1,9 +1,9 @@
 import { Search as SearchIcon, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 type SearchEntry = { title: string; group: string; url: string; text: string };
 
-export default function Search() {
+export default function Search({ beforeOpen }: { beforeOpen?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const request = useRef<AbortController | null>(null);
@@ -11,8 +11,9 @@ export default function Search() {
   const [query, setQuery] = useState("");
   const [status, setStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
 
-  const openSearch = useCallback(async () => {
+  const openSearch = useEffectEvent(async () => {
     if (!dialog.current || dialog.current.open) return;
+    beforeOpen?.();
     dialog.current.showModal();
     input.current?.focus();
     if (index || request.current) return;
@@ -33,7 +34,7 @@ export default function Search() {
     } finally {
       if (request.current === controller) request.current = null;
     }
-  }, [index]);
+  });
 
   useEffect(() => {
     const handleShortcut = (event: KeyboardEvent) => {
@@ -42,9 +43,19 @@ export default function Search() {
         void openSearch();
       }
     };
+    // One dialog serves every trigger: the topbar, its mobile menu, and static pages such as the 404.
+    const handleTrigger = (event: MouseEvent) => {
+      if (event.target instanceof Element && event.target.closest("[data-search-open]")) {
+        void openSearch();
+      }
+    };
     document.addEventListener("keydown", handleShortcut);
-    return () => document.removeEventListener("keydown", handleShortcut);
-  }, [openSearch]);
+    document.addEventListener("click", handleTrigger);
+    return () => {
+      document.removeEventListener("keydown", handleShortcut);
+      document.removeEventListener("click", handleTrigger);
+    };
+  }, []);
 
   useEffect(() => () => request.current?.abort(), []);
 
@@ -74,83 +85,71 @@ export default function Search() {
               : "No results. Try “feed”, “account”, or “publishing”.";
 
   return (
-    <>
-      <button
-        type="button"
-        className="search-trigger"
-        onClick={() => void openSearch()}
-        aria-label="Search documentation"
-      >
-        <SearchIcon size={16} />
-        <span>Search docs</span>
-        <kbd>⌘ K</kbd>
-      </button>
-      <dialog
-        ref={dialog}
-        id="search-dialog"
-        aria-labelledby="search-title"
-        onKeyDown={(event) => {
-          // Search inputs consume Escape to clear text before the dialog can close.
-          if (event.key === "Escape") {
-            event.preventDefault();
-            dialog.current?.close();
-          }
-        }}
-        onClick={(event) => {
-          if (event.target === event.currentTarget) dialog.current?.close();
-        }}
-      >
-        <div className="search-top">
-          <SearchIcon size={20} />
-          <label id="search-title" className="sr-only" htmlFor="docs-search">
-            Search documentation
-          </label>
-          <input
-            ref={input}
-            id="docs-search"
-            type="search"
-            placeholder="Search hooks, guides, and recipes…"
-            autoComplete="off"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-          <button
-            type="button"
-            className="icon-button"
-            onClick={() => dialog.current?.close()}
-            aria-label="Close search"
-          >
-            <X size={20} />
-          </button>
-        </div>
-        <p id="search-status" className="search-status" role="status">
-          {message}
-        </p>
-        <div id="search-results">
-          {matches.map((entry) => {
-            const position = normalizedQuery ? entry.text.toLowerCase().indexOf(terms[0]) : 0;
-            const start = Math.max(0, position - 45);
-            return (
-              <a key={entry.url} href={entry.url} className="search-result">
-                <small>{entry.group}</small>
-                <strong>{entry.title}</strong>
-                <span>
-                  {start ? "…" : ""}
-                  {entry.text.slice(start, start + 150)}…
-                </span>
-              </a>
-            );
-          })}
-        </div>
-        <div className="search-hint">
-          <span>
-            <kbd>Tab</kbd> to browse results
-          </span>
-          <span>
-            <kbd>Esc</kbd> to close
-          </span>
-        </div>
-      </dialog>
-    </>
+    <dialog
+      ref={dialog}
+      id="search-dialog"
+      aria-labelledby="search-title"
+      onKeyDown={(event) => {
+        // Search inputs consume Escape to clear text before the dialog can close.
+        if (event.key === "Escape") {
+          event.preventDefault();
+          dialog.current?.close();
+        }
+      }}
+      onClick={(event) => {
+        if (event.target === event.currentTarget) dialog.current?.close();
+      }}
+    >
+      <div className="search-top">
+        <SearchIcon size={20} />
+        <label id="search-title" className="sr-only" htmlFor="docs-search">
+          Search documentation
+        </label>
+        <input
+          ref={input}
+          id="docs-search"
+          type="search"
+          placeholder="Search hooks, guides, and recipes…"
+          autoComplete="off"
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <button
+          type="button"
+          className="icon-button"
+          onClick={() => dialog.current?.close()}
+          aria-label="Close search"
+        >
+          <X size={20} />
+        </button>
+      </div>
+      <p id="search-status" className="search-status" role="status">
+        {message}
+      </p>
+      <div id="search-results">
+        {matches.map((entry) => {
+          const position = normalizedQuery ? entry.text.toLowerCase().indexOf(terms[0]) : 0;
+          const start = Math.max(0, position - 45);
+          return (
+            <a key={entry.url} href={entry.url} className="search-result">
+              <small>{entry.group}</small>
+              <strong>{entry.title}</strong>
+              <span>
+                {start ? "…" : ""}
+                {entry.text.slice(start, start + 150)}…
+              </span>
+            </a>
+          );
+        })}
+      </div>
+      <div className="search-hint">
+        <span>
+          <kbd>Tab</kbd> to browse results
+        </span>
+        <span>
+          <kbd>Esc</kbd> to close
+        </span>
+      </div>
+    </dialog>
   );
 }
