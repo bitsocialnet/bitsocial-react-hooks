@@ -128,11 +128,22 @@ describe("accounts-database", () => {
         type: "eip191",
       },
     };
-    // the current version, so loading writes the account only to save a repair
-    const makeCurrentAccount = (id: string, overrides: any) =>
-      makeAccount({ id, name: id, signer, version: accountsDatabase.accountVersion, ...overrides });
+    const hkdfAddress = "0x0968619CAB79E712Fc6536f3335d8aa4C01Bd96D";
+    // Most repair cases use an already migrated legacy account, so only a repair writes to disk.
+    const makeWalletAccount = (
+      id: string,
+      { version = accountsDatabase.accountVersion, ...overrides }: any,
+    ) =>
+      makeAccount({
+        id,
+        name: id,
+        signer,
+        version,
+        ...(version >= 8 && { ethWalletDerivation: "legacy", signerSeedExposed: true }),
+        ...overrides,
+      });
     const storeAccount = (id: string, overrides: any) =>
-      accountsDatabase.accountsDatabase.setItem(id, makeCurrentAccount(id, overrides));
+      accountsDatabase.accountsDatabase.setItem(id, makeWalletAccount(id, overrides));
     // the repair is saved in the background, after getAccounts resolves
     const waitForStoredEthWallet = (id: string, wallet: unknown) =>
       vi.waitFor(async () =>
@@ -157,11 +168,17 @@ describe("accounts-database", () => {
 
     afterEach(() => vi.restoreAllMocks());
 
-    test("re-signs an old built-in proof over the key address and saves it", async () => {
+    test("migrates a v7 built-in wallet without rotating it and repairs its obsolete proof", async () => {
       await storeAccount("built-in", {
+        version: 7,
         author: { address: "name.bso", wallets: { eth: oldBuiltInWallet } },
       });
       const accounts = await accountsDatabase.getAccounts(["built-in"]);
+      expect(accounts["built-in"]).toMatchObject({
+        version: 8,
+        ethWalletDerivation: "legacy",
+        signerSeedExposed: true,
+      });
       const repairedWallet = accounts["built-in"].author.wallets.eth;
       expect(repairedWallet.address).toBe(oldBuiltInWallet.address);
       // bound to the key address even though author.address is a name
@@ -172,15 +189,18 @@ describe("accounts-database", () => {
       // a valid proof is left as it is on the next load
       const reloaded = await accountsDatabase.getAccounts(["built-in"]);
       expect(reloaded["built-in"].author.wallets.eth).toEqual(repairedWallet);
+      expect(reloaded["built-in"].ethWalletDerivation).toBe("legacy");
+      expect(reloaded["built-in"].signerSeedExposed).toBe(true);
     });
 
-    test("replaces an external wallet with an invalid proof by the built-in one", async () => {
+    test("uses HKDF when an invalid v7 external wallet needs a built-in replacement", async () => {
       // e.g. a 5chan Pass login signed in the old format: the account is logged out of it
       const externalWallet = {
         ...oldBuiltInWallet,
         address: "0x5050A4F4b3f9338C3472dcC01A87C76A144b3c9c",
       };
       await storeAccount("external", {
+        version: 7,
         author: {
           address: signer.address,
           wallets: { eth: externalWallet, sol: { address: "sol" } },
@@ -188,11 +208,29 @@ describe("accounts-database", () => {
       });
       const accounts = await accountsDatabase.getAccounts(["external"]);
       const { eth, sol } = accounts["external"].author.wallets;
-      expect(eth.address).toBe(oldBuiltInWallet.address);
+      expect(accounts.external.ethWalletDerivation).toBe("hkdf-v1");
+      expect(accounts.external.signerSeedExposed).toBe(true);
+      expect(eth.address).toBe(hkdfAddress);
       expect(verifyAuthorWallet(eth, signer.address).outcome).toBe("valid");
       // other chains are left as they are
       expect(sol).toEqual({ address: "sol" });
       await waitForStoredEthWallet("external", eth);
+    });
+
+    test("repairs a v8 HKDF proof without falling back to the legacy signing key", async () => {
+      await storeAccount("hkdf", {
+        ethWalletDerivation: "hkdf-v1",
+        signerSeedExposed: false,
+        author: {
+          address: signer.address,
+          wallets: { eth: { ...oldBuiltInWallet, address: hkdfAddress } },
+        },
+      });
+      const account = await accountsDatabase.getAccount("hkdf");
+      expect(account.signerSeedExposed).toBe(false);
+      expect(account.author.wallets.eth.address).toBe(hkdfAddress);
+      expect(verifyAuthorWallet(account.author.wallets.eth, signer.address).outcome).toBe("valid");
+      await waitForStoredEthWallet("hkdf", account.author.wallets.eth);
     });
 
     test("keeps an external wallet with a valid proof and one of an unknown type", async () => {
@@ -202,6 +240,7 @@ describe("accounts-database", () => {
         signature: { signature: "x", type: "future" },
       };
       await storeAccount("valid-external", {
+        version: 7,
         author: { address: signer.address, wallets: { eth: validExternalWallet } },
       });
       await storeAccount("unknown-type", {
@@ -209,6 +248,7 @@ describe("accounts-database", () => {
       });
       const accounts = await accountsDatabase.getAccounts(["valid-external", "unknown-type"]);
       expect(accounts["valid-external"].author.wallets.eth).toEqual(validExternalWallet);
+      expect(accounts["valid-external"].signerSeedExposed).toBe(true);
       expect(accounts["unknown-type"].author.wallets.eth).toEqual(unknownTypeWallet);
     });
 
@@ -216,7 +256,7 @@ describe("accounts-database", () => {
       await storeAccount("retry", {
         author: { address: signer.address, wallets: { eth: oldBuiltInWallet } },
       });
-      vi.spyOn(chain, "getEthWalletFromPkcPrivateKey").mockRejectedValueOnce(
+      vi.spyOn(chain, "getAccountEthWallet").mockRejectedValueOnce(
         Error("failed to fetch dynamically imported module"),
       );
       const failed = await accountsDatabase.getAccounts(["retry"]);
@@ -308,15 +348,15 @@ describe("accounts-database", () => {
           version,
           author: { address: signer.address, wallets: { eth: oldBuiltInWallet } },
         });
-        const getEthWalletFromPkcPrivateKey = chain.getEthWalletFromPkcPrivateKey;
-        vi.spyOn(chain, "getEthWalletFromPkcPrivateKey").mockImplementationOnce(async (...args) => {
+        const getAccountEthWallet = chain.getAccountEthWallet;
+        vi.spyOn(chain, "getAccountEthWallet").mockImplementationOnce(async (account) => {
           await accountsDatabase.addAccount(
-            makeCurrentAccount("raced", {
+            makeWalletAccount("raced", {
               author: { address: signer.address, wallets: { eth: oldBuiltInWallet } },
               subscriptions: ["newer"],
             }) as any,
           );
-          return getEthWalletFromPkcPrivateKey(...args);
+          return getAccountEthWallet(account);
         });
         const accounts = await accountsDatabase.getAccounts(["raced"]);
         await waitForStoredEthWallet("raced", accounts["raced"].author.wallets.eth);
@@ -330,19 +370,19 @@ describe("accounts-database", () => {
         author: { address: signer.address, wallets: { eth: oldBuiltInWallet } },
       });
       const newerWallet = await signExternalWallet(Math.floor(Date.now() / 1000));
-      const getEthWalletFromPkcPrivateKey = chain.getEthWalletFromPkcPrivateKey;
-      vi.spyOn(chain, "getEthWalletFromPkcPrivateKey").mockImplementationOnce(async (...args) => {
+      const getAccountEthWallet = chain.getAccountEthWallet;
+      vi.spyOn(chain, "getAccountEthWallet").mockImplementationOnce(async (account) => {
         await accountsDatabase.addAccount(
-          makeCurrentAccount("replaced", {
+          makeWalletAccount("replaced", {
             author: { address: signer.address, wallets: { eth: newerWallet } },
           }) as any,
         );
-        return getEthWalletFromPkcPrivateKey(...args);
+        return getAccountEthWallet(account);
       });
       await accountsDatabase.getAccounts(["replaced"]);
       // a later queued write runs after the repair's save
       await accountsDatabase.addAccount(
-        makeCurrentAccount("other", { author: { address: signer.address, wallets: {} } }) as any,
+        makeWalletAccount("other", { author: { address: signer.address, wallets: {} } }) as any,
       );
       expect(
         (await accountsDatabase.accountsDatabase.getItem<any>("replaced")).author.wallets.eth,
@@ -354,20 +394,20 @@ describe("accounts-database", () => {
         author: { address: signer.address, wallets: { eth: oldBuiltInWallet } },
       });
       const newSigner = { ...signer, privateKey: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=" };
-      const getEthWalletFromPkcPrivateKey = chain.getEthWalletFromPkcPrivateKey;
-      vi.spyOn(chain, "getEthWalletFromPkcPrivateKey").mockImplementationOnce(async (...args) => {
+      const getAccountEthWallet = chain.getAccountEthWallet;
+      vi.spyOn(chain, "getAccountEthWallet").mockImplementationOnce(async (account) => {
         await accountsDatabase.addAccount(
-          makeCurrentAccount("new-signer", {
+          makeWalletAccount("new-signer", {
             signer: newSigner,
             author: { address: signer.address, wallets: { eth: oldBuiltInWallet } },
           }) as any,
         );
-        return getEthWalletFromPkcPrivateKey(...args);
+        return getAccountEthWallet(account);
       });
       await accountsDatabase.getAccounts(["new-signer"]);
       // a later queued write runs after the repair's save
       await accountsDatabase.addAccount(
-        makeCurrentAccount("other", { author: { address: signer.address, wallets: {} } }) as any,
+        makeWalletAccount("other", { author: { address: signer.address, wallets: {} } }) as any,
       );
       const stored = await accountsDatabase.accountsDatabase.getItem<any>("new-signer");
       // the proof signed for the old key isn't saved beside the new one; the next load repairs it

@@ -57,6 +57,14 @@ Version 0.7.0 exposes the signer as `author.publicKey` and checks the normalized
 
 The NFT avatar APIs (`useAuthorAvatar` and `setAuthorAvatarsWhitelistedTokenAddresses`) are deprecated and retained for compatibility. For profile avatars, use `suggested.avatarUrl` from the verified [BSIP-14 author community](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-14.md#finding-a-profile) at the author's signer key. Discover profiles on demand and reuse cached profiles for inline avatars; see the [migration guidance](docs/reference.md#legacy-nft-avatar-apis).
 
+## Built-in Ethereum wallets
+
+New accounts derive a separate Ethereum key. Existing built-in wallets keep their address so passes stay usable. **Upgrading changes the result of the private-key helper.** Use [the account-aware wallet APIs](docs/reference.md#built-in-ethereum-wallets) for existing accounts. Never import a PKC signer seed into a wallet.
+
+## Private account history
+
+[Encrypted account sync](docs/reference.md#encrypted-account-sync) is opt-in and needs a user-selected store. A second device recognizes pseudonymous posts through synced or imported history. Community-provided author tags are ignored.
+
 ## Explore the docs
 
 Read the guides at [hooks.bitsocial.net](https://hooks.bitsocial.net/), or browse their source here:

@@ -1,3 +1,4 @@
+import { isClientRetired, retainClient } from "../../stores/accounts/client-lifecycle";
 import { getLogErrorCode } from "../../lib/log-tags";
 import { useCallback, useMemo, useState, useEffect } from "react";
 import isEqual from "../../lib/is-equal";
@@ -52,7 +53,7 @@ import {
   isModerationNotificationType,
 } from "../../stores/accounts/utils";
 import { addCommentModeration } from "../../lib/utils/comment-moderation";
-import { isCommentBySigner, useAuthorTagCheckStore } from "../../lib/author-tag-check";
+import { isCommentBySigner, useSignerKeyStore } from "../../lib/comment-signer";
 import useInterval from "../utils/use-interval";
 import PkcJs from "../../lib/pkc-js";
 
@@ -872,17 +873,16 @@ const isInAccountComments = (
 };
 
 /**
- * Whether the account published a loaded comment: it is in the account's local history (pending
- * comments included), it is signed by the account's key, or the community that aliased it on a
- * pseudonymous board tagged it as the account's (`pseudonymityAuthorTag`). The last two work on any
- * device holding the account key. Defaults to the active account. Use it outside React, e.g. to
- * check every reply of a thread.
+ * A comment belongs to the account if it appears in its local history (including pending comments)
+ * or bears its signing key. A community that re-signs a comment under an alias replaces the
+ * account's signature, so recognizing that comment requires the account's history.
+ * Defaults to the active account. Use this outside React to check the replies in a thread.
  *
- * The signature and the tag are read, not verified: pass comments loaded through the hooks or
- * pkc-js, which verify them, or a comment from another source only after validateComment.
+ * Pass comments loaded through the hooks or pkc-js. Verify comments from other sources with
+ * validateComment first.
  *
- * The tag check loads the first time a comment needs it. Until then a comment recognized only by
- * its tag returns false; useIsAccountComment rerenders once it has loaded.
+ * Older backups missing signer.publicKey require a lazy Ed25519 lookup. A signature match returns
+ * false until the lookup loads. useIsAccountComment rerenders when it is ready.
  */
 export function isAccountComment(
   comment: Comment | undefined,
@@ -916,13 +916,8 @@ export function useIsAccountComment(options?: UseIsAccountCommentOptions): boole
   const inAccountComments = useAccountsStore((state) =>
     isInAccountComments(state, accountId, comment),
   );
-  const authorTagCheckLoaded = useAuthorTagCheckStore((state) => state.loaded);
-  const bySigner = useMemo(
-    () => isCommentBySigner(comment, signer),
-    // a tagged comment reads as not the account's until the author tag check loads
-    [comment, signer, authorTagCheckLoaded],
-  );
-  return inAccountComments || bySigner;
+  const derivePublicKey = useSignerKeyStore((state) => state.derivePublicKey);
+  return inAccountComments || isCommentBySigner(comment, signer, derivePublicKey);
 }
 
 /**
@@ -1330,6 +1325,63 @@ export function useEditedComment(options?: UseEditedCommentOptions): UseEditedCo
   );
 }
 
+type TopicSubscription = {
+  users: number;
+  ready: Promise<void>;
+  closing?: Promise<void>;
+  release: () => void;
+};
+const topicSubscriptions = new WeakMap<object, Map<string, TopicSubscription>>();
+
+// pkc-js keeps a single handler per topic, even if several hooks need it. Share both
+// the pending subscribe and its client lease, including across a Strict Mode remount.
+const joinTopic = (client: Account["pkc"], communityAddress: string) => {
+  const topics = topicSubscriptions.get(client) ?? new Map<string, TopicSubscription>();
+  const previous = topics.get(communityAddress);
+  const subscribe = async () => {
+    // A late unsubscribe must not remove a newly mounted hook's subscription.
+    if (previous?.closing) await previous.closing;
+    await client.pubsubSubscribe(communityAddress);
+  };
+  const topic: TopicSubscription =
+    previous && !previous.closing
+      ? previous
+      : { users: 0, release: retainClient(client), ready: subscribe() };
+  const release = () => {
+    if (topics.get(communityAddress) === topic) topics.delete(communityAddress);
+    topic.release();
+  };
+  if (topic !== previous) {
+    topicSubscriptions.set(client, topics);
+    topics.set(communityAddress, topic);
+    void topic.ready.catch(release);
+  }
+  topic.users++;
+  const unsubscribe = async () => {
+    try {
+      await client.pubsubUnsubscribe(communityAddress);
+    } catch (error) {
+      log.error("usePubsubSubscribe pkc.pubsubUnsubscribe error", {
+        communityAddress,
+        errorCode: getLogErrorCode(error),
+      });
+    } finally {
+      release();
+    }
+  };
+  const leave = async () => {
+    topic.users--;
+    if (topic.users) return;
+    try {
+      await topic.ready;
+    } catch {
+      return; // subscribe failed and already released its client
+    }
+    if (!topic.users && !topic.closing) topic.closing = unsubscribe();
+  };
+  return { ready: topic.ready, leave };
+};
+
 /**
  * This hook should be added to pages where the user is likely to publish something, i,e. the
  * submit page and the /c/<commentCid> page, it improves the speed of publishing to the pubsub
@@ -1352,15 +1404,20 @@ export function usePubsubSubscribe(options?: UsePubsubSubscribeOptions): UsePubs
   const [errors, setErrors] = useState<Error[]>([]);
 
   useEffect(() => {
-    if (!account?.pkc || !communityAddress) {
-      return;
-    }
+    const client = account?.pkc;
+    if (!client || !communityAddress || isClientRetired(client)) return;
+    // pkc-js can unsubscribe every topic on its Kubo client during destroy if even
+    // one pre-subscription remains. Finish unsubscribing before releasing this client.
+    const { ready, leave } = joinTopic(client, communityAddress);
+    let disposed = false;
     setState("subscribing");
-    account.pkc
-      .pubsubSubscribe(communityAddress)
-      .then(() => setState("succeeded"))
-      .catch((error: any) => {
-        setErrors([...errors, error]);
+    void ready
+      .then(() => {
+        if (!disposed) setState("succeeded");
+      })
+      .catch((error: Error) => {
+        if (disposed) return;
+        setErrors((previous) => [...previous, error]);
         setState("failed");
         log.error("usePubsubSubscribe pkc.pubsubSubscribe error", {
           communityAddress,
@@ -1368,15 +1425,9 @@ export function usePubsubSubscribe(options?: UsePubsubSubscribeOptions): UsePubs
         });
       });
 
-    // unsub on component unmount
-    return function () {
-      account.pkc.pubsubUnsubscribe(communityAddress).catch((error: any) => {
-        setErrors([...errors, error]);
-        log.error("usePubsubSubscribe pkc.pubsubUnsubscribe error", {
-          communityAddress,
-          errorCode: getLogErrorCode(error),
-        });
-      });
+    return () => {
+      disposed = true;
+      void leave();
     };
   }, [account?.pkc, communityAddress]);
 

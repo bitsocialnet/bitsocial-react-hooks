@@ -95,6 +95,14 @@ Version 0.7.0 exposes the signer as `author.publicKey` and checks the normalized
 
 The NFT avatar APIs (`useAuthorAvatar` and `setAuthorAvatarsWhitelistedTokenAddresses`) are deprecated and retained for compatibility. For profile avatars, use `suggested.avatarUrl` from the verified [BSIP-14 author community](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-14.md#finding-a-profile) at the author's signer key. Discover profiles on demand and reuse cached profiles for inline avatars; see the [migration guidance](docs/reference.md#legacy-nft-avatar-apis).
 
+## Built-in Ethereum wallets
+
+New accounts derive a separate Ethereum key. Existing built-in wallets keep their address so passes stay usable. **Upgrading changes the result of the private-key helper.** Use [the account-aware wallet APIs](docs/reference.md#built-in-ethereum-wallets) for existing accounts. Never import a PKC signer seed into a wallet.
+
+## Private account history
+
+[Encrypted account sync](docs/reference.md#encrypted-account-sync) is opt-in and needs a user-selected store. A second device recognizes pseudonymous posts through synced or imported history. Community-provided author tags are ignored.
+
 ## Explore the docs
 
 Read the guides at [hooks.bitsocial.net](https://hooks.bitsocial.net/), or browse their source here:
@@ -531,22 +539,12 @@ const validComments = untrustedComments.filter((_, index) => results[index].vali
 ```
 
 `useIsAccountComment` and `isAccountComment` tell whether the account published a loaded comment.
-A comment counts as the account's when it is in the account's local history (pending comments
-included), when it is signed by the account's key, or when the community that aliased it on a
-pseudonymous board tagged it as the account's in `raw.commentUpdate.pseudonymityAuthorTag`.
-Communities on pkc-js 0.0.173 or later no longer publish that tag, so only boards that have not
-upgraded yet still produce tag matches. The last two need only the account key, so a second
-device with the same account recognizes posts published from the first one. Nothing is stored:
-the check runs on each loaded comment, deriving one key per account and community, so a post
-recognized this way doesn't appear in `useAccountComments` or `useNotifications`. The signature and
-the tag are read, not verified: pass comments loaded through the hooks, or check a comment from
-another source with `validateComment` first. A board can tag any post on itself as the account's,
-so a malicious board can produce a false "(You)" on that board only. Anyone holding the account's
-private key can recognize all of its tagged posts, so treat an exported account like a password.
-The tag check's code (about 40 KB) stays out of the startup bundle and loads the first time a
-comment needs it: until then, a comment recognized only by its tag reads as not the account's.
-`useIsAccountComment` rerenders once it has loaded; call `isAccountComment` again later, or on an
-earlier comment, e.g. when a thread opens, to start the load before you need the answer.
+The check matches local history, including pending comments, or the account’s signing public key.
+Use comments loaded through the hooks or validate them first. For older backups without a stored
+public key, the hook rerenders once the key has been derived. Community-supplied author tags are
+ignored, including on older boards. On pseudonymous boards, a second device needs the first device’s
+history through [account sync](#encrypted-account-sync) or a manual backup. A post lost before
+either operation cannot be recovered from the public feed by account key alone.
 
 ```js
 const isYou = useIsAccountComment({ comment: quotedReply });
@@ -1985,6 +1983,56 @@ function FeedPreloader() {
   return null;
 }
 ```
+
+## Built-in Ethereum wallets
+
+`getEthPrivateKeyFromPkcPrivateKey(seed)` and `getEthWalletFromPkcPrivateKey(seed)` always use the new derivation. Given the 32-byte base64 signer seed, the first returns a hex key and the second returns an address and BSIP-22 proof. For synchronous signing adapters, `deriveEthPrivateKey(seed)` from `@bitsocial/bitsocial-react-hooks/author-wallet-proof` returns the same new hex key. These helpers **change the address** for a seed used by older releases. The derivation uses [HKDF-SHA256](https://www.rfc-editor.org/rfc/rfc5869) with omitted salt, UTF-8 info `bitsocial-author-wallet-eth/v1` and 32 bytes of output. Invalid secp256k1 scalars retry with `/1`, `/2` and so on appended to the info.
+
+- Use `await getAccountEthWallet(account)` to restore the correct built-in proof after an external login. `await isAccountEthWallet(account)` checks whether the current wallet belongs to the signer. A name change leaves the signing key and proof intact.
+- Check `account.ethWalletDerivation` before signing a ballot. Only use the new private-key helper for `"hkdf-v1"`. Older accounts can retain a `"legacy"` wallet for a pass bound to that address. No helper exports its raw key. External logins with valid proofs stay connected.
+- After the user checks funds and pass expiry and explicitly chooses a new address, call `await rotateAccountEthWallet(account.name)` on a legacy built-in wallet. It returns the new wallet after saving it. It rejects an external wallet. Rotation does **not** transfer passes or funds.
+- Old account backups are marked `signerSeedExposed` even after a wallet change. The seed may have been used outside PKC. Preserve the marker and use fresh independent material for future identity upgrades. Never log a signer seed, private key or backup.
+
+
+## Encrypted account sync
+
+This experimental client needs a store chosen by the user. No endpoint is configured by default.
+Use the same signer on each device. Only accounts with a new, unexposed signer can use sync.
+Rotating an old Ethereum address cannot undo earlier exposure. Use a trusted manual backup for
+older accounts. Keep the endpoint, any secret in its path and every exported backup private.
+
+```js
+import { syncAccount, startAccountSync } from "@bitsocial/bitsocial-react-hooks";
+
+// Run once after a user request.
+await syncAccount({ syncUrl, accountName });
+
+// Or keep a session for the selected account until the user disconnects.
+const stop = startAccountSync({ syncUrl, accountName, onError: showSyncError });
+// On disconnect or unmount
+stop();
+```
+
+Both actions default to the active account when called and accept an optional AbortSignal.
+A session runs immediately and then one minute after each completed exchange. Changing the
+active account leaves the session bound to its original account. Deleting that account stops it.
+Sync waits for pending publications to settle by deferring the exchange. An explicit sync rejects if a publication is still pending or the exchange fails. A session reports errors to `onError` and retries at the
+next interval. Local changes merged before a failed upload are retained.
+
+The encrypted history contains comments, latest votes, edits, subscriptions and blocked addresses
+and CIDs. Account names, connection settings, wallet proofs for login, signer keys, challenge answers
+and the sync URL stay local. No public record points to the store. Unsubscribing and unblocking
+create per-entry removal records. The latest device timestamp wins, with removal winning ties.
+Clock skew can affect the result. Comment deletions win over copies in older snapshots. Removal
+records have no expiry. Disconnecting or deleting an account locally does not erase a remote copy.
+
+### Experimental v1 store contract
+
+- Choose HTTPS or HTTP on loopback. A URL may contain a private path. Queries, fragments, embedded username/password and redirects are rejected. The client omits credentials and referrers. Configure cross-origin stores to allow GET, PUT and the conditional headers, and expose ETag.
+- `GET <syncUrl>/<storeId>` returns an opaque blob and a strong ETag, or 404 for an empty store. Use `PUT` with `If-Match` for updates and `If-None-Match: *` for creation. Store writes must compare and replace atomically. A 409 or 412 triggers a fresh read and merge, up to three attempts. Unchanged snapshots skip the write.
+- HKDF-SHA256 derives two independent 32-byte outputs from the 32-byte signing seed with empty salt. The UTF-8 info strings are `bitsocial-account-sync/store-id/v1` for the lowercase hex path and `bitsocial-account-sync/encryption/v1` for the AES-256-GCM key. The wire record is a version byte (1), random 12-byte nonce, ciphertext and 16-byte authentication tag. Associated data is the version byte followed by the raw 32-byte store ID.
+- UTF-8 JSON contains `version`, `metadata`, `accountComments`, `accountVotes` and `accountEdits`. Metadata holds `{value, updatedAt, removed}` entries per list, with milliseconds since epoch, and `deletedComments` keys by CID and a digest of the pending publication’s timestamp, community, parent and signed content fields. Space padding brings the entire record to a multiple of 64 KiB, capped at 16 MiB.
+- The host can observe timing, store ID and size bucket. The design does not prevent a host from withholding or replaying an old valid blob. Anyone with the signer seed and access to the store can read the history. Use a trusted store with access controls. This format is experimental and has no interoperability guarantee with a deployed daemon or other host.
 ```
 
 ---
@@ -4170,6 +4218,15 @@ Native references: [Codex hooks](https://learn.chatgpt.com/docs/hooks), [Claude 
 Source: https://github.com/bitsocialnet/bitsocial-react-hooks/blob/master/CHANGELOG.md
 
 ```markdown
+# [0.7.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.6.1...v0.7.0) (2026-12-12)
+
+
+### Bug Fixes
+
+* **stores:** apply wordfilter/v1 with the contract's case folding and limits ([#219](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/219)) ([fd3f1d2](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/fd3f1d214a987f2c34aa2e8ac0c0fe1937e2c44f)), closes [#216](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/216)
+
+
+
 ## [0.6.1](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.6.0...v0.6.1) (2026-12-09)
 
 

@@ -1,3 +1,4 @@
+import { withClient } from "./client-lifecycle";
 import { resolveAuthorNameWithProtocol } from "../../lib/pkc-compat";
 import {
   Account,
@@ -49,10 +50,12 @@ export const resolveAccountRole = async (account: Account, community: Communitie
 
 const verifyAccountRoleName = async (account: Account) => {
   try {
-    const resolved = await resolveAuthorNameWithProtocol(account.pkc, {
-      name: account.author.name,
-      cache: { maxAge: 0 },
-    });
+    const resolved = await withClient(account.pkc, () =>
+      resolveAuthorNameWithProtocol(account.pkc, {
+        name: account.author.name,
+        cache: { maxAge: 0 },
+      }),
+    );
     return resolved === account.author.publicKey;
   } catch (error) {
     const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
@@ -503,7 +506,7 @@ export const fetchCommentLinkDimensions = async (link: string): Promise<CommentL
 // and still pending or failed on the other. Without a cid on both sides, it is the comment published
 // at the same time and place with the same signed fields; an edit changes the content and keeps the
 // signed one in original, which leaves out a field the comment was signed without.
-const getSignedCommentField = (comment: any, field: "content" | "title" | "link") =>
+export const getSignedCommentField = (comment: any, field: "content" | "title" | "link") =>
   comment?.original ? comment.original[field] : comment?.[field];
 export const isSameAccountComment = (comment: any, otherComment: any) =>
   comment?.cid && otherComment?.cid

@@ -1,0 +1,184 @@
+import accountsStore from "./accounts-store";
+import accountsDatabase from "./accounts-database";
+import { withPublisher } from "./publish-with-recovery";
+import { setPkcJs, restorePkcJs } from "../../lib/pkc-js";
+import PkcJsMock, { PKC } from "../../lib/pkc-js/pkc-js-mock";
+import testUtils from "../../lib/test-utils";
+import {
+  createAccount,
+  deleteAccount,
+  setActiveAccount,
+  subscribe,
+  unsubscribe,
+} from "./accounts-actions";
+import { startAccountSync, syncAccount } from "./account-sync";
+import * as transport from "./account-sync-transport";
+import {
+  commentDeletionKeys,
+  getSyncMetadata,
+  mergeSyncMetadata,
+  trackListChanges,
+  wasDeleted,
+} from "./sync-metadata";
+
+const syncUrl = "https://sync.example/";
+const signer = {
+  type: "ed25519",
+  privateKey: "Q2dsIzBWgHZuof0Aq1KhtMhmW2z5gM8NYY0NL+daBcI",
+  address: "12D3KooWNzFJQ7CCcSCZNg7925WWHMzqVS4qe663PfQ3uBNCHZQb",
+};
+
+describe("account sync sessions", () => {
+  beforeAll(() => setPkcJs(PkcJsMock));
+  beforeEach(async () => {
+    await testUtils.resetDatabasesAndStores();
+    vi.spyOn(PKC.prototype, "createSigner").mockResolvedValueOnce(signer);
+    await createAccount("sync-test");
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+  afterAll(() => restorePkcJs());
+
+  test("batches updates, remains bound to the named signer, and stops on deletion", async () => {
+    const exchange = vi.spyOn(transport, "exchangeAccountData").mockResolvedValue();
+    vi.useFakeTimers();
+    const stop = startAccountSync({ syncUrl, accountName: "sync-test" });
+    try {
+      await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(1));
+      await setActiveAccount("sync-test");
+      await subscribe("one.bso");
+      await subscribe("two.bso");
+      await unsubscribe("one.bso");
+      await vi.advanceTimersByTimeAsync(59_000);
+      expect(exchange).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(1000);
+      await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(2));
+      expect(exchange.mock.calls[1][0].seed).toBe(signer.privateKey);
+      await deleteAccount("sync-test");
+      expect(exchange.mock.calls[1][0].signal?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(exchange).toHaveBeenCalledTimes(2);
+    } finally {
+      stop();
+    }
+  });
+
+  test("a stale deletion or watcher cannot overwrite the row that shifted into its index", async () => {
+    const id = accountsStore.getState().accountNamesToAccountIds["sync-test"];
+    const a = { cid: "first", timestamp: 10, communityAddress: "one.bso" };
+    const b = { cid: "second", timestamp: 11, communityAddress: "one.bso" };
+    await accountsDatabase.addAccountComment(id, a);
+    await accountsDatabase.addAccountComment(id, b);
+    await accountsDatabase.deleteAccountComment(id, 0, a);
+    await accountsDatabase.deleteAccountComment(id, 0, a);
+    await accountsDatabase.addAccountComment(id, a, 0, a.cid);
+    const stored = JSON.parse(await accountsDatabase.getExportedAccountJson(id));
+    expect(stored.accountComments).toEqual([b]);
+    expect(stored.account.syncMetadata.deletedComments).not.toContain("cid:second");
+  });
+
+  test("a rejected optimistic vote cannot override its rollback in the encrypted snapshot", async () => {
+    const { accounts, accountNamesToAccountIds } = accountsStore.getState();
+    const account = accounts[accountNamesToAccountIds["sync-test"]];
+    const previous = { commentCid: "comment", vote: 1, timestamp: 100 };
+    const exchange = vi
+      .spyOn(transport, "exchangeAccountData")
+      .mockImplementation(async ({ merge }) => {
+        const snapshot: any = await merge(undefined);
+        expect(snapshot.accountVotes).toEqual([previous]);
+      });
+    await accountsDatabase.addAccountVote(account.id, previous);
+    await withPublisher(account, async () => {
+      await accountsDatabase.addAccountVote(account.id, { ...previous, vote: -1, timestamp: 200 });
+      await expect(syncAccount({ syncUrl, accountName: "sync-test" })).rejects.toThrow(
+        /publication/,
+      );
+      expect(exchange).not.toHaveBeenCalled();
+      await accountsDatabase.addAccountVote(account.id, previous);
+    });
+    await syncAccount({ syncUrl, accountName: "sync-test" });
+    expect(exchange).toHaveBeenCalledTimes(1);
+  });
+
+  test("different cached data for the same post does not trigger perpetual rewrites", async () => {
+    const id = accountsStore.getState().accountNamesToAccountIds["sync-test"];
+    await accountsDatabase.addAccountComment(id, {
+      cid: "posted",
+      timestamp: 10,
+      communityAddress: "one.bso",
+      upvoteCount: 8,
+    });
+    vi.spyOn(transport, "exchangeAccountData").mockImplementation(async ({ merge }) => {
+      const remote: any = await merge(undefined);
+      remote.accountComments[0].upvoteCount = 1;
+      expect(await merge(remote)).toEqual(remote);
+    });
+    await syncAccount({ syncUrl, accountName: "sync-test" });
+    const local = JSON.parse(await accountsDatabase.getExportedAccountJson(id));
+    expect(local.accountComments[0].upvoteCount).toBe(8);
+  });
+
+  test("stop cancels a running exchange without reporting a failure", async () => {
+    const onError = vi.fn();
+    const exchange = vi
+      .spyOn(transport, "exchangeAccountData")
+      .mockImplementation(
+        ({ signal }) =>
+          new Promise((_, reject) =>
+            signal?.addEventListener("abort", () => reject(Error("aborted"))),
+          ),
+      );
+    const stop = startAccountSync({ syncUrl, accountName: "sync-test", onError });
+    await vi.waitFor(() => expect(exchange).toHaveBeenCalledTimes(1));
+    stop();
+    expect(exchange.mock.calls[0][0].signal?.aborted).toBe(true);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  test("rejects malformed remote data before applying a removal", async () => {
+    await subscribe("one.bso", "sync-test");
+    const exchange = vi
+      .spyOn(transport, "exchangeAccountData")
+      .mockImplementation(async ({ merge }) => {
+        const initial: any = await merge(undefined);
+        expect(initial.metadata.subscriptions[0].removed).toBe(false);
+        const invalid = structuredClone(initial);
+        invalid.metadata.subscriptions[0].removed = true;
+        invalid.accountVotes.push({ commentCid: "__proto__" });
+        await expect(merge(invalid)).rejects.toThrow("Invalid account sync snapshot");
+        expect(await merge(undefined)).toEqual(initial);
+      });
+    await syncAccount({ syncUrl, accountName: "sync-test" });
+    expect(exchange).toHaveBeenCalledOnce();
+  });
+});
+
+test("removals win ties and a deliberate resubscribe advances a frozen clock", () => {
+  const current = { subscriptions: ["forum.bso"] };
+  const saved = getSyncMetadata(current);
+  saved.subscriptions[0].updatedAt = 4_000_000_000_000;
+  const removed = structuredClone(saved);
+  removed.subscriptions[0].removed = true;
+  const merged = mergeSyncMetadata({ ...current, syncMetadata: saved }, removed);
+  expect(merged.subscriptions).toEqual([]);
+  const next = trackListChanges(merged, { ...merged, ...current });
+  expect(mergeSyncMetadata(next, removed).subscriptions).toEqual(["forum.bso"]);
+});
+
+test("tombstones distinguish same-second replies and cover both pending and confirmed copies", () => {
+  const post = {
+    timestamp: 10,
+    communityAddress: "community",
+    parentCid: "parent",
+    content: "distinct private text",
+  };
+  const deleted = new Set(commentDeletionKeys(post));
+  expect([...deleted].join("")).not.toContain(post.content);
+  expect(wasDeleted(deleted, { ...post, cid: "later" })).toBe(true);
+  expect(wasDeleted(deleted, { ...post, content: "unrelated", cid: "other" })).toBe(false);
+  const confirmed = new Set(commentDeletionKeys({ ...post, cid: "later" }));
+  expect(wasDeleted(confirmed, post)).toBe(true);
+  expect(wasDeleted(confirmed, { ...post, cid: "other" })).toBe(false);
+});

@@ -11,6 +11,7 @@ import localForageLru from "../../lib/localforage-lru";
 import { setPkcJs } from "../..";
 import PkcJsMock from "../../lib/pkc-js/pkc-js-mock";
 import accountsStore from "../accounts";
+import { retireClient } from "../accounts/client-lifecycle";
 import repliesPagesStore from "../replies-pages";
 
 let mockAccount: any;
@@ -230,6 +231,59 @@ describe("comments store", () => {
     expect(result.current.comments).toEqual({});
     expect(result.current.errors).toEqual({});
     expect(typeof result.current.addCommentToStore).toBe("function");
+  });
+
+  test("a shared comment and its pending refresh move to the remaining account", async () => {
+    const cid = "client-handoff";
+    const old = createUnchangedComment(cid, { updatedAt: 100 });
+    old.update.mockImplementation(async () => {});
+    let finishStop!: () => void;
+    old.stop.mockImplementation(() => new Promise<void>((resolve) => (finishStop = resolve)));
+    const next = createUnchangedComment(cid, { updatedAt: 200 });
+    const first = {
+      id: "a",
+      pkc: { createComment: vi.fn().mockResolvedValue(old), destroy: vi.fn() },
+    };
+    const remaining = { id: "b", pkc: { createComment: vi.fn().mockResolvedValue(next) } };
+    const state = commentsStore.getState();
+    await state.startCommentAutoUpdate(cid, "one", first);
+    await state.startCommentAutoUpdate(cid, "two", remaining);
+    const refresh = state.refreshComment(cid, remaining);
+    await vi.waitFor(() => expect(old.update).toHaveBeenCalledTimes(2));
+    retireClient(first.pkc, remaining);
+    expect(first.pkc.destroy).not.toHaveBeenCalled();
+    finishStop();
+    expect(await refreshSettles(refresh)).toMatchObject({ updatedAt: 200 });
+    expect(first.pkc.destroy).toHaveBeenCalledTimes(1);
+    expect(remaining.pkc.createComment).toHaveBeenCalledTimes(1);
+    expect(listeners).not.toContain(old);
+    expect(listeners).toContain(next);
+    next.emit("update", next);
+    old.emit("update", old);
+    expect(commentsStore.getState().comments[cid].updatedAt).toBe(200);
+    await state.stopCommentAutoUpdate(cid, "one");
+    expect(next.stop).not.toHaveBeenCalled();
+    await state.stopCommentAutoUpdate(cid, "two");
+    expect(next.stop).toHaveBeenCalledTimes(1);
+  });
+
+  test("a client replaced during comment creation cannot start the old update loop", async () => {
+    const cid = "pending-client";
+    const old = createUnchangedComment(cid);
+    const next = createUnchangedComment(cid);
+    let finishCreate!: (comment: any) => void;
+    const createComment = vi.fn(() => new Promise((resolve) => (finishCreate = resolve)));
+    const account = { id: "a", pkc: { createComment, destroy: vi.fn() } };
+    const replacement = { id: "a", pkc: { createComment: vi.fn().mockResolvedValue(next) } };
+    const start = commentsStore.getState().startCommentAutoUpdate(cid, "one", account);
+    await vi.waitFor(() => expect(createComment).toHaveBeenCalled());
+    retireClient(account.pkc, replacement);
+    expect(account.pkc.destroy).not.toHaveBeenCalled();
+    finishCreate(old);
+    await start;
+    expect(account.pkc.destroy).toHaveBeenCalledTimes(1);
+    expect(old.update).not.toHaveBeenCalled();
+    expect(next.update).toHaveBeenCalledTimes(1);
   });
 
   test("addCommentToStore adds comment from pkc", async () => {

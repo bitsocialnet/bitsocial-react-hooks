@@ -1,3 +1,5 @@
+import type { Account } from "../../types";
+import { retainClient } from "./client-lifecycle";
 import type { ChallengeVerification } from "../../types";
 
 const noResponseCode = "ERR_PUBSUB_DID_NOT_RECEIVE_RESPONSE_AFTER_PUBLISHING_CHALLENGE_REQUEST";
@@ -18,7 +20,47 @@ export const isPublishEndingError = (publication: any, error: any) =>
     Boolean(error?.details?.publishThrowError) ||
     error?.details?.newState === "stopped");
 
+// Optimistic votes and edits can still roll back. Never copy them to another device
+// before a verdict, including while a replacement client is being installed.
+const publishing = new Map<string, number>();
+export const isPublishing = (accountId: string) => publishing.has(accountId);
+function retainPublisher(account: Account) {
+  const release = retainClient(account?.pkc);
+  const id = account?.id;
+  publishing.set(id, (publishing.get(id) ?? 0) + 1);
+  return () => {
+    const count = publishing.get(id)! - 1;
+    if (count) publishing.set(id, count);
+    else publishing.delete(id);
+    release();
+  };
+}
+
+export async function withPublisher<T>(account: Account, work: () => Promise<T>) {
+  const release = retainPublisher(account);
+  try {
+    return await work();
+  } finally {
+    release();
+  }
+}
+
+// publish() can resolve while a challenge exchange is still in flight.
+const publicationClients = new Map<any, () => void>();
+export const releasePublicationClient = (publication: object) => {
+  publicationClients.get(publication)?.();
+  publicationClients.delete(publication);
+};
+
+export const resetPublications = () => {
+  for (const publication of publicationClients.keys()) {
+    publication.removeAllListeners();
+    releasePublicationClient(publication);
+  }
+};
+
 type PublishAttempt = {
+  account: Account;
   type: keyof typeof duplicateReasons;
   isReplay: boolean;
   createFromSigned: (signed: any) => Promise<any>;
@@ -33,6 +75,7 @@ type PublishAttempt = {
 // Each pkc-js instance runs one exchange. Only the signed wire record from the
 // first exchange may be replayed: new create options would sign a different post.
 export const publishWithRecovery = async (publication: any, attempt: PublishAttempt) => {
+  publicationClients.set(publication, retainPublisher(attempt.account));
   let replaced = false;
   let ended = false;
   let duplicate = false;
@@ -44,70 +87,81 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
     ended = true;
     // A local hook result, like the result of a locally applied community edit.
     // Keep the original evidence intact; there is no success receipt or CID to invent.
-    attempt.onVerification(
+    const result = attempt.onVerification(
       { challengeSuccess: true, alreadyPublished: true, duplicateEvidence: evidence },
       true,
     );
     attempt.onPublishingStateChange("succeeded", true);
+    return result;
   };
 
   const report = async (error: any, rejected: boolean) => {
     if (replaced || duplicate) return;
     const terminal = rejected || isPublishEndingError(publication, error);
-    if (terminal && !ended && attempt.isReplay && reasons.includes(error?.code)) {
-      confirmDuplicate(error);
-      return;
-    }
-    const signed = publication.raw?.pubsubMessageToPublish;
-    if (
-      terminal &&
-      !ended &&
-      !attempt.isReplay &&
-      error?.code === noResponseCode &&
-      signed?.signature
-    ) {
-      replaced = true;
-      if (attempt.canReplay && !attempt.canReplay(error)) return;
-      attempt.onPublishingStateChange("unconfirmed");
-      try {
-        const replay = await attempt.createFromSigned(signed);
-        if (attempt.canReplay && !attempt.canReplay(error)) return;
-        // e.g. answers and proof CIDs are part of the request, outside the signed record.
-        replay.challengeRequest = publication.challengeRequest;
-        attempt.onReplay(replay);
-      } catch (replayError) {
-        if (!attempt.canReplay || attempt.canReplay(error)) {
-          attempt.onPublishingStateChange("failed");
-          attempt.onRejection(replayError);
-        }
+    const finish = terminal && !ended;
+    try {
+      if (terminal && !ended && attempt.isReplay && reasons.includes(error?.code)) {
+        await confirmDuplicate(error);
+        return;
       }
-      return;
+      const signed = publication.raw?.pubsubMessageToPublish;
+      if (
+        terminal &&
+        !ended &&
+        !attempt.isReplay &&
+        error?.code === noResponseCode &&
+        signed?.signature
+      ) {
+        replaced = true;
+        if (attempt.canReplay && !attempt.canReplay(error)) return;
+        attempt.onPublishingStateChange("unconfirmed");
+        try {
+          const replay = await attempt.createFromSigned(signed);
+          if (attempt.canReplay && !attempt.canReplay(error)) return;
+          // e.g. answers and proof CIDs are part of the request, outside the signed record.
+          replay.challengeRequest = publication.challengeRequest;
+          attempt.onReplay(replay);
+        } catch (replayError) {
+          if (!attempt.canReplay || attempt.canReplay(error)) {
+            attempt.onPublishingStateChange("failed");
+            attempt.onRejection(replayError);
+          }
+        }
+        return;
+      }
+      if (terminal) {
+        ended = true;
+        unconfirmed = false;
+      }
+      if (rejected) attempt.onRejection(error);
+      else attempt.onError(error);
+    } finally {
+      if (finish) releasePublicationClient(publication);
     }
-    if (terminal) {
-      ended = true;
-      unconfirmed = false;
-    }
-    if (rejected) attempt.onRejection(error);
-    else attempt.onError(error);
   };
 
-  publication.once("challengeverification", (verification: ChallengeVerification) => {
-    if (replaced || duplicate) return;
-    ended = true;
-    unconfirmed = false;
-    if (
-      attempt.isReplay &&
-      !verification.challengeSuccess &&
-      reasons.includes(verification.reason)
-    ) {
-      confirmDuplicate(verification);
-    } else {
-      attempt.onVerification(verification);
-      // RPC can deliver the only "succeeded" event while pkc-js is still verifying
-      // the comment. Release it only after that verification succeeds.
-      if (suppressedSuccess && verification.challengeSuccess) {
-        attempt.onPublishingStateChange("succeeded");
+  publication.once("challengeverification", async (verification: ChallengeVerification) => {
+    if (replaced || ended) return;
+    try {
+      ended = true;
+      unconfirmed = false;
+      if (
+        attempt.isReplay &&
+        !verification.challengeSuccess &&
+        reasons.includes(verification.reason)
+      ) {
+        await confirmDuplicate(verification);
+      } else {
+        const result = attempt.onVerification(verification);
+        // RPC can deliver the only "succeeded" event while pkc-js is still verifying
+        // the comment. Release it only after that verification succeeds.
+        if (suppressedSuccess && verification.challengeSuccess) {
+          attempt.onPublishingStateChange("succeeded");
+        }
+        await result;
       }
+    } finally {
+      releasePublicationClient(publication);
     }
   });
   if (attempt.isReplay) {
@@ -118,6 +172,8 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
   }
   publication.on("publishingstatechange", (state: string) => {
     if (replaced || duplicate) return;
+    // An app may stop an exchange directly while displaying a challenge.
+    if (state === "stopped" && !ended) releasePublicationClient(publication);
     if (unconfirmed) {
       if (state === "succeeded") suppressedSuccess = true;
       return;

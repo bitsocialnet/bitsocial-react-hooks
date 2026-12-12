@@ -109,6 +109,42 @@ describe("recover a signed publication after the community stayed silent", () =>
   afterEach(() => vi.restoreAllMocks());
   afterAll(() => testUtils.restoreAll());
 
+  test("a client replaced during a vote stays alive through signed replay and verification", async () => {
+    const account = currentAccount();
+    const destroy = (account.pkc.destroy = vi.fn());
+    const attempts = captureAttempts("createVote");
+    await actions.publishVote({ communityAddress, commentCid, vote: 1, ...callbacks() });
+    await vi.waitFor(() => expect(attempts).toHaveLength(1));
+    await actions.setAccount({
+      ...account,
+      pkcOptions: { ...account.pkcOptions, ipfsGatewayUrls: ["https://gateway.example"] },
+    });
+    expect(currentAccount().pkc).not.toBe(account.pkc);
+    expect(destroy).not.toHaveBeenCalled();
+    fail(attempts[0].publication);
+    await vi.waitFor(() => expect(attempts).toHaveLength(2));
+    expect(destroy).not.toHaveBeenCalled();
+    const replay = attempts[1].publication;
+    replay.simulateChallengeEvent();
+    await replay.publishChallengeAnswers({ "0": "4" });
+    await vi.waitFor(() => expect(destroy).toHaveBeenCalledTimes(1));
+  });
+
+  test("a stopped challenge releases a replaced client without a verdict", async () => {
+    const account = currentAccount();
+    const destroy = (account.pkc.destroy = vi.fn());
+    const attempts = captureAttempts("createVote");
+    await actions.publishVote({ communityAddress, commentCid, vote: 1, ...callbacks() });
+    await vi.waitFor(() => expect(attempts).toHaveLength(1));
+    await actions.setAccount({
+      ...account,
+      pkcOptions: { ...account.pkcOptions, ipfsGatewayUrls: ["https://gateway.example"] },
+    });
+    expect(destroy).not.toHaveBeenCalled();
+    attempts[0].publication.emit("publishingstatechange", "stopped");
+    expect(destroy).toHaveBeenCalledTimes(1);
+  });
+
   test.each(publishActions)(
     "$method replays only the original signed fields and request data",
     async ({ method, run }) => {

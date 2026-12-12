@@ -9,6 +9,7 @@ import localForageLru from "../../lib/localforage-lru";
 import { setPkcJs } from "../..";
 import PkcJsMock, { PKC as BasePkc } from "../../lib/pkc-js/pkc-js-mock";
 import accountsStore from "../accounts";
+import { retireClient } from "../accounts/client-lifecycle";
 import communitiesPagesStore from "../communities-pages";
 import utils from "../../lib/utils";
 
@@ -35,6 +36,58 @@ describe("communities store", () => {
     expect(result.current.errors).toEqual({});
     expect(result.current.syncStatuses).toEqual({});
     expect(typeof result.current.addCommunityToStore).toBe("function");
+  });
+
+  test("a live community moves to the surviving account and releases the old client after stop", async () => {
+    const address = "community-handoff";
+    const old = await mockAccount.pkc.createCommunity({ address });
+    const next = await mockAccount.pkc.createCommunity({ address });
+    old.update = vi.fn().mockResolvedValue(undefined);
+    next.update = vi.fn().mockResolvedValue(undefined);
+    let finishStop!: () => void;
+    old.stop = vi.fn(() => new Promise<void>((resolve) => (finishStop = resolve)));
+    const first = {
+      id: "a",
+      pkc: { createCommunity: vi.fn().mockResolvedValue(old), destroy: vi.fn() },
+    };
+    const remaining = { id: "b", pkc: { createCommunity: vi.fn().mockResolvedValue(next) } };
+    const state = communitiesStore.getState();
+    await state.startCommunityAutoUpdate(address, "feed-a", first);
+    await state.startCommunityAutoUpdate(address, "feed-b", remaining);
+    expect(remaining.pkc.createCommunity).not.toHaveBeenCalled();
+    retireClient(first.pkc, remaining);
+    await vi.waitFor(() => expect(old.stop).toHaveBeenCalledTimes(1));
+    expect(first.pkc.destroy).not.toHaveBeenCalled();
+    next.title = "active";
+    await vi.waitFor(() => expect(next.update).toHaveBeenCalledTimes(1));
+    next.emit("update", next);
+    old.emit("update", old);
+    expect(communitiesStore.getState().communities[address]?.title).toBe("active");
+    finishStop();
+    await vi.waitFor(() => expect(first.pkc.destroy).toHaveBeenCalledTimes(1));
+    expect(old.listenerCount("update")).toBe(0);
+  });
+
+  test("a settings edit during community creation starts only the replacement's loop", async () => {
+    const address = "community-replaced";
+    const old = await mockAccount.pkc.createCommunity({ address });
+    const next = await mockAccount.pkc.createCommunity({ address });
+    old.update = vi.fn().mockResolvedValue(undefined);
+    next.update = vi.fn().mockResolvedValue(undefined);
+    let finishCreate!: (community: any) => void;
+    const createCommunity = vi.fn(() => new Promise((resolve) => (finishCreate = resolve)));
+    const original = { id: "a", pkc: { createCommunity, destroy: vi.fn() } };
+    const replacement = { id: "a", pkc: { createCommunity: vi.fn().mockResolvedValue(next) } };
+    const start = communitiesStore.getState().startCommunityAutoUpdate(address, "feed", original);
+    await vi.waitFor(() => expect(createCommunity).toHaveBeenCalled());
+    retireClient(original.pkc, replacement);
+    expect(original.pkc.destroy).not.toHaveBeenCalled();
+    finishCreate(old);
+    await start;
+    await vi.waitFor(() => expect(next.update).toHaveBeenCalledTimes(1));
+    expect(old.update).not.toHaveBeenCalled();
+    expect(original.pkc.destroy).toHaveBeenCalledTimes(1);
+    expect(replacement.pkc.createCommunity).toHaveBeenCalledTimes(1);
   });
 
   test("addCommunityToStore adds community from pkc", async () => {

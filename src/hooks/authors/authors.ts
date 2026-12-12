@@ -1,3 +1,4 @@
+import { withClient } from "../../stores/accounts/client-lifecycle";
 import { getLogErrorCode } from "../../lib/log-tags";
 import { matchesAuthorIdentifier } from "../../lib/author-identity";
 import { useEffect, useState, useMemo, useRef } from "react";
@@ -412,7 +413,9 @@ export function useAuthorAddress(options?: UseAuthorAddressOptions): UseAuthorAd
       log("useAuthorAddress protocol.resolveAuthorName", { name: addr });
       return cacheResolveAuthorAddressPromise(
         addr,
-        resolveAuthorNameWithProtocol(protocolClient, { name: addr }),
+        withClient(protocolClient, () =>
+          resolveAuthorNameWithProtocol(protocolClient, { name: addr }),
+        ),
       );
     };
     const resolveAuthorAddress = async () => {
@@ -570,9 +573,9 @@ export function useResolvedAuthorAddress(
     log("useResolvedAuthorAddress protocol.resolveAuthorName", { name: nameToResolve });
     return cacheResolveAuthorAddressPromise(
       nameToResolve,
-      resolveAuthorNameWithProtocol(protocolClient, {
-        name: nameToResolve,
-      }),
+      withClient(protocolClient, () =>
+        resolveAuthorNameWithProtocol(protocolClient, { name: nameToResolve }),
+      ),
     );
   };
   const resolveAuthorAddress = async () => {

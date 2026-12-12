@@ -1,5 +1,13 @@
+import { syncFields, wasDeleted, type SyncMetadata } from "./sync-metadata";
+import chain from "../../lib/chain";
+import { retireClient, withClient } from "./client-lifecycle";
 import { getLogErrorCode } from "../../lib/log-tags";
-import { isPublishEndingError, publishWithRecovery } from "./publish-with-recovery";
+import {
+  isPublishEndingError,
+  publishWithRecovery,
+  releasePublicationClient,
+  withPublisher,
+} from "./publish-with-recovery";
 import {
   getAccountAuthor,
   getPublicationAuthor,
@@ -8,7 +16,7 @@ import {
 } from "../../lib/author-identity";
 // public accounts actions that are called by the user
 
-import accountsStore, { listeners } from "./accounts-store";
+import accountsStore from "./accounts-store";
 import communitiesStore, { isRetriableCommunityLoadError } from "../communities";
 import accountsDatabase from "./accounts-database";
 import { applyAccountChanges } from "./account-record";
@@ -349,8 +357,13 @@ const abandonAndStopPublishSession = (accountId: string, index: number) => {
   abandonedPublishSessionIds.add(session.sessionId);
   try {
     const stop = session.comment?.stop?.bind(session.comment);
-    if (typeof stop === "function") stop();
+    void Promise.resolve(stop?.())
+      .finally(() => releasePublicationClient(session.comment))
+      .catch((error) =>
+        log.error("comment stop failed", { accountId, index, errorCode: getLogErrorCode(error) }),
+      );
   } catch (e) {
+    releasePublicationClient(session.comment);
     log.error("comment.stop() error during abandon", {
       accountId,
       index,
@@ -381,6 +394,7 @@ const abandonAccountPublishSessions = (accountId: string) => {
     for (const publication of session.publications) {
       Promise.resolve()
         .then(() => publication?.stop?.())
+        .finally(() => releasePublicationClient(publication))
         .catch((error) =>
           log.error("vote.stop() error during account delete", {
             accountId,
@@ -799,12 +813,23 @@ const addNewAccountToDatabaseAndState = async (newAccount: Account) => {
 };
 
 export const createAccount = async (accountName?: string) => {
-  const newAccount = await accountGenerator.generateDefaultAccount();
+  const newAccount: Account = await accountGenerator.generateDefaultAccount();
   if (accountName) {
     newAccount.name = accountName;
   }
-  await addNewAccountToDatabaseAndState(newAccount);
+  try {
+    await addNewAccountToDatabaseAndState(newAccount);
+  } catch (error) {
+    retireUnusedClient(newAccount.pkc);
+    throw error;
+  }
   log("accountsActions.createAccount", { accountName, accountId: newAccount.id });
+};
+
+const retireUnusedClient = (client: Account["pkc"], successor?: Account) => {
+  if (!Object.values(accountsStore.getState().accounts).some((live) => live.pkc === client)) {
+    retireClient(client, successor);
+  }
 };
 
 export const deleteAccount = async (accountName?: string) => {
@@ -838,6 +863,7 @@ export const deleteAccount = async (accountName?: string) => {
         accountsDatabase.accountsMetadataDatabase.getItem("accountNamesToAccountIds"),
       ],
     );
+    const removed = accountsStore.getState().accounts[account.id];
     // from the live state: other accounts may have saved comments, votes, edits or replies during
     // the awaits above
     accountsStore.setState((state) => {
@@ -863,6 +889,12 @@ export const deleteAccount = async (accountName?: string) => {
         accountsDeletedNotifications: withoutAccount(state.accountsDeletedNotifications),
       };
     });
+    accountsActionsInternal.stopAccountCommentUpdates(account.id);
+    const remaining = accountsStore.getState();
+    retireUnusedClient(
+      removed?.pkc,
+      remaining.accounts[remaining.activeAccountId!] ?? Object.values(remaining.accounts)[0],
+    );
   } finally {
     deletingAccountIds.delete(account.id);
     accountsActionsInternal.endDeletingAccountNotifications(account.id);
@@ -921,6 +953,7 @@ export const setAccount = async (account: Account) => {
         beforeSave.pkc?.nameResolvers,
       );
       account = { ...account, author: getAccountAuthor(account, previousAccount.author) };
+      if (beforeSave.signerSeedExposed) account.signerSeedExposed = true;
       if (
         account.author.name !== previousAccount.author.name ||
         account.author.publicKey !== previousAccount.author.publicKey
@@ -935,11 +968,9 @@ export const setAccount = async (account: Account) => {
       // use this function to serialize and update all databases
       await accountsDatabase.addAccount(account, { previousAccount });
       queue.lastSaved = account;
-      const [newAccount, newAccountNamesToAccountIds] = await Promise.all<any>([
-        // use this function to deserialize
-        accountsDatabase.getAccount(account.id),
-        accountsDatabase.accountsMetadataDatabase.getItem("accountNamesToAccountIds"),
-      ]);
+      const newAccountNamesToAccountIds =
+        await accountsDatabase.accountsMetadataDatabase.getItem<any>("accountNamesToAccountIds");
+      const newAccount = await accountsDatabase.getAccount(account.id, beforeSave);
       log("accountsActions.setAccount", { accountId: newAccount.id });
       accountsStore.setState(({ accounts: latestAccounts }) => {
         if (!latestAccounts[account.id]) return {};
@@ -955,6 +986,12 @@ export const setAccount = async (account: Account) => {
           accountNamesToAccountIds: newAccountNamesToAccountIds,
         };
       });
+      const current = accountsStore.getState().accounts[account.id];
+      if (current && beforeSave.pkc !== current.pkc) {
+        accountsActionsInternal.stopAccountCommentUpdates(account.id, current);
+        retireUnusedClient(beforeSave.pkc, current);
+      }
+      if (current?.pkc !== newAccount.pkc) retireUnusedClient(newAccount.pkc, current);
     });
   queue.pending = saving;
   setAccountMutations.set(account.id, queue);
@@ -963,6 +1000,30 @@ export const setAccount = async (account: Account) => {
   } finally {
     if (queue.pending === saving) setAccountMutations.delete(account.id);
   }
+};
+
+/** Explicit rotation changes the wallet address. A pass on the old address cannot move with it. */
+export const rotateAccountEthWallet = async (accountName?: string) => {
+  const { accounts, accountNamesToAccountIds, activeAccountId } = accountsStore.getState();
+  const id = accountName === undefined ? activeAccountId : accountNamesToAccountIds[accountName];
+  const account = id && accounts[id];
+  assert(
+    account &&
+      account.ethWalletDerivation === "legacy" &&
+      (await chain.isAccountEthWallet(account)),
+    "Only a legacy built-in ETH wallet can be rotated. Disconnect any external wallet first.",
+  );
+  const eth = await chain.getEthWalletFromPkcPrivateKey(account.signer.privateKey);
+  assert(eth, "Could not derive the new ETH wallet");
+  if (accountsStore.getState().accounts[id!] !== account)
+    throw Error("Account changed during wallet rotation");
+  await setAccount({
+    ...account,
+    ethWalletDerivation: "hkdf-v1",
+    signerSeedExposed: true,
+    author: { ...account.author, wallets: { ...account.author.wallets, eth } },
+  });
+  return eth;
 };
 
 export const setAccountsOrder = async (newOrderedAccountNames: string[]) => {
@@ -1009,7 +1070,7 @@ const getAccountWithSameSigner = (
 // between two copies. The account's own name and settings stay as they are. New comments wait
 // in the append queue until the merged ones are in the store, so a comment published meanwhile
 // gets the index after them, the one the database gives it.
-const mergeImportedAccountHistory = (account: Account, imported: any) =>
+export const mergeImportedAccountHistory = (account: Account, imported: any) =>
   queueAccountCommentAppend(account.id, async () => {
     if (isAccountDeleted(account.id)) {
       throw Error(`accountsActions.importAccount account '${account.id}' was deleted`);
@@ -1170,6 +1231,14 @@ export const importAccount = async (serializedAccount: string): Promise<Account>
   // updates that account instead of adding a copy with the same key.
   const existingAccount = getAccountWithSameSigner(accounts, orderedAccountIds, imported.account);
   if (existingAccount) {
+    if (
+      !existingAccount.signerSeedExposed &&
+      (!(imported.account.version >= 8) ||
+        imported.account.signerSeedExposed !== false ||
+        imported.account.ethWalletDerivation !== "hkdf-v1")
+    ) {
+      await setAccount({ ...existingAccount, signerSeedExposed: true });
+    }
     return mergeImportedAccountHistory(existingAccount, imported);
   }
 
@@ -1218,8 +1287,11 @@ export const importAccount = async (serializedAccount: string): Promise<Account>
       accountsDatabase.accountsMetadataDatabase.getItem("accountNamesToAccountIds"),
     ]);
   } catch (error) {
-    await accountsDatabase.removeAccount(newAccount);
-    void newAccount.pkc?.destroy?.();
+    try {
+      await accountsDatabase.removeAccount(newAccount);
+    } finally {
+      retireUnusedClient(newAccount.pkc);
+    }
     throw error;
   }
   const { accountComments, accountVotes, accountEditsSummary } = importedHistory;
@@ -1331,15 +1403,17 @@ export const exportCommunity = async (
   }
 
   const communityExports = await Promise.all(
-    [...new Set(communityAddresses)].map(async (communityAddress) => {
-      const community = await createPkcCommunity(account.pkc, { address: communityAddress });
-      assert(
-        typeof community?.export === "function",
-        `accountsActions.exportCommunity community.export missing for communityAddress '${communityAddress}'`,
-      );
-      const exportedCommunity = await community.export(exportCommunityOptions);
-      return { ...exportedCommunity, communityAddress };
-    }),
+    [...new Set(communityAddresses)].map((communityAddress) =>
+      withClient(account.pkc, async () => {
+        const community = await createPkcCommunity(account.pkc, { address: communityAddress });
+        assert(
+          typeof community?.export === "function",
+          `accountsActions.exportCommunity community.export missing for communityAddress '${communityAddress}'`,
+        );
+        const exportedCommunity = await community.export(exportCommunityOptions);
+        return { ...exportedCommunity, communityAddress };
+      }),
+    ),
   );
   log("accountsActions.exportCommunity", {
     communityAddresses,
@@ -1406,6 +1480,41 @@ const persistAccountField = async (
       if (!fields.size) pendingAccountFields.delete(account.id);
     }
   }
+};
+
+export const applySyncSettings = async (account: Account, remote: SyncMetadata) => {
+  const merged = await accountsDatabase.mergeSyncSettings(
+    account.id,
+    account.signer.privateKey,
+    remote,
+  );
+  if (!merged || isAccountDeleted(account.id)) throw Error("Sync account removed");
+  accountsStore.setState(({ accounts }) => {
+    const live = accounts[account.id];
+    const updated: Account = { ...live, syncMetadata: merged.syncMetadata };
+    for (const field of syncFields) {
+      const pending = pendingAccountFields.get(account.id)?.get(field);
+      if (pending) pending.durableValue = merged[field];
+      updated[field] = pending
+        ? pending.updates.reduce((value, update) => update(value), merged[field])
+        : merged[field];
+      if (pending) pending.localValue = updated[field];
+    }
+    return { accounts: { ...accounts, [account.id]: updated } };
+  });
+
+  const deleted = new Set<string>(merged.syncMetadata.deletedComments);
+  if (deleted.size) {
+    await queueAccountCommentAppend(account.id, async () => {
+      // Delete backwards through the normal path to keep pending publish indexes aligned.
+      const comments = accountsStore.getState().accountsComments[account.id] ?? [];
+      for (let i = comments.length - 1; i >= 0; i--) {
+        const current = accountsStore.getState().accountsComments[account.id]?.[i];
+        if (current && wasDeleted(deleted, current)) await deleteAccountComment(account.id, i);
+      }
+    });
+  }
+  return deleted;
 };
 
 export const subscribe = async (communityAddress: string, accountName?: string) => {
@@ -1750,8 +1859,7 @@ export const publishComment = async (
   publishCommentOptions: PublishCommentOptions,
   accountName?: string,
 ) => {
-  const { accounts, accountsComments, accountNamesToAccountIds, activeAccountId } =
-    accountsStore.getState();
+  const { accounts, accountNamesToAccountIds, activeAccountId } = accountsStore.getState();
   assert(
     accounts && accountNamesToAccountIds && activeAccountId,
     `can't use accountsStore.accountActions before initialized`,
@@ -1761,6 +1869,17 @@ export const publishComment = async (
     const accountId = accountNamesToAccountIds[accountName];
     account = accounts[accountId];
   }
+  return withPublisher(account, () =>
+    publishCommentForAccount(account, publishCommentOptions, accountName),
+  );
+};
+
+const publishCommentForAccount = async (
+  account: Account,
+  publishCommentOptions: PublishCommentOptions,
+  accountName?: string,
+) => {
+  const { accountsComments } = accountsStore.getState();
   validator.validateAccountsActionsPublishCommentArguments({
     publishCommentOptions,
     accountName,
@@ -2369,8 +2488,8 @@ export const publishComment = async (
       },
     );
 
-    listeners.push(activeComment);
     await publishWithRecovery(activeComment, {
+      account,
       type: "comment",
       isReplay,
       createFromSigned: (signed) => account.pkc.createComment(signed),
@@ -2461,7 +2580,11 @@ const deleteAccountComment = async (accountId: string, accountCommentIndex: numb
   }));
   notifyShiftedPublishSessions(accountId, accountCommentIndex);
 
-  await accountsDatabase.deleteAccountComment(accountId, accountCommentIndex);
+  await accountsDatabase.deleteAccountComment(
+    accountId,
+    accountCommentIndex,
+    accountComments[accountCommentIndex],
+  );
 
   log("accountsActions.deleteComment", { accountId, accountCommentIndex });
 };
@@ -2485,6 +2608,16 @@ export const publishVote = async (publishVoteOptions: PublishVoteOptions, accoun
     const accountId = accountNamesToAccountIds[accountName];
     account = accounts[accountId];
   }
+  return withPublisher(account, () =>
+    publishVoteForAccount(account, publishVoteOptions, accountName),
+  );
+};
+
+const publishVoteForAccount = async (
+  account: Account,
+  publishVoteOptions: PublishVoteOptions,
+  accountName?: string,
+) => {
   validator.validateAccountsActionsPublishVoteArguments({
     publishVoteOptions,
     accountName,
@@ -2669,8 +2802,8 @@ export const publishVote = async (publishVoteOptions: PublishVoteOptions, accoun
         await endVotePublication(activeVote, challengeVerification.challengeSuccess);
       }
     };
-    listeners.push(vote);
     await publishWithRecovery(activeVote, {
+      account,
       type: "vote",
       isReplay,
       createFromSigned: (signed) => account.pkc.createVote(signed),
@@ -2750,7 +2883,11 @@ const abandonVotePublishSession = async (
   for (const publication of session.publications) {
     try {
       const stop = publication?.stop?.bind(publication);
-      if (typeof stop === "function") await stop();
+      try {
+        if (typeof stop === "function") await stop();
+      } finally {
+        releasePublicationClient(publication);
+      }
     } catch (e) {
       log.error("vote.stop() error during abandon", {
         accountId,
@@ -2777,6 +2914,16 @@ export const publishCommentEdit = async (
     const accountId = accountNamesToAccountIds[accountName];
     account = accounts[accountId];
   }
+  return withPublisher(account, () =>
+    publishCommentEditForAccount(account, publishCommentEditOptions, accountName),
+  );
+};
+
+const publishCommentEditForAccount = async (
+  account: Account,
+  publishCommentEditOptions: PublishCommentEditOptions,
+  accountName?: string,
+) => {
   validator.validateAccountsActionsPublishCommentEditArguments({
     publishCommentEditOptions,
     accountName,
@@ -2893,8 +3040,8 @@ export const publishCommentEdit = async (
         publishAndRetryFailedChallengeVerification();
       }
     };
-    listeners.push(commentEdit);
     await publishWithRecovery(activeCommentEdit, {
+      account,
       type: "commentEdit",
       isReplay,
       createFromSigned: (signed) => account.pkc.createCommentEdit(signed),
@@ -2929,6 +3076,16 @@ export const publishCommentModeration = async (
     const accountId = accountNamesToAccountIds[accountName];
     account = accounts[accountId];
   }
+  return withPublisher(account, () =>
+    publishCommentModerationForAccount(account, publishCommentModerationOptions, accountName),
+  );
+};
+
+const publishCommentModerationForAccount = async (
+  account: Account,
+  publishCommentModerationOptions: PublishCommentModerationOptions,
+  accountName?: string,
+) => {
   validator.validateAccountsActionsPublishCommentModerationArguments({
     publishCommentModerationOptions,
     accountName,
@@ -3036,8 +3193,8 @@ export const publishCommentModeration = async (
         publishAndRetryFailedChallengeVerification();
       }
     };
-    listeners.push(commentModeration);
     await publishWithRecovery(activeCommentModeration, {
+      account,
       type: "commentModeration",
       isReplay,
       createFromSigned: (signed) => account.pkc.createCommentModeration(signed),
@@ -3099,6 +3256,22 @@ export const publishCommunityEdit = async (
     const accountId = accountNamesToAccountIds[accountName];
     account = accounts[accountId];
   }
+  return withPublisher(account, () =>
+    publishCommunityEditForAccount(
+      account,
+      communityAddress,
+      publishCommunityEditOptions,
+      accountName,
+    ),
+  );
+};
+
+const publishCommunityEditForAccount = async (
+  account: Account,
+  communityAddress: string,
+  publishCommunityEditOptions: PublishCommunityEditOptions,
+  accountName?: string,
+) => {
   await validator.validateAccountsActionsPublishCommunityEditArguments({
     communityAddress,
     publishCommunityEditOptions,
@@ -3229,8 +3402,8 @@ export const publishCommunityEdit = async (
         publishAndRetryFailedChallengeVerification();
       }
     };
-    listeners.push(communityEdit);
     await publishWithRecovery(activeCommunityEdit, {
+      account,
       type: "communityEdit",
       isReplay,
       createFromSigned: (signed) => createPkcCommunityEdit(account.pkc, signed),

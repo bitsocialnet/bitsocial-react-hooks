@@ -2,7 +2,7 @@ import * as authorIdentity from "../../lib/author-identity";
 import { act } from "@testing-library/react";
 import testUtils from "../../lib/test-utils";
 import * as accountsActionsInternal from "./accounts-actions-internal";
-import accountsStore, { listeners } from "./accounts-store";
+import accountsStore from "./accounts-store";
 import accountsDatabase from "./accounts-database";
 import PkcJsMock, { Comment } from "../../lib/pkc-js/pkc-js-mock";
 import { setPkcJs } from "../../lib/pkc-js";
@@ -17,6 +17,28 @@ describe("accounts-actions-internal", () => {
   afterAll(() => {
     testUtils.restoreAll();
   });
+
+  const addStoredComment = async (cid: string, storedProps: any = {}) => {
+    const account = Object.values(accountsStore.getState().accounts)[0];
+    const storedComment = {
+      cid,
+      index: 0,
+      accountId: account.id,
+      timestamp: 1,
+      title: "my post",
+      communityAddress: "sub.bso",
+      author: { address: account.author.address },
+      ...storedProps,
+    };
+    await accountsDatabase.addAccountComment(account.id, storedComment as any);
+    accountsStore.setState((s) => ({
+      accountsComments: { ...s.accountsComments, [account.id]: [storedComment as any] },
+      commentCidsToAccountsComments: {
+        [cid]: { accountId: account.id, accountCommentIndex: 0 },
+      },
+    }));
+    return { account, storedComment };
+  };
 
   describe("ensureAccountEditsLoaded", () => {
     beforeEach(async () => {
@@ -311,8 +333,6 @@ describe("accounts-actions-internal", () => {
       expect(
         accountsStore.getState().accountsCommentsUpdating[`${account.id}:cid-no-methods`],
       ).toBeUndefined();
-      const idx = listeners.indexOf(plainComment);
-      if (idx >= 0) listeners.splice(idx, 1);
     });
 
     test("stop throws: catch logs trace (stop branch)", async () => {
@@ -605,6 +625,66 @@ describe("accounts-actions-internal", () => {
       await new Promise((r) => setTimeout(r, 50));
     });
 
+    test("moves history to the new client and ignores late events from the old client", async () => {
+      const { account, storedComment } = await addStoredComment("edited-client");
+      const comment = new Comment(storedComment);
+      vi.spyOn(comment, "update").mockResolvedValue(undefined);
+      const stop = vi.spyOn(comment, "stop");
+      await accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(
+        comment,
+        account,
+        0,
+      );
+      const lateUpdate = comment.listeners("update")[0];
+
+      await accountsStore.getState().accountsActions.setAccount({
+        ...account,
+        pkcOptions: { ...account.pkcOptions, ipfsGatewayUrls: ["https://gateway.example"] },
+      });
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(comment.listenerCount("update")).toBe(0);
+      await vi.waitFor(() => {
+        expect(accountsStore.getState().accountsComments[account.id][0].upvoteCount).toBe(3);
+      });
+      await lateUpdate({ ...storedComment, upvoteCount: 99 });
+      expect(accountsStore.getState().accountsComments[account.id][0].upvoteCount).toBe(3);
+    });
+
+    test("a pending history request cannot revive a deleted account or use its successor", async () => {
+      const { account, storedComment } = await addStoredComment("pending-client");
+      const { accountsActions } = accountsStore.getState();
+      await accountsActions.createAccount("remaining");
+      const { accounts, accountNamesToAccountIds } = accountsStore.getState();
+      const remaining = accounts[accountNamesToAccountIds.remaining];
+      const createOnRemaining = vi.spyOn(remaining.pkc, "createComment");
+      const destroy = (account.pkc.destroy = vi.fn());
+      const pending = Promise.withResolvers<Comment>();
+      vi.spyOn(account.pkc, "createComment").mockReturnValueOnce(pending.promise);
+      const start = accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(
+        storedComment,
+        account,
+        0,
+      );
+      await accountsActions.deleteAccount(account.name);
+      expect(destroy).not.toHaveBeenCalled();
+      expect(accountsStore.getState().accountsCommentsUpdating).toEqual({});
+
+      const comment = new Comment(storedComment);
+      const stop = vi.spyOn(comment, "stop");
+      const update = vi.spyOn(comment, "update");
+      pending.resolve(comment);
+      await start;
+      await accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(
+        storedComment,
+        account,
+        0,
+      );
+      expect(stop).toHaveBeenCalledTimes(1);
+      expect(update).not.toHaveBeenCalled();
+      expect(createOnRemaining).not.toHaveBeenCalled();
+      expect(destroy).toHaveBeenCalledTimes(1);
+    });
+
     test("keeps updating a comment that two accounts hold, in both accounts", async () => {
       // e.g. a backup of an identity imported next to the account it was exported from
       const firstAccount = Object.values(accountsStore.getState().accounts)[0];
@@ -635,6 +715,7 @@ describe("accounts-actions-internal", () => {
       const firstComment = new Comment(storedComment);
       const secondComment = new Comment(storedComment);
       const firstStop = vi.spyOn(firstComment, "stop");
+      const secondStop = vi.spyOn(secondComment, "stop");
 
       await accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(
         firstComment,
@@ -660,6 +741,13 @@ describe("accounts-actions-internal", () => {
       ]);
       expect(persistedComments[firstAccount.id][0].upvoteCount).toBe(3);
       expect(persistedComments[secondAccount.id][0].upvoteCount).toBe(3);
+
+      await accountsStore.getState().accountsActions.deleteAccount(firstAccount.name);
+      expect(firstStop).toHaveBeenCalledTimes(1);
+      expect(secondStop).not.toHaveBeenCalled();
+      expect(accountsStore.getState().accountsCommentsUpdating).toEqual({
+        [`${secondAccount.id}:shared-cid`]: true,
+      });
     });
 
     test("update with hasReplies and repliesAreValid: updates accountsCommentsReplies", async () => {
@@ -1136,6 +1224,9 @@ describe("accounts-actions-internal", () => {
         author: { publicKey: account.author.publicKey, address: account.author.address },
         timestamp: ts,
       });
+      const publicUpdate = vi.fn();
+      comment.on("update", publicUpdate);
+      const stop = vi.spyOn(comment, "stop");
 
       await accountsActionsInternal.addCidToAccountComment(comment);
 
@@ -1145,9 +1236,12 @@ describe("accounts-actions-internal", () => {
         accountId: account.id,
         accountCommentIndex: 0,
       });
+      accountsActionsInternal.stopAccountCommentUpdates(account.id);
+      expect(stop).not.toHaveBeenCalled();
+      expect(comment.listeners("update")).toEqual([publicUpdate]);
     });
 
-    test("addCidToAccountComment startUpdatingAccountCommentOnCommentUpdateEvents error: logs", async () => {
+    test("failed comment update releases the account watcher", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       const ts = Math.floor(Date.now() / 1000);
       const pendingComment = {
@@ -1169,11 +1263,19 @@ describe("accounts-actions-internal", () => {
         author: { publicKey: account.author.publicKey, address: account.author.address },
         timestamp: ts,
       });
-      vi.spyOn(comment, "update").mockRejectedValueOnce(new Error("update failed"));
+      const privateComment = new Comment({
+        cid: comment.cid,
+        author: comment.author,
+        timestamp: ts,
+      });
+      vi.spyOn(account.pkc, "createComment").mockResolvedValueOnce(privateComment);
+      vi.spyOn(privateComment, "update").mockRejectedValueOnce(new Error("update failed"));
+      const stop = vi.spyOn(privateComment, "stop");
 
       await accountsActionsInternal.addCidToAccountComment(comment);
 
-      await new Promise((r) => setTimeout(r, 100));
+      await vi.waitFor(() => expect(stop).toHaveBeenCalledTimes(1));
+      expect(accountsStore.getState().accountsCommentsUpdating).toEqual({});
     });
 
     test("addCidToAccountComment startUpdatingAccountCommentOnCommentUpdateEvents rejects: catch logs error", async () => {
@@ -1204,7 +1306,7 @@ describe("accounts-actions-internal", () => {
 
       await accountsActionsInternal.addCidToAccountComment(plainComment as any);
 
-      await new Promise((r) => setTimeout(r, 100));
+      await vi.waitFor(() => expect(accountsStore.getState().accountsCommentsUpdating).toEqual({}));
     });
 
     test("getAccountsCommentsWithoutCids: no accountsComments returns early", async () => {
@@ -2179,28 +2281,6 @@ describe("accounts-actions-internal", () => {
     });
 
     const waitForUpdates = () => new Promise((r) => setTimeout(r, 150));
-
-    const addStoredComment = async (cid: string, storedProps: any) => {
-      const account = Object.values(accountsStore.getState().accounts)[0];
-      const storedComment = {
-        cid,
-        index: 0,
-        accountId: account.id,
-        timestamp: 1,
-        title: "my post",
-        communityAddress: "sub.bso",
-        author: { address: account.author.address },
-        ...storedProps,
-      };
-      await accountsDatabase.addAccountComment(account.id, storedComment as any);
-      accountsStore.setState((s) => ({
-        accountsComments: { ...s.accountsComments, [account.id]: [storedComment as any] },
-        commentCidsToAccountsComments: {
-          [cid]: { accountId: account.id, accountCommentIndex: 0 },
-        },
-      }));
-      return { account, storedComment };
-    };
 
     const startUpdatingStoredComment = async (cid: string, storedProps: any) => {
       const { account, storedComment } = await addStoredComment(cid, storedProps);

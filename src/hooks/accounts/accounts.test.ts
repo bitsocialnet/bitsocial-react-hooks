@@ -251,6 +251,80 @@ describe("accounts", () => {
       expect(rendered.result.current.result.state).toBe("succeeded");
     });
 
+    test("hooks share a pending topic and wait for an old unsubscribe before rejoining", async () => {
+      const { accounts, activeAccountId } = accountsStore.getState();
+      const client = accounts[activeAccountId!].pkc;
+      let finishSubscribe!: () => void;
+      let finishUnsubscribe!: () => void;
+      const subscribing = new Promise<void>((resolve) => {
+        finishSubscribe = resolve;
+      });
+      const unsubscribing = new Promise<void>((resolve) => {
+        finishUnsubscribe = resolve;
+      });
+      client.pubsubSubscribe = vi
+        .fn()
+        .mockResolvedValue(undefined)
+        .mockReturnValueOnce(subscribing);
+      client.pubsubUnsubscribe = vi
+        .fn()
+        .mockResolvedValue(undefined)
+        .mockReturnValueOnce(unsubscribing);
+      const mount = () => renderHook(() => usePubsubSubscribe({ communityAddress: "shared.bso" }));
+      const first = mount();
+      first.unmount();
+      const second = mount();
+      const third = mount();
+      expect(client.pubsubSubscribe).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        finishSubscribe();
+      });
+      expect(second.result.current.state).toBe("succeeded");
+      expect(third.result.current.state).toBe("succeeded");
+      second.unmount();
+      expect(client.pubsubUnsubscribe).not.toHaveBeenCalled();
+      third.unmount();
+      await vi.waitFor(() => expect(client.pubsubUnsubscribe).toHaveBeenCalledTimes(1));
+      const returning = mount();
+      expect(client.pubsubSubscribe).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        finishUnsubscribe();
+      });
+      expect(client.pubsubSubscribe).toHaveBeenCalledTimes(2);
+      expect(returning.result.current.state).toBe("succeeded");
+      returning.unmount();
+      await vi.waitFor(() => expect(client.pubsubUnsubscribe).toHaveBeenCalledTimes(2));
+    });
+
+    test("replacing a client waits for its pending topic subscription to close", async () => {
+      const { accounts, activeAccountId } = accountsStore.getState();
+      const account = accounts[activeAccountId!];
+      let subscribed!: () => void;
+      const waiting = new Promise<void>((resolve) => {
+        subscribed = resolve;
+      });
+      const client = account.pkc;
+      client.pubsubSubscribe = vi.fn(() => waiting);
+      client.pubsubUnsubscribe = vi.fn(async () => {});
+      client.destroy = vi.fn();
+      const rendered = renderHook(() => usePubsubSubscribe({ communityAddress: "busy.bso" }));
+      expect(client.pubsubSubscribe).toHaveBeenCalledWith("busy.bso");
+      await act(async () => {
+        await accountsActions.setAccount({
+          ...account,
+          pkcOptions: { ...account.pkcOptions, ipfsGatewayUrls: ["https://gateway.example"] },
+        });
+      });
+      expect(client.destroy).not.toHaveBeenCalled();
+      subscribed();
+      await vi.waitFor(() => expect(client.destroy).toHaveBeenCalledTimes(1));
+      expect(client.pubsubUnsubscribe).toHaveBeenCalledWith("busy.bso");
+      expect(client.pubsubUnsubscribe.mock.invocationCallOrder[0]).toBeLessThan(
+        client.destroy.mock.invocationCallOrder[0],
+      );
+      rendered.unmount();
+    });
+
     test("usePubsubSubscribe pubsubSubscribe error", async () => {
       const originalPubsubSubscribe = PKC.prototype.pubsubSubscribe;
       PKC.prototype.pubsubSubscribe = async () => {
@@ -5091,7 +5165,7 @@ describe("accounts", () => {
   });
 
   describe("useIsAccountComment", () => {
-    // test vectors from pkc-js docs/protocol/pseudonymity-author-tag.md
+    // Historical pkc-js test vector with a valid v1 tag for this key.
     const authorSigner = {
       type: "ed25519",
       privateKey: "ZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXp7fH1+f4CBgoM",
@@ -5127,7 +5201,7 @@ describe("accounts", () => {
       await testUtils.resetDatabasesAndStores();
     });
 
-    test("recognizes a comment the community tagged for the account's key", async () => {
+    test("matches the signing key from a current or older backup and ignores a valid legacy tag", async () => {
       const rendered = renderHook<any, any>((comment?: any) => ({
         account: useAccount(),
         isAccountComment: useIsAccountComment({ comment }),
@@ -5135,29 +5209,20 @@ describe("accounts", () => {
       const waitFor = testUtils.createWaitFor(rendered);
       await waitFor(() => rendered.result.current.account?.name);
 
+      const signedComment = { cid: "signed cid", signature: { publicKey: authorSigner.publicKey } };
+      setActiveAccountSigner({ type: authorSigner.type, privateKey: authorSigner.privateKey });
+      rendered.rerender(signedComment);
+      await waitFor(() => rendered.result.current.isAccountComment === true);
+      expect(isAccountComment(signedComment)).toBe(true);
+
+      // Check after the fallback has loaded so a lazy legacy tag match cannot pass unnoticed.
       rendered.rerender(taggedComment);
       expect(rendered.result.current.isAccountComment).toBe(false);
       expect(isAccountComment(taggedComment)).toBe(false);
-
-      // another device holding the same key recognizes the comment without its local history
       setActiveAccountSigner(authorSigner);
-      await waitFor(() => rendered.result.current.isAccountComment === true);
-      expect(rendered.result.current.isAccountComment).toBe(true);
-      expect(isAccountComment(taggedComment)).toBe(true);
-
-      const otherComment = {
-        ...taggedComment,
-        cid: "other cid",
-        raw: {
-          commentUpdate: { ...taggedComment.raw.commentUpdate, cid: "other cid" },
-        },
-      };
-      rendered.rerender(otherComment);
       expect(rendered.result.current.isAccountComment).toBe(false);
-      expect(isAccountComment(otherComment)).toBe(false);
+      expect(isAccountComment(taggedComment)).toBe(false);
 
-      // a comment signed by the account's key, e.g. on a board without pseudonymity
-      const signedComment = { cid: "signed cid", signature: { publicKey: authorSigner.publicKey } };
       rendered.rerender(signedComment);
       expect(rendered.result.current.isAccountComment).toBe(true);
       expect(isAccountComment(signedComment)).toBe(true);
@@ -5469,7 +5534,7 @@ describe("accounts", () => {
       await waitFor(() => rendered.result.current.author.address);
       const author = rendered.result.current.author;
       expect(author.address).toBe("12D3KooWKoXpxTwfnjA5ExuFbeverNKhjKy6a4KesBSh3e6VLaW5");
-      expect(author.wallets.eth.address).toBe("0x37BC48124fDf985DC3983E2e8414606D4a996ED7");
+      expect(author.wallets.eth.address).toBe("0x26DC15d43Cd2eFe640b14B92B95D8fc56FA73B41");
       expect(typeof author.wallets.eth.timestamp).toBe("number");
       expect(author.wallets.eth.timestamp).toBeLessThan(Date.now() / 1000 + 1);
       expect(typeof author.wallets.eth.signature.signature).toBe("string");
@@ -5489,7 +5554,7 @@ describe("accounts", () => {
         "12D3KooWKoXpxTwfnjA5ExuFbeverNKhjKy6a4KesBSh3e6VLaW5",
       );
       const previousWallets = rendered.result.current.author.wallets;
-      expect(previousWallets.eth.address).toBe("0x37BC48124fDf985DC3983E2e8414606D4a996ED7");
+      expect(previousWallets.eth.address).toBe("0x26DC15d43Cd2eFe640b14B92B95D8fc56FA73B41");
       expect(typeof previousWallets.eth.timestamp).toBe("number");
       expect(typeof previousWallets.eth.signature.signature).toBe("string");
       expect(previousWallets.eth.signature.type).toBe("eip191");

@@ -160,6 +160,8 @@ const generateDefaultAccount = async () => {
       {
         id: uuid(),
         version: accountsDatabase.accountVersion,
+        ethWalletDerivation: "hkdf-v1" as const,
+        signerSeedExposed: false,
         name: accountName,
         author,
         signer,

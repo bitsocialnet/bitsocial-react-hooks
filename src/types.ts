@@ -35,7 +35,12 @@ export type CommunityIdentifier =
 
 // useAccount(options): result
 export interface UseAccountOptions extends Options {}
-export interface UseAccountResult extends Result, Account {}
+export interface UseAccountResult extends Result, Account {
+  /** Built-in wallet generation. An external login may temporarily replace author.wallets.eth. */
+  ethWalletDerivation?: "legacy" | "hkdf-v1";
+  /** True if this signer may have been used directly as a legacy wallet key. Rotation never clears it. */
+  signerSeedExposed?: boolean;
+}
 
 // useAccounts(options): result
 export interface UseAccountsOptions extends Options {}

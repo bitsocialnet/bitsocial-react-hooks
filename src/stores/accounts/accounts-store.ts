@@ -1,3 +1,4 @@
+import { resetPublications } from "./publish-with-recovery";
 import { getLogErrorCode } from "../../lib/log-tags";
 import assert from "../../lib/assert";
 import Logger from "@pkcprotocol/pkc-logger";
@@ -30,9 +31,6 @@ import {
   getCommentCidsToAccountsComments,
   getInitAccountCommentsToUpdate,
 } from "./utils";
-
-// reset all event listeners in between tests
-export const listeners: any = [];
 
 type AccountsState = {
   accounts: Accounts;
@@ -234,7 +232,7 @@ export const resetAccountsStore = async () => {
   accountsActionsInternal.beginResettingAccountNotifications?.();
   try {
     // remove all event listeners
-    listeners.forEach((listener: any) => listener.removeAllListeners());
+    resetPublications();
     await accountsActionsInternal.waitForAccountNotificationsMutations?.();
     accountsActionsInternal.resetLazyAccountHistoryLoaders?.();
     // destroy all component subscriptions to the store

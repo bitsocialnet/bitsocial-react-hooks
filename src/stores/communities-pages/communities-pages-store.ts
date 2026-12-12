@@ -12,6 +12,7 @@ import {
   Comments,
 } from "../../types";
 import accountsStore from "../accounts";
+import { isClientRetired, onClientRetired, withClient } from "../accounts/client-lifecycle";
 import communitiesStore, { CommunitiesState } from "../communities";
 import localForageLru from "../../lib/localforage-lru";
 import createStore from "zustand";
@@ -459,12 +460,20 @@ type PageFetchCommunity = {
 };
 const fetchPageCommunities = new Map<
   string,
-  { pkc: any; communities: Map<string, PageFetchCommunity> }
+  { pkc: any; communities: Map<string, PageFetchCommunity>; off: () => void }
 >();
 
 const clearPageClientListeners = (entry: PageFetchCommunity) => {
   for (const unsubscribe of entry.subscriptions.values()) unsubscribe();
   entry.subscriptions.clear();
+};
+
+const clearPageCommunities = (accountId: string) => {
+  const cache = fetchPageCommunities.get(accountId);
+  if (!cache) return;
+  fetchPageCommunities.delete(accountId);
+  cache.off();
+  cache.communities.forEach(clearPageClientListeners);
 };
 
 const getPageCommunityRecord = (community: Community) =>
@@ -489,8 +498,12 @@ const getPageCommunitySnapshot = (community: Community) => {
 const getPageFetchCommunity = (community: Community, account: Account) => {
   let cache = fetchPageCommunities.get(account.id);
   if (!cache || cache.pkc !== account.pkc) {
-    cache?.communities.forEach(clearPageClientListeners);
-    cache = { pkc: account.pkc, communities: new Map() };
+    clearPageCommunities(account.id);
+    cache = {
+      pkc: account.pkc,
+      communities: new Map(),
+      off: onClientRetired(account.pkc, () => clearPageCommunities(account.id)),
+    };
     fetchPageCommunities.set(account.id, cache);
   }
   const { communities } = cache;
@@ -537,7 +550,7 @@ const getPageFetchCommunity = (community: Community, account: Account) => {
   const entry: PageFetchCommunity = {
     recordId,
     publicKey: community.publicKey,
-    instance: createInstance().catch((error) => {
+    instance: withClient(account.pkc, createInstance).catch((error) => {
       if (communities.get(community.address) === entry) communities.delete(community.address);
       throw error;
     }),
@@ -560,13 +573,13 @@ const pageFetchIsPending = (key: string, pkc: any) =>
 const getShouldRetryPageFetch = (account: Account) => {
   const accountWasStored = Boolean(accountsStore.getState().accounts?.[account.id]);
   return () => {
+    if (isClientRetired(account.pkc)) return false;
     const storedAccount = accountsStore.getState().accounts?.[account.id];
     return storedAccount ? storedAccount.pkc === account.pkc : !accountWasStored;
   };
 };
-// setAccount gives the account a new pkc client on every edit, so a fetch that stopped retrying
-// with the replaced client continues with the account's new one, unless another fetch of the page
-// already uses it
+// When setAccount changes the protocol options, continue with the same account's new client
+// unless another fetch of the page already uses it.
 const getAccountWithNewPkc = (
   account: Account,
   pendingKey: string,
@@ -599,46 +612,52 @@ const fetchPage = async (
   if (cachedCommunityPage) {
     return cachedCommunityPage;
   }
-  let snapshot = getPageCommunitySnapshot(community);
-  let entry = getPageFetchCommunity(snapshot, account);
-  let pages = (await entry.instance)[pageType];
-  const fetchWithCurrentRecord = async () => {
-    // A second request for this CID is deduplicated while the failed attempt is retrying.
-    if (!getPageCommunityRecord(snapshot)) {
-      const stored = getPageCommunitySnapshot(community);
-      if (getPageCommunityRecord(stored)) {
-        entry = getPageFetchCommunity(stored, account);
-        pages = (await entry.instance)[pageType];
-        snapshot = stored;
-      }
-    }
-    const onStateChange = onCommunityPageClientStateChange(snapshot, pageType);
-    const subscribe = () => {
-      if (fetchPageCommunities.get(account.id)?.communities.get(communityAddress) === entry) {
-        utils.pageClientsOnStateChange(pages?.clients, onStateChange, entry.subscriptions);
-      }
-    };
-    subscribe();
-    const result = pages.getPage({ cid: pageCid });
-    subscribe(); // pkc-js allocates some sort clients as the fetch starts
-    return result;
-  };
-
-  const onError = (error: any) => {
-    if (pendingFetch) {
-      pendingFetch.failed = true;
-    }
-    withLogTags(log, { publicKey: community?.publicKey }).error(
-      `communitiesPagesStore community '${communityAddress}' failed community.posts.getPage page cid '${pageCid}':`,
-      { errorCode: getLogErrorCode(error) },
-    );
-  };
   let fetchedCommunityPage: CommunityPage;
   try {
-    fetchedCommunityPage = await utils.retryInfinity(fetchWithCurrentRecord, {
-      onError,
-      shouldRetry,
-    });
+    // The account may have changed while reading the database or hydrating the community.
+    if (isClientRetired(account.pkc)) throw Error("Community page client retired");
+    let snapshot = getPageCommunitySnapshot(community);
+    let entry = getPageFetchCommunity(snapshot, account);
+    let pages = (await entry.instance)[pageType];
+    if (isClientRetired(account.pkc)) throw Error("Community page client retired");
+    const fetchWithCurrentRecord = async () => {
+      // A second request for this CID is deduplicated while the failed attempt is retrying.
+      if (!getPageCommunityRecord(snapshot)) {
+        const stored = getPageCommunitySnapshot(community);
+        if (getPageCommunityRecord(stored)) {
+          entry = getPageFetchCommunity(stored, account);
+          pages = (await entry.instance)[pageType];
+          snapshot = stored;
+        }
+      }
+      const onStateChange = onCommunityPageClientStateChange(snapshot, pageType);
+      const subscribe = () => {
+        if (fetchPageCommunities.get(account.id)?.communities.get(communityAddress) === entry) {
+          utils.pageClientsOnStateChange(pages?.clients, onStateChange, entry.subscriptions);
+        }
+      };
+      subscribe();
+      const result = pages.getPage({ cid: pageCid });
+      subscribe(); // pkc-js allocates some sort clients as the fetch starts
+      return result;
+    };
+
+    const onError = (error: any) => {
+      if (pendingFetch) {
+        pendingFetch.failed = true;
+      }
+      withLogTags(log, { publicKey: community?.publicKey }).error(
+        `communitiesPagesStore community '${communityAddress}' failed community.posts.getPage page cid '${pageCid}':`,
+        { errorCode: getLogErrorCode(error) },
+      );
+    };
+    fetchedCommunityPage = await utils.retryInfinity(
+      () => withClient(account.pkc, fetchWithCurrentRecord),
+      {
+        onError,
+        shouldRetry,
+      },
+    );
   } catch (error) {
     const accountWithNewPkc = getAccountWithNewPkc(account, pageStoreKey, pendingFetch);
     if (!accountWithNewPkc) {
@@ -729,10 +748,7 @@ const originalState = communitiesPagesStore.getState();
 export const resetCommunitiesPagesStore = async () => {
   fetchPagePending = {};
   storedCommunityPageKeys = {};
-  for (const { communities } of fetchPageCommunities.values()) {
-    communities.forEach(clearPageClientListeners);
-  }
-  fetchPageCommunities.clear();
+  for (const accountId of fetchPageCommunities.keys()) clearPageCommunities(accountId);
   // destroy all component subscriptions to the store
   communitiesPagesStore.destroy();
   // restore original state

@@ -9,6 +9,7 @@ import { RepliesPage } from "../../types";
 import EventEmitter from "events";
 import commentsStore from "../comments";
 import accountsStore from "../accounts";
+import { retireClient } from "../accounts/client-lifecycle";
 import localForageLru from "../../lib/localforage-lru";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -131,6 +132,46 @@ describe("replies pages store", () => {
     const state = useRepliesPagesStore.getState();
     expect(state.comments["db-c1"]).toBeUndefined();
     expect(state.repliesPages).toEqual({});
+  });
+
+  test("retiring a replies client clears its active state and allows the current read to finish", async () => {
+    const daemon = new EventEmitter();
+    const comment = { cid: "retire-parent", replies: { pageCids: { new: "retire-page" } } };
+    const events: string[] = [];
+    const pkc = {
+      destroy: () => events.push("destroy"),
+      createComment: async () => ({
+        replies: {
+          clients: { pkcRpcClients: { new: { daemon } } },
+          getPage: async () => {
+            daemon.emit("statechange", "fetching-ipfs");
+            retireClient(pkc);
+            await Promise.resolve();
+            events.push("read");
+            return { comments: [] };
+          },
+        },
+      }),
+    };
+    const previousComments = commentsStore.getState().comments;
+    commentsStore.setState({ comments: { [comment.cid]: comment } });
+    try {
+      await act(async () => {
+        await rendered.result.current.addNextRepliesPageToStore(comment, "new", {
+          id: "retire-account",
+          pkc,
+        });
+      });
+      expect(events).toEqual(["read", "destroy"]);
+      expect(daemon.listenerCount("statechange")).toBe(0);
+      expect(
+        commentsStore.getState().comments[comment.cid].replies.clients.pkcRpcClients.new.daemon
+          .state,
+      ).toBe("stopped");
+      expect(rendered.result.current.repliesPages["retire-page"]).toEqual({ comments: [] });
+    } finally {
+      commentsStore.setState({ comments: previousComments });
+    }
   });
 
   test("resetRepliesPagesStore after addNextRepliesPageToStore clears listeners and state", async () => {
@@ -803,9 +844,12 @@ describe("replies pages store", () => {
       );
       await tlWaitFor(() => expect(logSpy).toHaveBeenCalled());
 
-      // setAccount gives the account a new pkc client on every edit, e.g. of its display name, and
-      // nothing requests the page again
+      // setAccount changed the protocol options and nothing requests the page again.
       storedAccount = { ...account, pkc: createWorkingPkc() };
+      account.pkc.destroy = vi.fn();
+      retireClient(account.pkc, storedAccount);
+      // A retry timer doesn't need to keep the retired client alive.
+      expect(account.pkc.destroy).toHaveBeenCalledTimes(1);
       await act(async () => {
         await fetching;
       });

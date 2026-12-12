@@ -1,4 +1,5 @@
 import utils from "./utils";
+import { retireClient } from "../../stores/accounts/client-lifecycle";
 
 describe("utils", () => {
   test("communityPostsCacheExpired returns false when fetchedAt is missing", () => {
@@ -164,6 +165,24 @@ describe("utils", () => {
 
   describe("commentIsValid", () => {
     const validPkc = { validateComment: async () => {} };
+
+    test("an account change during validation cannot block the community", async () => {
+      const comment = { communityAddress: "retired-validator.bso" } as any;
+      const pkc = {
+        destroy: vi.fn(),
+        validateComment: vi.fn(async () => {
+          retireClient(pkc);
+          throw Error("validation interrupted");
+        }),
+      };
+      const pending = utils.commentIsValid(comment, {}, pkc);
+      expect(pkc.destroy).not.toHaveBeenCalled();
+      await expect(pending).resolves.toBe(false);
+      expect(pkc.destroy).toHaveBeenCalledTimes(1);
+      await expect(utils.commentIsValid(comment, {}, pkc)).resolves.toBe(false);
+      expect(pkc.validateComment).toHaveBeenCalledTimes(1);
+      await expect(utils.commentIsValid(comment, {}, validPkc)).resolves.toBe(true);
+    });
 
     test("doesn't block the community when there is no pkc client to validate with", async () => {
       const comment = { cid: "no-pkc-comment", communityAddress: "no-pkc-community.bso" };

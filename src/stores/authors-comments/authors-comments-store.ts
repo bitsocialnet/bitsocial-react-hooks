@@ -21,6 +21,7 @@ import {
   getNextCommentCidToFetchNotFetched,
 } from "./utils";
 import accountsStore from "../accounts";
+import { withClient } from "../accounts/client-lifecycle";
 
 // reddit loads approximately 25 posts per page while infinite scrolling
 export const commentsPerPage = 25;
@@ -72,7 +73,8 @@ const subscribeToProfileName = (client: PkcClient, name: string, candidateKey: s
   const subscribers = new Map(existing?.subscribers);
   const reusable = !existing?.result || subscribers.has(candidateKey) ? existing : undefined;
   subscribers.set(candidateKey, (subscribers.get(candidateKey) ?? 0) + 1);
-  const request = reusable?.request ?? resolveAuthorNameWithProtocol(client, { name });
+  const request =
+    reusable?.request ?? withClient(client, () => resolveAuthorNameWithProtocol(client, { name }));
   update({ request, subscribers, result: reusable?.result });
   if (!reusable) {
     const finish = (result: { key: string } | { error: Error }) => {
