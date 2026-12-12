@@ -1,3 +1,21 @@
+#### Migrating to 0.7.0
+
+5chan, Seedit and Bitsocial App can continue reading `account.author.address` for display. Use `author.publicKey` for signer identity, `author.name` for a claimed domain, and `useIsAccountComment` to recognize an account's own comment. Existing accounts and backups acquire these fields on load. A public record with `author.nameResolved === false` has a rejected name. Show its signing key and clear any verification or pending indicator.
+
+Name inputs for communities, authors, roles, challenge excludes and whitelist/blacklist entries use these error codes.
+
+| Input | Code |
+| --- | --- |
+| Community name | `ERR_COMMUNITY_NAME_NOT_NORMALIZED` |
+| Author name | `ERR_AUTHOR_NAME_NOT_NORMALIZED` |
+| Role name | `ERR_ROLE_ADDRESS_NAME_NOT_NORMALIZED` |
+| Challenge exclude name | `ERR_CHALLENGE_EXCLUDE_NAME_NOT_NORMALIZED` |
+| Whitelist or blacklist address | `ERR_CHALLENGE_ADDRESS_LIST_NAME_NOT_NORMALIZED` |
+
+Replace handlers for the old `*_HAS_CAPITAL_LETTER` codes. Show `error.details?.normalizedName` as a suggestion when available and let the user confirm the spelling. Hooks form-validation messages include the suggestion. Keep the original signed record intact. When using pkc-js over RPC, creation can succeed and the spelling error can arrive at `publish()`. Handle final publish errors as well as form-validation errors. Local communities previously stored under an invalid spelling cannot be loaded by this pkc-js version.
+
+A publish in the `unconfirmed` state may already have reached the community. Keep the current attempt visible while hooks replay its signed record. See [publication recovery](reference.md#recover-a-publication-after-a-timeout).
+
 #### Upgrading to 0.5.0
 
 Use the current `.bso` names from the BSIP-13 registry or community public keys for links, subscriptions, and feed configuration. Update any app code that relied on the old `.eth` aliases or the internal helpers that merged those identities. The `eth` chain settings still configure the Ethereum RPCs used for `.bso` resolution.

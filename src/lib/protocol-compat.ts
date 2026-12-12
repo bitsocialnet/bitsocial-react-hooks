@@ -1,3 +1,4 @@
+import { getPublicationAuthor } from "./author-identity";
 import assert from "./assert";
 
 export const getPkcCreateCommunity = (pkc: any) => pkc?.createCommunity;
@@ -20,7 +21,10 @@ export const getPkcCommunityAddresses = (pkc: any): string[] => {
 export const normalizePublicationOptionsForPkc = <T extends Record<string, any>>(
   _pkc: any,
   options: T,
-): T => options;
+): T =>
+  options.signer && options.author
+    ? { ...options, author: getPublicationAuthor(options.author) }
+    : options;
 
 export const normalizePublicationOptionsForStore = <T extends Record<string, any>>(options: T): T =>
   options;

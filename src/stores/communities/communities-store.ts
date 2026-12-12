@@ -5,7 +5,8 @@ const communitiesDatabase = localForageLru.createInstance({
   size: 500,
 });
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:communities:stores");
+import { getLogErrorCode, withLogTags } from "../../lib/log-tags";
+const log = Logger({ namespace: "bitsocial-react-hooks:communities:stores" });
 import {
   Community,
   Communities,
@@ -43,7 +44,6 @@ let pkcGetCommunityPending: { [key: string]: boolean } = {};
 // delete/reset can stop it and subscribers can stop and restart its update loop.
 type LiveCommunity = {
   community: any;
-  communityAddressOrRef: string | CommunityIdentifier;
   // defined while the update loop runs
   updateInterval?: ReturnType<typeof setInterval>;
   updateCall?: Promise<void>;
@@ -224,15 +224,13 @@ const hasCommunityUpdateSubscribers = (communityKey: string) =>
   (communityUpdateSubscribers[communityKey]?.size || 0) > 0;
 
 const updateCommunity = (communityKey: string, liveCommunity: LiveCommunity) => {
-  const { community, communityAddressOrRef } = liveCommunity;
+  const { community } = liveCommunity;
   liveCommunity.updateCall = Promise.resolve()
     .then(() => community.update())
     .catch((error: unknown) => {
-      log.trace("community.update error", {
-        communityAddressOrRef,
+      withLogTags(log, { publicKey: community?.publicKey }).trace("community.update error", {
         communityKey,
-        community,
-        error,
+        errorCode: getLogErrorCode(error),
       });
       // the community could not start updating, e.g. the pkc-js RPC client failed to subscribe,
       // which reports failed and then stopped. A rejection after the store stopped it isn't one.
@@ -282,7 +280,10 @@ const pauseCommunityUpdatePolling = (communityKey: string) => {
     try {
       await community.stop();
     } catch (error) {
-      log.trace("community.stop error", { communityKey, community, error });
+      withLogTags(log, { publicKey: community?.publicKey }).trace("community.stop error", {
+        communityKey,
+        errorCode: getLogErrorCode(error),
+      });
     }
   })();
   liveCommunity.stopping = stopping;
@@ -291,7 +292,10 @@ const pauseCommunityUpdatePolling = (communityKey: string) => {
       liveCommunity.stopping = undefined;
     }
   });
-  log("communitiesStore community update loop stopped", { communityKey });
+  withLogTags(log, { publicKey: community?.publicKey })(
+    "communitiesStore community update loop stopped",
+    { communityKey },
+  );
 };
 
 const resumeCommunityUpdatePolling = async (communityKey: string) => {
@@ -313,7 +317,10 @@ const resumeCommunityUpdatePolling = async (communityKey: string) => {
   liveCommunity.replayRecordId = getCommunityRecordId(liveCommunity.community);
   liveCommunity.replayRefreshesFetchedAt = false;
   startCommunityUpdatePolling(communityKey, liveCommunity);
-  log("communitiesStore community update loop restarted", { communityKey });
+  withLogTags(log, { publicKey: liveCommunity.community.publicKey })(
+    "communitiesStore community update loop restarted",
+    { communityKey },
+  );
   // joining a shared pkc-js instance that another consumer kept updating emits no state change
   // until its next fetch, so take its current state
   await liveCommunity.updateCall;
@@ -637,12 +644,10 @@ const communitiesStore = createStore<CommunitiesState>(
         if (liveCommunities[communityKey]) {
           return;
         }
-        log("communitiesStore.addCommunityToStore", {
-          communityAddressOrRef,
-          communityKey,
-          community,
-          account,
-        });
+        withLogTags(log, { publicKey: community?.publicKey })(
+          "communitiesStore.addCommunityToStore",
+          { communityKey, updateCid: community?.updateCid },
+        );
         setState((state: CommunitiesState) => ({
           communities: { ...state.communities, [communityKey]: firstCommunityState },
           syncStatuses: withCommunityRecordSyncStatus(
@@ -654,7 +659,6 @@ const communitiesStore = createStore<CommunitiesState>(
 
         const liveCommunity: LiveCommunity = {
           community,
-          communityAddressOrRef,
           // pkc-js re-emits the record a community was created with when update() starts
           replayRecordId: isFromCache ? getCommunityRecordId(firstCommunityState) : undefined,
           replayRefreshesFetchedAt: true,
@@ -747,12 +751,10 @@ const communitiesStore = createStore<CommunitiesState>(
               updatedCommunity,
             ),
           }));
-          log("communitiesStore community update", {
-            communityAddressOrRef,
-            communityKey,
-            updatedCommunity,
-            account,
-          });
+          withLogTags(log, { publicKey: updatedCommunity.publicKey })(
+            "communitiesStore community update",
+            { communityKey, updateCid: updatedCommunity.updateCid },
+          );
           await communitiesDatabase.setItem(communityKey, updatedCommunity);
 
           if (!getState().communities[communityKey]) {
@@ -906,12 +908,10 @@ const communitiesStore = createStore<CommunitiesState>(
       refreshedCommunity.fetchedAt = Math.floor(Date.now() / 1000);
 
       await communitiesDatabase.setItem(communityKey, refreshedCommunity);
-      log("communitiesStore.refreshCommunity", {
-        communityAddressOrRef,
-        communityKey,
-        refreshedCommunity,
-        account,
-      });
+      withLogTags(log, { publicKey: refreshedCommunity.publicKey })(
+        "communitiesStore.refreshCommunity",
+        { communityKey, updateCid: refreshedCommunity.updateCid },
+      );
       setState((state: CommunitiesState) => ({
         communities: { ...state.communities, [communityKey]: refreshedCommunity },
         syncStatuses: withCommunityRecordSyncStatus(
@@ -949,8 +949,11 @@ const communitiesStore = createStore<CommunitiesState>(
         address: communityAddress,
       });
 
-      // could fix some test issues
-      community.on("error", console.log);
+      community.on("error", (error: unknown) =>
+        withLogTags(log, { publicKey: community.publicKey }).error("community error", {
+          errorCode: getLogErrorCode(error),
+        }),
+      );
 
       await community.edit(communityEditOptions);
 
@@ -958,11 +961,9 @@ const communitiesStore = createStore<CommunitiesState>(
       // edit db of both old and new community address to not break the UI
       await communitiesDatabase.setItem(communityAddress, updatedCommunity);
       await communitiesDatabase.setItem(community.address, updatedCommunity);
-      log("communitiesStore.editCommunity", {
+      withLogTags(log, { publicKey: community?.publicKey })("communitiesStore.editCommunity", {
         communityAddress,
-        communityEditOptions,
-        community,
-        account,
+        updatedAddress: community.address,
       });
       setState((state: any) => ({
         communities: {
@@ -993,14 +994,19 @@ const communitiesStore = createStore<CommunitiesState>(
 
       const community = await createPkcCommunity(account.pkc, createCommunityOptions);
 
-      // could fix some test issues
-      community.on("error", console.log);
+      community.on("error", (error: unknown) =>
+        withLogTags(log, { publicKey: community.publicKey }).error("community error", {
+          errorCode: getLogErrorCode(error),
+        }),
+      );
 
       // if not added to store first, community.update() is never called
       await getState().addCommunityToStore(community.address, account);
 
       await communitiesDatabase.setItem(community.address, utils.clone(community));
-      log("communitiesStore.createCommunity", { createCommunityOptions, community, account });
+      withLogTags(log, { publicKey: community?.publicKey })("communitiesStore.createCommunity", {
+        communityAddress: community.address,
+      });
       setState((state: any) => ({
         communities: { ...state.communities, [community.address]: utils.clone(community) },
       }));
@@ -1022,13 +1028,18 @@ const communitiesStore = createStore<CommunitiesState>(
         address: communityAddress,
       });
 
-      // could fix some test issues
-      community.on("error", console.log);
+      community.on("error", (error: unknown) =>
+        withLogTags(log, { publicKey: community.publicKey }).error("community error", {
+          errorCode: getLogErrorCode(error),
+        }),
+      );
 
       await community.delete();
       stopCommunityUpdatePolling(communityAddress);
       await communitiesDatabase.removeItem(communityAddress);
-      log("communitiesStore.deleteCommunity", { communityAddress, community, account });
+      withLogTags(log, { publicKey: community?.publicKey })("communitiesStore.deleteCommunity", {
+        communityAddress,
+      });
       setState((state: CommunitiesState) => {
         const syncStatuses = { ...state.syncStatuses };
         delete syncStatuses[communityAddress];

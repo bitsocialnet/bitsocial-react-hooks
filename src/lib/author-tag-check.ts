@@ -2,7 +2,7 @@ import createStore from "zustand";
 import Logger from "@pkcprotocol/pkc-logger";
 import type { Comment } from "../types";
 
-const log = Logger("bitsocial-react-hooks:author-tag-check");
+const log = Logger({ namespace: "bitsocial-react-hooks:author-tag-check" });
 
 type Signer = { privateKey?: string; publicKey?: string };
 type AuthorTagModule = typeof import("./pseudonymity-author-tag");

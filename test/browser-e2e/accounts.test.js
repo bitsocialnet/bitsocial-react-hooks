@@ -97,6 +97,19 @@ for (const pkcOptionsType in pkcOptionsTypes) {
         expect(account.author.displayName).to.equal(undefined);
         expect(isBase64(account.signer.privateKey)).to.be.true;
         expect(account.signer.address).to.equal(account.author.address);
+        expect(account.author.publicKey).to.equal(account.signer.address);
+        let spellingError;
+        try {
+          await accountsActions.setAccount({
+            ...account,
+            author: { ...account.author, name: "bo\u00adt.bso" },
+          });
+        } catch (error) {
+          spellingError = error;
+        }
+        expect(spellingError?.code).to.equal("ERR_AUTHOR_NAME_NOT_NORMALIZED");
+        expect(spellingError?.details?.normalizedName).to.equal("bot.bso");
+        expect(rendered.result.current.author.name).to.equal(undefined);
         expect(typeof account.author.address).to.equal("string");
         expect(Array.isArray(account.subscriptions)).to.equal(true);
         expect(account.blockedAddresses && typeof account.blockedAddresses === "object").to.equal(

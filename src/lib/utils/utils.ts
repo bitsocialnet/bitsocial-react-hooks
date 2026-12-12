@@ -6,7 +6,7 @@ import { Comment } from "../../types";
 import { doesReplyMatchParentCommunity } from "../community-ref";
 import { getCommentCommunityAddress, normalizePublicationOptionsForStore } from "../pkc-compat";
 import { getPageRpcClients } from "../pkc-compat";
-const log = Logger("bitsocial-react-hooks:utils");
+const log = Logger({ namespace: "bitsocial-react-hooks:utils" });
 
 const merge = (...args: any) => {
   // @ts-ignore
@@ -255,34 +255,29 @@ const clientsOnStateChange = (clients: any, onStateChange: Function) => {
   }
 };
 
-const pageClientsOnStateChange = (clients: any, onStateChange: Function) => {
-  for (const sortType in clients?.ipfsGateways) {
-    for (const clientUrl in clients?.ipfsGateways?.[sortType]) {
-      clients?.ipfsGateways?.[sortType]?.[clientUrl].on("statechange", (state: string) =>
-        onStateChange(state, "ipfsGateways", sortType, clientUrl),
-      );
-    }
-  }
-  for (const sortType in clients?.kuboRpcClients) {
-    for (const clientUrl in clients?.kuboRpcClients?.[sortType]) {
-      clients?.kuboRpcClients?.[sortType]?.[clientUrl].on("statechange", (state: string) =>
-        onStateChange(state, "kuboRpcClients", sortType, clientUrl),
-      );
-    }
-  }
-  const rpcPageClients = getPageRpcClients(clients);
-  for (const sortType in rpcPageClients) {
-    for (const clientUrl in rpcPageClients?.[sortType]) {
-      rpcPageClients?.[sortType]?.[clientUrl].on("statechange", (state: string) =>
-        onStateChange(state, "pkcRpcClients", sortType, clientUrl),
-      );
-    }
-  }
-  for (const sortType in clients?.libp2pJsClients) {
-    for (const clientUrl in clients?.libp2pJsClients?.[sortType]) {
-      clients?.libp2pJsClients?.[sortType]?.[clientUrl].on("statechange", (state: string) =>
-        onStateChange(state, "libp2pJsClients", sortType, clientUrl),
-      );
+const pageClientsOnStateChange = (
+  clients: any,
+  onStateChange: Function,
+  subscriptions?: Map<object, () => void>,
+) => {
+  for (const type of ["ipfsGateways", "kuboRpcClients", "pkcRpcClients", "libp2pJsClients"]) {
+    const sorts = clients?.[type];
+    for (const sort of Object.keys(sorts || {})) {
+      for (const url of Object.keys(sorts[sort])) {
+        const client = sorts[sort][url];
+        if (subscriptions?.has(client)) continue;
+        let clearProjection: (() => void) | undefined;
+        const onState = (state: string) => {
+          clearProjection = onStateChange(state, type, sort, url);
+        };
+        client.on("statechange", onState);
+        subscriptions?.set(client, () => {
+          client.removeListener("statechange", onState);
+          clearProjection?.();
+        });
+        // getPage can create a custom sort's client and start its fetch in the same call.
+        if (subscriptions && client.state && client.state !== "stopped") onState(client.state);
+      }
     }
   }
 };

@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useAccount } from "../accounts";
 import validator from "../../lib/validator";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:feeds:hooks");
+import { getLogErrorCode, withLogTags } from "../../lib/log-tags";
+const log = Logger({ namespace: "bitsocial-react-hooks:feeds:hooks" });
 import assert from "../../lib/assert";
 import {
   Feed,
@@ -80,6 +81,8 @@ export function useFeed(options?: UseFeedOptions): UseFeedResult {
   const resetFeed = useFeedsStore((state) => state.resetFeed);
   const normalizedCommunityRefs = useMemo(() => communities || [], [communities]);
   const uniqueCommunityRefs = useUniqueSortedCommunityRefs(normalizedCommunityRefs);
+  const publicKey = uniqueCommunityRefs.length === 1 ? uniqueCommunityRefs[0].publicKey : undefined;
+  const feedLog = useMemo(() => withLogTags(log, { publicKey }), [publicKey]);
   const uniqueCommunityKeys = useMemo(
     () => getCommunityRefKeys(uniqueCommunityRefs),
     [uniqueCommunityRefs],
@@ -136,7 +139,12 @@ export function useFeed(options?: UseFeedOptions): UseFeedResult {
       accountComments,
       modQueue,
       includeBlockedCids,
-    ).catch((error: unknown) => log.error("useFeed addFeedToStore error", { feedName, error }));
+    ).catch((error: unknown) =>
+      feedLog.error("useFeed addFeedToStore error", {
+        feedName,
+        errorCode: getLogErrorCode(error),
+      }),
+    );
   }, [feedName]);
 
   // keep the feed's communities updating while mounted, after the feed was added above
@@ -171,7 +179,10 @@ export function useFeed(options?: UseFeedOptions): UseFeedResult {
       } catch (error) {
         // infinite scroll calls loadMore before the feed or its current page has loaded, the
         // store refuses the page increment and that isn't a feed error
-        log("useFeed loadMore before the feed page loaded", { feedName, error });
+        feedLog("useFeed loadMore before the feed page loaded", {
+          feedName,
+          errorCode: getLogErrorCode(error),
+        });
         await new Promise((r) => setTimeout(r, 50));
       }
     } catch (e: any) {
@@ -207,15 +218,11 @@ export function useFeed(options?: UseFeedOptions): UseFeedResult {
   };
 
   if (account && normalizedCommunityRefs.length) {
-    log("useFeed", {
+    feedLog("useFeed", {
       feedLength: feed?.length || 0,
       hasMore,
-      communities: normalizedCommunityRefs,
       communityKeys: uniqueCommunityKeys,
       sortType,
-      account,
-      feedsStoreOptions: useFeedsStore.getState().feedsOptions,
-      feedsStore: useFeedsStore.getState(),
     });
   }
 
@@ -406,7 +413,13 @@ export function useBufferedFeeds(options?: UseBufferedFeedsOptions): UseBuffered
           undefined,
           undefined,
         ).catch((error: unknown) =>
-          log.error("useBufferedFeeds addFeedToStore error", { feedName, error }),
+          withLogTags(log, {
+            publicKey:
+              uniqueCommunityRefs.length === 1 ? uniqueCommunityRefs[0].publicKey : undefined,
+          }).error("useBufferedFeeds addFeedToStore error", {
+            feedName,
+            errorCode: getLogErrorCode(error),
+          }),
         );
       }
     }
@@ -440,14 +453,7 @@ export function useBufferedFeeds(options?: UseBufferedFeedsOptions): UseBuffered
   }, [bufferedFeeds, feedNames]);
 
   if (account && feedsOptions?.length) {
-    log("useBufferedFeeds", {
-      bufferedFeeds,
-      feedsOptions,
-      account,
-      accountName,
-      feedsStoreOptions: useFeedsStore.getState().feedsOptions,
-      feedsStore: useFeedsStore.getState(),
-    });
+    log("useBufferedFeeds", { feedNames });
   }
 
   const state = "fetching-ipns";

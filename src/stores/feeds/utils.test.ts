@@ -217,7 +217,7 @@ describe("feeds utils", () => {
       );
     });
 
-    test("breaks communityPages loop when post has wrong communityAddress", () => {
+    test("breaks communityPages loop on a wrong community but skips legacy records", () => {
       const pageCid = "page-cid-break";
       const communities = {
         sub1: {
@@ -232,8 +232,15 @@ describe("feeds utils", () => {
       const communitiesPages = {
         [pageCid]: {
           comments: [
+            {
+              cid: "legacy",
+              communityAddress: "sub1",
+              timestamp: 0,
+              raw: { comment: { subplebbitAddress: "sub1" } },
+            },
             { cid: "c1", communityAddress: "sub1", timestamp: 1 },
             { cid: "c2", communityAddress: "wrong-sub", timestamp: 2 },
+            { cid: "after-mismatch", communityAddress: "sub1", timestamp: 3 },
           ],
           nextCid: undefined,
         },
@@ -255,7 +262,7 @@ describe("feeds utils", () => {
       expect(feeds.feed1[0].cid).toBe("c1");
     });
 
-    test("breaks preloaded loop when post has wrong communityAddress", () => {
+    test("breaks preloaded loop on a wrong community but skips legacy records", () => {
       const communities = {
         sub1: {
           address: "sub1",
@@ -264,8 +271,15 @@ describe("feeds utils", () => {
             pages: {
               new: {
                 comments: [
+                  {
+                    cid: "legacy",
+                    communityAddress: "sub1",
+                    timestamp: 0,
+                    raw: { comment: { subplebbitAddress: "sub1" } },
+                  },
                   { cid: "c1", communityAddress: "sub1", timestamp: 1 },
                   { cid: "c2", communityAddress: "other-sub", timestamp: 2 },
+                  { cid: "after-mismatch", communityAddress: "sub1", timestamp: 3 },
                 ],
               },
             },
@@ -481,8 +495,25 @@ describe("feeds utils", () => {
       expect(feeds.enabled.map((post: any) => post.cid)).toEqual(["c2", "c1"]);
     });
 
-    test("skips post when author address is blocked", () => {
-      const blockedAuthorAddr = "blocked-author-addr";
+    test.each([
+      { label: "legacy address", author: { address: "muted.bso" }, block: "muted.bso" },
+      {
+        label: "unresolved name",
+        author: { publicKey: "key", name: "muted.bso" },
+        block: "muted.bso",
+      },
+      {
+        label: "rejected name",
+        author: { publicKey: "key", name: "muted.bso", nameResolved: false },
+        block: "muted.bso",
+      },
+      {
+        label: "verified name",
+        author: { publicKey: "key", name: "muted.bso", nameResolved: true },
+        block: "muted.bso",
+      },
+      { label: "signing key", author: { publicKey: "key", name: "other.bso" }, block: "key" },
+    ])("applies local feed blocks to the $label", ({ author, block }) => {
       const communities = {
         sub1: {
           address: "sub1",
@@ -495,7 +526,7 @@ describe("feeds utils", () => {
                     cid: "c1",
                     communityAddress: "sub1",
                     timestamp: 1,
-                    author: { address: blockedAuthorAddr },
+                    author,
                   },
                   { cid: "c2", communityAddress: "sub1", timestamp: 2 },
                 ],
@@ -512,7 +543,7 @@ describe("feeds utils", () => {
         },
       };
       const accounts = makeMockAccounts({
-        blockedAddresses: { [blockedAuthorAddr]: true },
+        blockedAddresses: { [block]: true },
       });
       const feeds = getFilteredSortedFeeds(feedsOptions, communities, {}, accounts);
       expect(feeds.feed1.map((p: any) => p.cid)).not.toContain("c1");

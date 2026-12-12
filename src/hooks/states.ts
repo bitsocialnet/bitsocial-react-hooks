@@ -1,9 +1,11 @@
 import { useMemo } from "react";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:states:hooks");
+const log = Logger({ namespace: "bitsocial-react-hooks:states:hooks" });
 import assert from "../lib/assert";
 import validator from "../lib/validator";
 import {
+  Community,
+  Comment,
   UseClientsStatesOptions,
   UseClientsStatesResult,
   UseCommunitiesStatesOptions,
@@ -15,6 +17,23 @@ import { communityPostsCacheExpired } from "../lib/utils";
 
 // TODO: implement getting peers
 const peers = {};
+
+const forEachActivePageClient = (
+  source: Community | Comment,
+  visit: (state: string, url: string) => void,
+) => {
+  for (const pages of [source.posts, source.modQueue, source.replies]) {
+    for (const clientType in pages?.clients) {
+      for (const sortType in pages.clients[clientType]) {
+        const clients = pages.clients[clientType][sortType];
+        for (const url in clients) {
+          const state = clients[url]?.state;
+          if (state && state !== "stopped") visit(`${state}-page-${sortType}`, url);
+        }
+      }
+    }
+  }
+};
 
 /**
  * @param comment - The comment to get the states from
@@ -93,31 +112,12 @@ export function useClientsStates(options?: UseClientsStatesOptions): UseClientsS
       }
     }
 
-    // find community pages and comment replies pages states
-    const pages = commentOrCommunity?.posts || commentOrCommunity?.replies;
-    if (pages) {
-      for (const clientType in pages.clients) {
-        for (const sortType in pages.clients[clientType]) {
-          for (const clientUrl in pages.clients[clientType][sortType]) {
-            let state = pages.clients[clientType][sortType][clientUrl].state;
-            if (state === "stopped") {
-              continue;
-            }
-            state += `-page-${sortType}`;
-            if (!states[state]) {
-              states[state] = [];
-            }
-            states[state].push(clientUrl);
-          }
-        }
-      }
-    }
+    forEachActivePageClient(commentOrCommunity, addState);
 
     log("useClientsStates", {
       communityAddress: commentOrCommunity?.address,
       commentCid: commentOrCommunity?.cid,
-      states,
-      commentOrCommunity,
+      activeStates: Object.keys(states),
     });
 
     return states;
@@ -205,32 +205,11 @@ export function useCommunitiesStates(
         }
       }
 
-      // find community pages states and client urls
-      const pagesClientsUrls: { [state: string]: string[] } = {};
-      for (const clientType in community?.posts?.clients) {
-        for (const sortType in community.posts.clients[clientType]) {
-          for (const clientUrl in community.posts.clients[clientType][sortType]) {
-            let state = community.posts.clients[clientType][sortType][clientUrl].state;
-            if (state !== "stopped") {
-              state += `-page-${sortType}`;
-              if (!pagesClientsUrls[state]) {
-                pagesClientsUrls[state] = [];
-              }
-              pagesClientsUrls[state].push(clientUrl);
-            }
-          }
-        }
-      }
-      // add communityAddresses and clientUrls
-      for (const pagesState in pagesClientsUrls) {
-        if (!states[pagesState]) {
-          states[pagesState] = { communityAddresses: new Set(), clientUrls: new Set() };
-        }
-        states[pagesState].communityAddresses.add(community.address);
-        pagesClientsUrls[pagesState].forEach((clientUrl: string) =>
-          states[pagesState].clientUrls.add(clientUrl),
-        );
-      }
+      forEachActivePageClient(community, (pageState, url) => {
+        states[pageState] ??= { communityAddresses: new Set(), clientUrls: new Set() };
+        states[pageState].communityAddresses.add(community.address);
+        states[pageState].clientUrls.add(url);
+      });
     }
 
     // convert sets to arrays
@@ -243,9 +222,8 @@ export function useCommunitiesStates(
     }
 
     log("useCommunitiesStates", {
-      requestedCommunities: communitiesInput,
-      states: _states,
-      communities,
+      requestedCommunityCount: communitiesInput?.length,
+      activeStates: Object.keys(_states),
     });
 
     return _states;

@@ -486,6 +486,7 @@ describe("comments store", () => {
     (accountsStore as any).getState = () => ({
       accountsActionsInternal: { addCidToAccountComment: addCidSpy },
     });
+    const childSpy = vi.spyOn(log, "child").mockReturnValue(log);
     const logSpy = vi.spyOn(log, "error").mockImplementation(() => {});
 
     const commentCid = "addcid-reject-cid";
@@ -501,9 +502,10 @@ describe("comments store", () => {
     expect(addCidSpy).toHaveBeenCalled();
     expect(logSpy).toHaveBeenCalledWith(
       "accountsActionsInternal.addCidToAccountComment error",
-      expect.objectContaining({ comment: expect.anything(), error: expect.any(Error) }),
+      expect.objectContaining({ commentCid: expect.any(String), errorCode: "Error" }),
     );
 
+    childSpy.mockRestore();
     logSpy.mockRestore();
     (accountsStore as any).getState = accountsGetState;
   });
@@ -577,6 +579,7 @@ describe("comments store", () => {
       removeAllListeners: vi.fn(),
     };
     const createCommentOrig = mockAccount.pkc.createComment;
+    const childSpy = vi.spyOn(log, "child").mockReturnValue(log);
     const traceSpy = vi.spyOn(log, "trace").mockImplementation(() => {});
     mockAccount.pkc.createComment = vi.fn().mockResolvedValue(legacyComment);
 
@@ -588,13 +591,14 @@ describe("comments store", () => {
       await tlWaitFor(() =>
         expect(commentsStore.getState().errors[commentCid]?.[0]).toBe(updateError),
       );
-      expect(traceSpy).toHaveBeenCalledWith(
-        "comment.update error event error",
-        expect.objectContaining({ comment: legacyComment, error: emitError }),
-      );
+      expect(traceSpy).toHaveBeenCalledWith("comment.update error event error", {
+        commentCid,
+        errorCode: "Error",
+      });
       await tlWaitFor(() => expect(legacyComment.stop).toHaveBeenCalledTimes(1));
     } finally {
       mockAccount.pkc.createComment = createCommentOrig;
+      childSpy.mockRestore();
       traceSpy.mockRestore();
     }
   });

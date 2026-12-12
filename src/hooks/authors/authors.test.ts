@@ -13,6 +13,7 @@ import {
   resetAuthorAddressCacheForTesting,
 } from "../..";
 import { commentsPerPage } from "../../stores/authors-comments";
+import commentsStore from "../../stores/comments";
 import {
   useNftMetadataUrl,
   useNftImageUrl,
@@ -125,6 +126,36 @@ describe("authors", () => {
       ).toBe(true);
       expect(rendered.result.current.authorAddressChanged).toBe(false);
       expect(rendered.result.current.error).toBe(undefined);
+    });
+
+    test("a rejected name immediately shows the signing key, even after a successful lookup", async () => {
+      const name = "already-resolved.bso";
+      const resolve = vi
+        .spyOn(PKC.prototype, "resolveAuthorName")
+        .mockResolvedValue(resolvedAuthorNameResult(comment.author.address));
+      const author = { address: name, name, publicKey: comment.author.address };
+      const lookup = renderHook((a: Author) => useResolvedAuthorAddress({ author: a }), {
+        initialProps: author,
+      });
+      try {
+        rendered.rerender({ comment: { ...comment, author } });
+        await waitFor(() => rendered.result.current.authorAddress === name);
+        const rejected = { ...author, nameResolved: false };
+        lookup.rerender(rejected);
+        rendered.rerender({ comment: { ...comment, author: rejected } });
+        expect(rendered.result.current).toMatchObject({
+          authorAddress: comment.author.address,
+          authorAddressChanged: false,
+          state: "failed",
+        });
+        expect(lookup.result.current).toMatchObject({
+          resolvedAddress: undefined,
+          state: "failed",
+        });
+      } finally {
+        resolve.mockRestore();
+        lookup.unmount();
+      }
     });
 
     test("long crypto name", async () => {
@@ -453,6 +484,124 @@ describe("authors", () => {
       );
     });
 
+    test("shares profile verification and retries after the last subscriber leaves", async () => {
+      const name = "shared.bso";
+      const options = { commentCid: "shared", authorAddress: name };
+      const failure = Error("name lookup failed");
+      const resolver = vi
+        .spyOn(PKC.prototype, "resolveAuthorName")
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValue(resolvedAuthorNameResult("profile-key"));
+      const read = vi.spyOn(PKC.prototype, "commentToGet").mockImplementation((cid) => ({
+        cid,
+        author: { name, address: name, publicKey: "profile-key" },
+      }));
+      const profile = renderHook(() => useAuthor(options));
+      try {
+        rendered.rerender(options);
+        await waitFor(() => rendered.result.current.state === "failed");
+        expect(profile.result.current?.error).toBe(failure);
+        expect(rendered.result.current.error).toBe(failure);
+        expect(rendered.result.current.hasMore).toBe(false);
+        expect(resolver).toHaveBeenCalledTimes(1);
+
+        profile.unmount();
+        rendered.rerender({});
+        rendered.rerender(options);
+        await waitFor(() => rendered.result.current.state === "succeeded");
+        expect(resolver).toHaveBeenCalledTimes(2);
+      } finally {
+        resolver.mockRestore();
+        read.mockRestore();
+      }
+    });
+
+    test("drops previously accepted profile comments when name resolution rejects them", async () => {
+      const name = "late.bso";
+      const resolver = vi
+        .spyOn(PKC.prototype, "resolveAuthorName")
+        .mockResolvedValue(resolvedAuthorNameResult("profile-key"));
+      const read = vi.spyOn(PKC.prototype, "commentToGet").mockImplementation((cid) => ({
+        cid,
+        author: {
+          name,
+          address: name,
+          publicKey: "profile-key",
+          previousCommentCid: cid === "seed" ? "linked" : undefined,
+        },
+      }));
+      const reject = (cid: string) =>
+        act(() => {
+          commentsStore.setState(({ comments }) => {
+            const comment = comments[cid];
+            return {
+              comments: {
+                ...comments,
+                [cid]: { ...comment, author: { ...comment.author, nameResolved: false } },
+              },
+            };
+          });
+        });
+      try {
+        rendered.rerender({ commentCid: "seed", authorAddress: name });
+        await waitFor(() => rendered.result.current.authorComments.length === 2);
+        expect(rendered.result.current.authorComments).toHaveLength(2);
+        await reject("linked");
+        expect(rendered.result.current.authorComments.map((comment: any) => comment.cid)).toEqual([
+          "seed",
+        ]);
+        await reject("seed");
+        expect(rendered.result.current.state).toBe("failed");
+        expect(rendered.result.current.authorComments).toEqual([]);
+        expect(rendered.result.current.hasMore).toBe(false);
+      } finally {
+        resolver.mockRestore();
+        read.mockRestore();
+      }
+    });
+
+    test.each([
+      { publicKey: "other-key", nameResolved: undefined },
+      { publicKey: "profile-key", nameResolved: false },
+    ])(
+      "resolves a named profile on demand and stops at an unverified linked comment ($publicKey, $nameResolved)",
+      async (lastAuthor) => {
+        const name = "profile.bso";
+        const resolver = vi
+          .spyOn(PKC.prototype, "resolveAuthorName")
+          .mockResolvedValue({ resolvedAuthorName: "profile-key" });
+        const read = vi.spyOn(PKC.prototype, "commentToGet").mockImplementation((cid) => ({
+          cid,
+          author: {
+            name,
+            address: name,
+            publicKey: "profile-key",
+            ...(cid === "first"
+              ? { previousCommentCid: "same-signer" }
+              : cid === "same-signer"
+                ? { previousCommentCid: "unverified" }
+                : lastAuthor),
+          },
+        }));
+        try {
+          rendered.rerender({ commentCid: "first", authorAddress: name });
+          await waitFor(
+            () =>
+              rendered.result.current.authorComments?.length === 2 &&
+              rendered.result.current.hasMore === false,
+          );
+          expect(rendered.result.current.state).toBe("succeeded");
+          expect(rendered.result.current.authorComments.map((comment: any) => comment.cid)).toEqual(
+            expect.arrayContaining(["first", "same-signer"]),
+          );
+          expect(resolver).toHaveBeenCalledWith({ name });
+        } finally {
+          resolver.mockRestore();
+          read.mockRestore();
+        }
+      },
+    );
+
     test("get multiple pages until no more previous comment", async () => {
       // mock the correct author address on the comment
       const commentToGet = PKC.prototype.commentToGet;
@@ -472,6 +621,8 @@ describe("authors", () => {
         return {
           author: {
             address: "author.bso",
+            name: "author.bso",
+            nameResolved: true,
             previousCommentCid: getAuthorPreviousCommentCid(),
           },
         };
@@ -560,6 +711,8 @@ describe("authors", () => {
         timestamp: getTimestamp(commentCid),
         author: {
           address: "author.bso",
+          name: "author.bso",
+          nameResolved: true,
           previousCommentCid: getAuthorPreviousCommentCid(),
           community: {
             lastCommentCid: "last comment cid",
@@ -591,6 +744,8 @@ describe("authors", () => {
       PKC.prototype.commentToGet = () => ({
         author: {
           address: previousCommentCount < wrongAuthorAfter ? "author.bso" : "wrong-author.bso",
+          name: previousCommentCount < wrongAuthorAfter ? "author.bso" : "wrong-author.bso",
+          nameResolved: true,
           previousCommentCid: getAuthorPreviousCommentCid(),
         },
       });
@@ -629,6 +784,8 @@ describe("authors", () => {
       PKC.prototype.commentToGet = () => ({
         author: {
           address: "author.bso",
+          name: "author.bso",
+          nameResolved: true,
           previousCommentCid: getAuthorPreviousCommentCid(),
         },
       });
@@ -660,7 +817,12 @@ describe("authors", () => {
       // mock the correct author address on the comment
       const commentToGet = PKC.prototype.commentToGet;
       PKC.prototype.commentToGet = () => ({
-        author: { address: "author.bso", previousCommentCid: undefined },
+        author: {
+          address: "author.bso",
+          name: "author.bso",
+          nameResolved: true,
+          previousCommentCid: undefined,
+        },
       });
 
       rendered.rerender({ commentCid: "comment cid", authorAddress: "author.bso" });
@@ -715,12 +877,49 @@ describe("authors", () => {
       );
     });
 
+    test("a new signer for an open name waits for fresh verification", async () => {
+      const name = "transferred.bso";
+      let finish!: () => void;
+      const resolver = vi
+        .spyOn(PKC.prototype, "resolveAuthorName")
+        .mockResolvedValueOnce(resolvedAuthorNameResult("old-key"))
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              finish = () => resolve(resolvedAuthorNameResult("new-key"));
+            }),
+        );
+      const read = vi.spyOn(PKC.prototype, "commentToGet").mockImplementation((cid) => ({
+        cid,
+        author: { name, address: name, publicKey: cid === "old" ? "old-key" : "new-key" },
+      }));
+      const first = renderHook(() => useAuthor({ commentCid: "old", authorAddress: name }));
+      try {
+        await waitFor(() => first.result.current?.state === "succeeded");
+        expect(first.result.current?.author?.publicKey).toBe("old-key");
+        rendered.rerender({ commentCid: "new", authorAddress: name });
+        await waitFor(() => !!finish);
+        expect(rendered.result.current.state).toBe("initializing");
+        expect(rendered.result.current.error).toBeUndefined();
+        await act(async () => finish());
+        expect(rendered.result.current.author?.publicKey).toBe("new-key");
+        expect(first.result.current?.state).toBe("failed");
+        expect(resolver).toHaveBeenCalledTimes(2);
+      } finally {
+        first.unmount();
+        resolver.mockRestore();
+        read.mockRestore();
+      }
+    });
+
     test("succeeded", async () => {
       // mock the correct author address on the comment
       const commentToGet = PKC.prototype.commentToGet;
       PKC.prototype.commentToGet = () => ({
         author: {
           address: "author.bso",
+          name: "author.bso",
+          nameResolved: true,
           displayName: "display name",
         },
       });

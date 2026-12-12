@@ -1,7 +1,8 @@
 import utils from "../../lib/utils";
 import Logger from "@pkcprotocol/pkc-logger";
+import { getLogErrorCode, withLogTags } from "../../lib/log-tags";
 // include replies pages store with feeds for debugging
-export const log = Logger("bitsocial-react-hooks:replies:stores");
+export const log = Logger({ namespace: "bitsocial-react-hooks:replies:stores" });
 import { RepliesPage, RepliesPages, Account, Comment, Comments } from "../../types";
 import accountsStore from "../accounts";
 import commentsStore, { CommentsState } from "../comments";
@@ -56,9 +57,13 @@ const repliesPagesStore = createStore<RepliesPagesState>(
       );
 
       // check the preloaded replies on comment.replies.pages first, then the comment.replies.pageCids
+      const repliesLog = withLogTags(log, {
+        parentCid: comment.cid,
+        publicKey: comment.communityPublicKey,
+      });
       const repliesFirstPageCid = getRepliesFirstPageCid(comment, sortType);
       if (!repliesFirstPageCid) {
-        log(
+        repliesLog(
           `repliesPagesStore.addNextRepliesPageToStore comment '${comment?.cid}' sortType '${sortType}' no repliesFirstPageCid`,
         );
         return;
@@ -77,10 +82,9 @@ const repliesPagesStore = createStore<RepliesPagesState>(
         const nextCid = repliesPages[repliesPages.length - 1]?.nextCid;
         // if last nextCid is undefined, reached end of pages
         if (!nextCid) {
-          log.trace("repliesPagesStore.addNextRepliesPageToStore no more pages", {
+          repliesLog.trace("repliesPagesStore.addNextRepliesPageToStore no more pages", {
             commentCid: comment.cid,
             sortType,
-            account,
           });
           return;
         }
@@ -102,12 +106,10 @@ const repliesPagesStore = createStore<RepliesPagesState>(
       let page: RepliesPage;
       try {
         page = await fetchPage(pageCidToAdd, comment, account, pendingFetch);
-        log.trace("repliesPagesStore.addNextRepliesPageToStore comment.replies.getPage", {
+        repliesLog.trace("repliesPagesStore.addNextRepliesPageToStore comment.replies.getPage", {
           pageCid: pageCidToAdd,
-          page,
           commentCid: comment.cid,
           communityAddress: comment.communityAddress,
-          account,
         });
       } catch (e) {
         throw e;
@@ -146,12 +148,11 @@ const repliesPagesStore = createStore<RepliesPagesState>(
         }
         return newState;
       });
-      log("repliesPagesStore.addNextRepliesPageToStore", {
+      repliesLog("repliesPagesStore.addNextRepliesPageToStore", {
         pageCid: pageCidToAdd,
         commentCid: comment.cid,
         sortType,
-        page,
-        account,
+        commentCount: page.comments?.length,
       });
 
       // when publishing a comment, you don't yet know its CID
@@ -162,9 +163,13 @@ const repliesPagesStore = createStore<RepliesPagesState>(
           .getState()
           .accountsActionsInternal.addCidToAccountComment(comment)
           .catch((error: unknown) =>
-            log.error("repliesPagesStore.addNextRepliesPageToStore addCidToAccountComment error", {
-              comment,
-              error,
+            withLogTags(log, {
+              cid: comment?.cid,
+              parentCid: comment?.parentCid,
+              publicKey: comment?.communityPublicKey,
+            }).error("repliesPagesStore.addNextRepliesPageToStore addCidToAccountComment error", {
+              commentCid: comment.cid,
+              errorCode: getLogErrorCode(error),
             }),
           );
       }
@@ -202,7 +207,10 @@ const repliesPagesStore = createStore<RepliesPagesState>(
       setState(({ comments }: any) => {
         return { comments: { ...comments, ...newComments } };
       });
-      log("repliesPagesStore.addRepliesPageCommentsToStore", { comment, newComments });
+      withLogTags(log, { parentCid: comment.cid, publicKey: comment.communityPublicKey })(
+        "repliesPagesStore.addRepliesPageCommentsToStore",
+        { commentCid: comment.cid, commentCount: flattenedComments.length },
+      );
     },
   }),
 );
@@ -307,9 +315,9 @@ const fetchPage = async (
     if (pendingFetch) {
       pendingFetch.failed = true;
     }
-    log.error(
+    withLogTags(log, { parentCid: comment.cid, publicKey: comment.communityPublicKey }).error(
       `repliesPagesStore comment '${comment.cid}' failed comment.replies.getPage page cid '${pageCid}':`,
-      error,
+      { errorCode: getLogErrorCode(error) },
     );
   };
   let fetchedRepliesPage: RepliesPage;

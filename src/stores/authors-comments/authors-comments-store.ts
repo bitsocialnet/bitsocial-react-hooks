@@ -1,5 +1,9 @@
+import { resolveAuthorNameWithProtocol } from "../../lib/pkc-compat";
+import type { PkcClient } from "../../lib/pkc-types";
+import { getLogErrorCode } from "../../lib/log-tags";
+import { matchesAuthorIdentifier } from "../../lib/author-identity";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:authors:stores");
+const log = Logger({ namespace: "bitsocial-react-hooks:authors:stores" });
 import createStore from "zustand";
 import assert from "../../lib/assert";
 import {
@@ -23,7 +27,15 @@ export const commentsPerPage = 25;
 // keep large buffer because fetching cids is slow
 export const commentBufferSize = 50;
 
+type ProfileResolution = {
+  request: Promise<string>;
+  subscribers: Map<string, number>;
+  result?: { key?: string; error?: Error };
+};
+
 type AuthorsCommentsState = {
+  profileResolutions: Map<PkcClient, Map<string, ProfileResolution>>;
+  subscribeToProfileName: (client: PkcClient, name: string, candidateKey: string) => () => void;
   // authorCommentsName is a string used a key to represent authorAddress + filter + accountId
   options: { [authorCommentsName: string]: AuthorCommentsOptions };
   loadedComments: { [authorCommentsName: string]: Comment[] };
@@ -40,8 +52,53 @@ type AuthorsCommentsState = {
   setLastCommentCid: Function;
 };
 
+// Only share verification while a profile is open. A later visit must be able to retry
+// a failed lookup or discover a new owner of the name.
+const subscribeToProfileName = (client: PkcClient, name: string, candidateKey: string) => {
+  const current = () => authorsCommentsStore.getState().profileResolutions.get(client)?.get(name);
+  const update = (value?: ProfileResolution) => {
+    const profileResolutions = new Map(authorsCommentsStore.getState().profileResolutions);
+    const names = new Map(profileResolutions.get(client));
+    if (value) names.set(name, value);
+    else names.delete(name);
+    if (names.size) profileResolutions.set(client, names);
+    else profileResolutions.delete(client);
+    authorsCommentsStore.setState({ profileResolutions });
+  };
+
+  const existing = current();
+  // A different signer may now own the same name. Share pending lookups across consumers,
+  // but refresh a settled lookup when a new candidate appears.
+  const subscribers = new Map(existing?.subscribers);
+  const reusable = !existing?.result || subscribers.has(candidateKey) ? existing : undefined;
+  subscribers.set(candidateKey, (subscribers.get(candidateKey) ?? 0) + 1);
+  const request = reusable?.request ?? resolveAuthorNameWithProtocol(client, { name });
+  update({ request, subscribers, result: reusable?.result });
+  if (!reusable) {
+    const finish = (result: { key: string } | { error: Error }) => {
+      const entry = current();
+      if (entry?.request === request) update({ ...entry, result });
+    };
+    void request.then(
+      (key) => finish({ key }),
+      (error) => finish({ error }),
+    );
+  }
+  return () => {
+    const entry = current();
+    const count = entry?.subscribers.get(candidateKey);
+    if (!entry || !count) return;
+    const remaining = new Map(entry.subscribers);
+    if (count > 1) remaining.set(candidateKey, count - 1);
+    else remaining.delete(candidateKey);
+    update(remaining.size ? { ...entry, subscribers: remaining } : undefined);
+  };
+};
+
 const authorsCommentsStore = createStore<AuthorsCommentsState>(
   (setState: Function, getState: Function) => ({
+    profileResolutions: new Map(),
+    subscribeToProfileName,
     options: {},
     loadedComments: {},
     hasMoreBufferedComments: {},
@@ -56,6 +113,7 @@ const authorsCommentsStore = createStore<AuthorsCommentsState>(
       commentCid: string,
       filter: CommentsFilter | undefined,
       account: Account,
+      namedIdentity?: AuthorCommentsOptions["namedIdentity"],
     ) => {
       assert(
         authorCommentsName && typeof authorCommentsName === "string",
@@ -87,7 +145,13 @@ const authorsCommentsStore = createStore<AuthorsCommentsState>(
       if (options[authorCommentsName]) {
         return;
       }
-      const authorCommentsOptions = { authorAddress, pageNumber: 1, filter, accountId: account.id };
+      const authorCommentsOptions = {
+        authorAddress,
+        namedIdentity,
+        pageNumber: 1,
+        filter,
+        accountId: account.id,
+      };
 
       // subscribe to nextCommentCidsToFetch and shouldFetchNextComment to fetch the comments
       authorsCommentsStore.subscribe(
@@ -348,7 +412,11 @@ const fetchCommentOnShouldFetchOrNextCidChange =
     const authorCommentKey = getAuthorCommentKey(options.authorAddress, nextCommentCidToFetch);
     if (!authorCommentCidsFetching[authorCommentKey]) {
       authorCommentCidsFetching[authorCommentKey] = true;
-      commentsStore.subscribe(updateCommentsOnCommentsChange(options, nextCommentCidToFetch));
+      const onChange = updateCommentsOnCommentsChange(options, nextCommentCidToFetch);
+      commentsStore.subscribe(onChange);
+      // A named profile verifies the first cid before opening its chain. That comment may
+      // already be loaded and may never emit another update.
+      queueMicrotask(() => onChange(commentsStore.getState()));
     }
 
     // start fetching comment
@@ -356,7 +424,7 @@ const fetchCommentOnShouldFetchOrNextCidChange =
     addCommentToCommentsStore(nextCommentCidToFetch, account).catch((error: unknown) =>
       log.error(
         "authorsCommentsStore fetchCommentOnShouldFetchOrNextCidChange addCommentToStore error",
-        { error, nextCommentCidToFetch, account },
+        { nextCommentCidToFetch, accountId: options.accountId, errorCode: getLogErrorCode(error) },
       ),
     );
   };
@@ -365,6 +433,40 @@ const fetchCommentOnShouldFetchOrNextCidChange =
 // comment by another author), so fetching listeners and previous comments are keyed per author
 const getAuthorCommentKey = (authorAddress: string, commentCid: string) =>
   `${authorAddress} ${commentCid}`;
+
+const matchesProfile = (comment: Comment, options: AuthorCommentsOptions) => {
+  const identity = options.namedIdentity;
+  return identity
+    ? comment.author?.publicKey === identity.publicKey &&
+        comment.author.name === identity.name &&
+        comment.author.nameResolved !== false
+    : matchesAuthorIdentifier(comment.author, options.authorAddress);
+};
+
+// pkc-js may reject a name after the comment entered an open profile. Loaded pages
+// normally preserve their existing rows, so evict the cid from those and the buffer.
+const removeRejectedComment = (authorAddress: string, commentCid: string) => {
+  const { bufferedCommentCids, loadedComments, lastCommentCids, options, updateLoadedComments } =
+    authorsCommentsStore.getState();
+  if (!bufferedCommentCids[authorAddress]?.has(commentCid)) return;
+  const remaining = new Set(bufferedCommentCids[authorAddress]);
+  remaining.delete(commentCid);
+  const loaded = { ...loadedComments };
+  for (const [name, option] of Object.entries(options)) {
+    if (option.authorAddress === authorAddress) {
+      loaded[name] = loaded[name].filter((comment) => comment.cid !== commentCid);
+    }
+  }
+  authorsCommentsStore.setState({
+    bufferedCommentCids: { ...bufferedCommentCids, [authorAddress]: remaining },
+    loadedComments: loaded,
+    lastCommentCids:
+      lastCommentCids[authorAddress] === commentCid
+        ? { ...lastCommentCids, [authorAddress]: undefined }
+        : lastCommentCids,
+  });
+  updateLoadedComments();
+};
 
 // if commentStore changed, update loadedComments, bufferedCommentCids, shouldFetchNextComment and nextCommentCidsToFetch
 let previousComments = new QuickLru({ maxSize: 10000 });
@@ -382,8 +484,9 @@ const updateCommentsOnCommentsChange =
     if (!comment?.timestamp || comment === previousComments.get(authorCommentKey)) {
       return;
     }
-    // comment author address is incorrect, do nothing
-    if (comment.author?.address !== options.authorAddress) {
+    previousComments.set(authorCommentKey, comment);
+    if (!matchesProfile(comment, options)) {
+      removeRejectedComment(options.authorAddress, commentCid);
       // a next cid by another author can't continue the author's comments, so nothing is left to
       // fetch, otherwise the chain would wait on it forever
       if (
@@ -403,7 +506,6 @@ const updateCommentsOnCommentsChange =
       }
       return;
     }
-    previousComments.set(authorCommentKey, comment);
 
     const {
       addBufferedCommentCid,
@@ -431,8 +533,9 @@ const updateCommentsOnCommentsChange =
     const communityLastCommentCid = comment.author?.community?.lastCommentCid;
     if (communityLastCommentCid) {
       // when last comment has fetched, update lastCommentCid
-      if (!communityLastCommentCidsFetching[communityLastCommentCid]) {
-        communityLastCommentCidsFetching[communityLastCommentCid] = true;
+      const lastCommentKey = getAuthorCommentKey(options.authorAddress, communityLastCommentCid);
+      if (!communityLastCommentCidsFetching[lastCommentKey]) {
+        communityLastCommentCidsFetching[lastCommentKey] = true;
         commentsStore.subscribe(
           setLastCommentCidOnCommentsChange(options, communityLastCommentCid),
         );
@@ -442,9 +545,9 @@ const updateCommentsOnCommentsChange =
       const account = accountsStore.getState().accounts[options.accountId];
       addCommentToCommentsStore(communityLastCommentCid, account).catch((error: unknown) =>
         log.error("authorsCommentsStore updateCommentsOnCommentsChange addCommentToStore error", {
-          error,
           communityLastCommentCid,
-          account,
+          accountId: options.accountId,
+          errorCode: getLogErrorCode(error),
         }),
       );
     }
@@ -454,21 +557,22 @@ let previousLastComments = new QuickLru({ maxSize: 10000 });
 const setLastCommentCidOnCommentsChange =
   (options: AuthorCommentsOptions, commentCid: string) => (state: CommentsState) => {
     // not a last cid candidate, do nothing
-    if (!communityLastCommentCidsFetching[commentCid]) {
+    const lastCommentKey = getAuthorCommentKey(options.authorAddress, commentCid);
+    if (!communityLastCommentCidsFetching[lastCommentKey]) {
       return;
     }
     const { comments } = state;
 
     const comment = comments[commentCid];
     // comment hasn't changed, do nothing
-    if (!comment?.timestamp || comment === previousLastComments.get(commentCid)) {
+    if (!comment?.timestamp || comment === previousLastComments.get(lastCommentKey)) {
       return;
     }
-    // comment author address is incorrect, do nothing
-    if (comment.author?.address !== options.authorAddress) {
+    previousLastComments.set(lastCommentKey, comment);
+    if (!matchesProfile(comment, options)) {
+      removeRejectedComment(options.authorAddress, commentCid);
       return;
     }
-    previousLastComments.set(commentCid, comment);
 
     const {
       addBufferedCommentCid,
@@ -496,7 +600,7 @@ const setLastCommentCidOnCommentsChange =
     if (comment.timestamp <= (currentLastComment?.timestamp || 0)) {
       log.trace(
         `authorsCommentsStore setLastCommentCidOnCommentsChange don't set lastCommentCid older than current lastCommentCid`,
-        { comment, currentLastComment },
+        { commentCid: comment.cid, currentLastCommentCid: currentLastComment?.cid },
       );
       return;
     }
@@ -514,9 +618,9 @@ const setLastCommentCidOnCommentsChange =
         log.trace(
           `authorsCommentsStore setLastCommentCidOnCommentsChange don't set lastCommentCid older than buffered comments`,
           {
-            comment,
-            currentLastComment,
-            bufferedComments,
+            commentCid: comment.cid,
+            currentLastCommentCid: currentLastComment?.cid,
+            bufferedCommentCount: bufferedComments.length,
           },
         );
         return;
@@ -526,9 +630,8 @@ const setLastCommentCidOnCommentsChange =
     // is last comment cid, set it
     log(`authorsCommentsStore setLastCommentCidOnCommentsChange`, {
       lastCommentCid: comment.cid,
-      lastComment: comment,
-      currentLastComment,
-      bufferedComments,
+      currentLastCommentCid: currentLastComment?.cid,
+      bufferedCommentCount: bufferedComments.length,
     });
     setLastCommentCid(options.authorAddress, commentCid);
     // add the last comment to loadedComments

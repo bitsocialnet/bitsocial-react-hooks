@@ -124,12 +124,18 @@ export const doesAddressMatchCommunityRef = (
   typeof communityAddress === "string" &&
   getCommunityRefIdentifiers(communityRef, community).includes(communityAddress);
 
+export const hasLegacyCommunityAddress = (comment: Comment) => {
+  const record = comment?.raw?.comment;
+  return !!record && typeof record === "object" && "subplebbitAddress" in record;
+};
+
 export const doesCommentMatchCommunityRef = (
   comment: Comment,
   communityRef: CommunityLookupRef | Community,
   community?: Community,
 ) => {
   const record = comment?.raw?.comment;
+  if (hasLegacyCommunityAddress(comment)) return false;
   const recordKey = getCommunityPublicKeyFromWire(record);
   const anchorKey = community?.anchor?.publicKey;
   if (anchorKey && recordKey && anchorKey !== recordKey) return false;
@@ -160,6 +166,7 @@ export const doesReplyMatchParentCommunity = (
     return doesCommentMatchCommunityRef(reply, parentCommunity, parentCommunity);
   }
 
+  if (hasLegacyCommunityAddress(reply)) return false;
   const replyRecord = reply.raw?.comment;
   const replyAddress =
     getCommunityNameFromWire(replyRecord) ??

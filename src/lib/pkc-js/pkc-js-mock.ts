@@ -698,6 +698,10 @@ export class Comment extends Publication {
     this.content = createCommentOptions?.content ?? rawComment?.content;
     const author = createCommentOptions?.author ?? rawComment?.author;
     this.author = author ? { ...author } : undefined;
+    if (this.author && createCommentOptions?.signer) {
+      this.author.publicKey = createCommentOptions.signer.address;
+      this.author.address = this.author.name || this.author.publicKey;
+    }
     this.timestamp = createCommentOptions?.timestamp ?? rawComment?.timestamp;
     this.parentCid = createCommentOptions?.parentCid ?? rawComment?.parentCid;
     this.communityAddress = createCommentOptions?.communityAddress ?? rawComment?.communityAddress;

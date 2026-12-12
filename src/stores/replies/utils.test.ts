@@ -177,7 +177,7 @@ describe("replies utils", () => {
       expect(feeds.feed1).toEqual([]);
     });
 
-    test("breaks repliesPages loop when reply has wrong communityAddress", () => {
+    test("breaks repliesPages loop on a wrong community but skips legacy records", () => {
       const pageCid = "page-cid-break";
       const comments = {
         comment1: {
@@ -193,8 +193,15 @@ describe("replies utils", () => {
       const repliesPages = {
         [pageCid]: {
           comments: [
+            {
+              cid: "legacy",
+              communityAddress: "sub1",
+              timestamp: 0,
+              raw: { comment: { subplebbitAddress: "sub1" } },
+            },
             { cid: "r1", communityAddress: "sub1", timestamp: 1 },
             { cid: "r2", communityAddress: "wrong-sub", timestamp: 2 },
+            { cid: "after-mismatch", communityAddress: "sub1", timestamp: 3 },
           ],
           nextCid: undefined,
         },
@@ -213,7 +220,7 @@ describe("replies utils", () => {
       expect(feeds.feed1[0].cid).toBe("r1");
     });
 
-    test("breaks preloaded loop when reply has wrong communityAddress", () => {
+    test("breaks preloaded loop on a wrong community but skips legacy records", () => {
       const comments = {
         comment1: {
           cid: "comment1",
@@ -223,8 +230,15 @@ describe("replies utils", () => {
             pages: {
               new: {
                 comments: [
+                  {
+                    cid: "legacy",
+                    communityAddress: "sub1",
+                    timestamp: 0,
+                    raw: { comment: { subplebbitAddress: "sub1" } },
+                  },
                   { cid: "r1", communityAddress: "sub1", timestamp: 1 },
                   { cid: "r2", communityAddress: "other-sub", timestamp: 2 },
+                  { cid: "after-mismatch", communityAddress: "sub1", timestamp: 3 },
                 ],
               },
             },

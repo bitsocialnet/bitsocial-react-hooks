@@ -17,7 +17,11 @@ import repliesSorter from "../feeds/feed-sorter";
 import { getNewestAccountComments } from "../feeds/utils";
 import accountsStore from "../accounts";
 import { flattenCommentsPages, commentIsValid, removeInvalidComments } from "../../lib/utils";
-import { doesReplyMatchParentCommunity, findLoadedCommentCommunity } from "../../lib/community-ref";
+import {
+  doesReplyMatchParentCommunity,
+  findLoadedCommentCommunity,
+  hasLegacyCommunityAddress,
+} from "../../lib/community-ref";
 import Logger from "@pkcprotocol/pkc-logger";
 import {
   getReplyPageSortType,
@@ -25,7 +29,7 @@ import {
   isPinnedFirstReplySortType,
   resolveReplySortType,
 } from "../../lib/page-sorts";
-const log = Logger("bitsocial-react-hooks:replies:stores");
+const log = Logger({ namespace: "bitsocial-react-hooks:replies:stores" });
 
 /**
  * Calculate the feeds from all the loaded replies pages, filter and sort them
@@ -68,6 +72,7 @@ export const getFilteredSortedFeeds = (
         for (const reply of preloadedReplies) {
           // replies are manually validated, could have fake communityAddress
           if (!replyMatchesCommunity(reply)) {
+            if (hasLegacyCommunityAddress(reply)) continue;
             break;
           }
           bufferedFeedReplies.push(reply);
@@ -81,6 +86,7 @@ export const getFilteredSortedFeeds = (
           for (const reply of repliesPage.comments) {
             // replies are manually validated, could have fake communityAddress
             if (!replyMatchesCommunity(reply)) {
+              if (hasLegacyCommunityAddress(reply)) continue;
               break;
             }
             bufferedFeedReplies.push(reply);

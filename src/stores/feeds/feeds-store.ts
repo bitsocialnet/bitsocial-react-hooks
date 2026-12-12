@@ -1,6 +1,7 @@
 import assert from "../../lib/assert";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:feeds:stores");
+import { getLogErrorCode, withLogTags } from "../../lib/log-tags";
+const log = Logger({ namespace: "bitsocial-react-hooks:feeds:stores" });
 import {
   Feed,
   Feeds,
@@ -21,6 +22,7 @@ import { subscribeToOnlineStatus } from "../../lib/online-status";
 import { getPkcGetCommunity } from "../../lib/pkc-compat";
 import {
   CommunityLookupRef,
+  getCommunityRefKey,
   getCommunityRefKeys,
   isCommunityRefBlocked,
 } from "../../lib/community-ref";
@@ -119,11 +121,10 @@ const subscribeFeedCommunities = (feedName: string, feedOptions: any) => {
   for (const communityRef of communities) {
     startCommunityAutoUpdate(communityRef, getFeedCommunitySubscriberId(feedName), account).catch(
       (error: unknown) =>
-        log.error("feedsStore startCommunityAutoUpdate error", {
-          feedName,
-          communityRef,
-          error,
-        }),
+        withLogTags(log, { publicKey: communityRef.publicKey }).error(
+          "feedsStore startCommunityAutoUpdate error",
+          { communityKey: getCommunityRefKey(communityRef), errorCode: getLogErrorCode(error) },
+        ),
     );
   }
 };
@@ -138,7 +139,10 @@ const unsubscribeFeedCommunities = (feedName: string) => {
   for (const communityRef of communities) {
     stopCommunityAutoUpdate(communityRef, getFeedCommunitySubscriberId(feedName)).catch(
       (error: unknown) =>
-        log.error("feedsStore stopCommunityAutoUpdate error", { feedName, communityRef, error }),
+        withLogTags(log, { publicKey: communityRef.publicKey }).error(
+          "feedsStore stopCommunityAutoUpdate error",
+          { communityKey: getCommunityRefKey(communityRef), errorCode: getLogErrorCode(error) },
+        ),
     );
   }
 };
@@ -443,17 +447,15 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
     }
 
     await Promise.all(
-      communities.map((communityRef: CommunityLookupRef, communityIndex: number) =>
+      communities.map((communityRef: CommunityLookupRef) =>
         communitiesStore
           .getState()
           .refreshCommunity(communityRef, account)
           .catch((error: unknown) =>
-            log.error("feedsStore.resetFeed refreshCommunity error", {
-              feedName,
-              community: communityRef,
-              communityKey: communityKeys[communityIndex],
-              error,
-            }),
+            withLogTags(log, { publicKey: communityRef.publicKey }).error(
+              "feedsStore.resetFeed refreshCommunity error",
+              { communityKey: getCommunityRefKey(communityRef), errorCode: getLogErrorCode(error) },
+            ),
           ),
       ),
     );
@@ -563,15 +565,8 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
         feedsCommunityKeysWithUnavailableSort,
       }));
       log.trace("feedsStore.updateFeeds", {
-        feedsOptions,
-        bufferedFeeds,
-        loadedFeeds,
-        updatedFeeds,
-        bufferedFeedsCommunitiesPostCounts,
         feedsHaveMore,
         feedsCommunityKeysWithMore,
-        communities,
-        communitiesPages,
         feedsCommunityKeysWithNewerPosts,
       });
 
@@ -784,12 +779,10 @@ const addCommunitiesPagesOnLowBufferedFeedsCommunitiesPostCounts = () => {
       if (communitiesPostCounts[communityAddress] <= communityPostsLeftBeforeNextPage) {
         addNextCommunityPageToStore(community, sortType, account, modQueue).catch(
           (error: unknown) =>
-            log.error("feedsStore communitiesActions.addNextCommunityPageToStore error", {
-              communityAddress,
-              community,
-              sortType,
-              error,
-            }),
+            withLogTags(log, { publicKey: community?.publicKey }).error(
+              "feedsStore communitiesActions.addNextCommunityPageToStore error",
+              { communityAddress, sortType, errorCode: getLogErrorCode(error) },
+            ),
         );
       }
     }
@@ -871,10 +864,10 @@ const addCommunitiesToCommunitiesStore = (
   const addCommunityToStore = communitiesStore.getState().addCommunityToStore;
   for (const communityRef of communityRefs) {
     addCommunityToStore(communityRef, account).catch((error: unknown) =>
-      log.error("feedsStore communitiesActions.addCommunityToStore error", {
-        communityRef,
-        error,
-      }),
+      withLogTags(log, { publicKey: communityRef.publicKey }).error(
+        "feedsStore communitiesActions.addCommunityToStore error",
+        { communityKey: getCommunityRefKey(communityRef), errorCode: getLogErrorCode(error) },
+      ),
     );
   }
 };

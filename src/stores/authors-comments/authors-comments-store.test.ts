@@ -15,6 +15,7 @@ import { setPkcJs } from "../..";
 import PkcJsMock, { PKC, Comment as MockComment } from "../../lib/pkc-js/pkc-js-mock";
 
 const authorAddress = "author.bso";
+const verifiedAuthor = (name: string) => ({ address: name, name, nameResolved: true });
 
 describe("authors comments store", () => {
   // tests take longer than default jest 5 seconds because it takes a while to fetch all comments
@@ -73,7 +74,7 @@ describe("authors comments store", () => {
         cid: commentCid,
         timestamp: 1000 + authorCommentIndex,
         author: {
-          address: authorAddress,
+          ...verifiedAuthor(authorAddress),
           // no previous cid if no more comments
           previousCommentCid:
             authorCommentIndex > 0 ? `previous comment cid ${authorCommentIndex}` : undefined,
@@ -252,7 +253,7 @@ describe("authors comments store", () => {
         cid: commentCid,
         timestamp: firstTimestamp + authorCommentIndex,
         author: {
-          address: authorAddress,
+          ...verifiedAuthor(authorAddress),
           // no previous cid if no more comments
           previousCommentCid:
             authorCommentIndex > 1 ? `previous comment cid ${authorCommentIndex - 1}` : undefined,
@@ -319,7 +320,7 @@ describe("authors comments store", () => {
           cid: commentCid,
           timestamp: firstTimestamp + authorCommentIndex,
           author: {
-            address: "different-" + authorAddress,
+            ...verifiedAuthor("different-" + authorAddress),
             // no previous cid if no more comments
             previousCommentCid:
               authorCommentIndex > 1
@@ -774,7 +775,7 @@ describe("authors comments store", () => {
         cid: commentCid,
         timestamp: 1000 + authorCommentIndex,
         author: {
-          address: authorAddress,
+          ...verifiedAuthor(authorAddress),
           // no previous cid if no more comments
           previousCommentCid:
             authorCommentIndex > 1
@@ -856,12 +857,12 @@ describe("authors comments store", () => {
         const baseComment = (randomComment?.timestamp && randomComment) ||
           state.comments[startCid] || {
             cid: startCid,
-            author: { address: authorAddress },
+            author: verifiedAuthor(authorAddress),
           };
         const comment = {
           ...baseComment,
           author: {
-            ...(baseComment.author || { address: authorAddress }),
+            ...(baseComment.author || verifiedAuthor(authorAddress)),
             community: {
               ...(baseComment.author?.community || {}),
               lastCommentCid: getAccountCommentCid(
@@ -962,7 +963,7 @@ describe("authors comments store", () => {
         cid,
         timestamp: 1000 + idx,
         author: {
-          address: authorAddress,
+          ...verifiedAuthor(authorAddress),
           previousCommentCid: idx > 0 ? `previous comment cid ${idx - 1}` : undefined,
         },
       };
@@ -995,7 +996,7 @@ describe("authors comments store", () => {
     expect(() =>
       store.setNextCommentCidsToFetch("unknown-author", {
         timestamp: 1,
-        author: { address: authorAddress, previousCommentCid: "prev" },
+        author: { ...verifiedAuthor(authorAddress), previousCommentCid: "prev" },
       } as Comment),
     ).toThrow("not in store");
 
@@ -1003,7 +1004,7 @@ describe("authors comments store", () => {
     const commentPointingToUnfetched = {
       cid: "same-value-pointer-cid",
       timestamp: 1,
-      author: { address: authorAddress, previousCommentCid: unfetchedCid },
+      author: { ...verifiedAuthor(authorAddress), previousCommentCid: unfetchedCid },
     } as Comment;
     commentsStore.setState((s) => ({
       comments: { ...s.comments, [commentPointingToUnfetched.cid]: commentPointingToUnfetched },
@@ -1041,7 +1042,7 @@ describe("authors comments store", () => {
   test("addCommentToStore rejection is caught and logged", { timeout }, async () => {
     const commentToGet = PKC.prototype.commentToGet;
     const createComment = PKC.prototype.createComment;
-    PKC.prototype.commentToGet = () => ({ author: { address: authorAddress } });
+    PKC.prototype.commentToGet = () => ({ author: verifiedAuthor(authorAddress) });
     PKC.prototype.createComment = function (opts: any) {
       if (opts?.cid === "comment cid") {
         return Promise.reject(new Error("fetch failed"));
@@ -1086,7 +1087,7 @@ describe("authors comments store", () => {
         const comment = new MockComment(opts);
         if (opts?.cid === "comment cid") {
           (comment as any).author = {
-            address: authorAddress,
+            ...verifiedAuthor(authorAddress),
             previousCommentCid: "prev 1",
             community: { lastCommentCid: failingLastCid },
           };
@@ -1128,7 +1129,7 @@ describe("authors comments store", () => {
       Object.assign(liveComment, {
         cid: commentCid,
         timestamp: 1000,
-        author: { address: authorAddress },
+        author: verifiedAuthor(authorAddress),
         clients: {},
       });
       liveComment.stop = vi.fn().mockResolvedValue(undefined);
@@ -1240,7 +1241,7 @@ describe("authors comments store", () => {
         const comment = new MockComment(opts);
         if (opts?.cid === "comment cid") {
           (comment as any).author = {
-            address: authorAddress,
+            ...verifiedAuthor(authorAddress),
             previousCommentCid: "prev 1",
             community: { lastCommentCid: orphanCid },
           };
@@ -1272,7 +1273,7 @@ describe("authors comments store", () => {
           [orphanCid]: {
             cid: orphanCid,
             timestamp: 1000,
-            author: { address: authorAddress },
+            author: verifiedAuthor(authorAddress),
           },
         },
       }));
@@ -1296,7 +1297,7 @@ describe("authors comments store", () => {
         const comment = new MockComment(opts);
         if (opts?.cid === "comment cid") {
           (comment as any).author = {
-            address: authorAddress,
+            ...verifiedAuthor(authorAddress),
             previousCommentCid: "prev 1",
             community: { lastCommentCid: lowTsCid },
           };
@@ -1304,14 +1305,14 @@ describe("authors comments store", () => {
         }
         if (opts?.cid === lowTsCid) {
           (comment as any).author = {
-            address: authorAddress,
+            ...verifiedAuthor(authorAddress),
             previousCommentCid: undefined,
             community: { lastCommentCid: midTsLastCid },
           };
           (comment as any).timestamp = 100;
         }
         if (opts?.cid === midTsLastCid) {
-          (comment as any).author = { address: authorAddress };
+          (comment as any).author = verifiedAuthor(authorAddress);
           (comment as any).timestamp = 500;
         }
         return comment;
@@ -1354,17 +1355,17 @@ describe("authors comments store", () => {
           [newerBufferedCid]: {
             cid: newerBufferedCid,
             timestamp: 2000,
-            author: { address: authorAddress },
+            author: verifiedAuthor(authorAddress),
           },
           [midTsLastCid]: {
             cid: midTsLastCid,
             timestamp: 500,
-            author: { address: authorAddress },
+            author: verifiedAuthor(authorAddress),
           },
           [nullTsCid]: {
             cid: nullTsCid,
             timestamp: null as any,
-            author: { address: authorAddress },
+            author: verifiedAuthor(authorAddress),
           },
         },
       }));
@@ -1386,14 +1387,14 @@ describe("authors comments store", () => {
         const comment = new MockComment(opts);
         if (opts?.cid === "comment cid") {
           (comment as any).author = {
-            address: authorAddress,
+            ...verifiedAuthor(authorAddress),
             previousCommentCid: "prev 1",
             community: { lastCommentCid: wrongAuthorCid },
           };
           (comment as any).timestamp = 1000;
         }
         if (opts?.cid === wrongAuthorCid) {
-          (comment as any).author = { address: "wrong-author.bso" };
+          (comment as any).author = verifiedAuthor("wrong-author.bso");
           (comment as any).timestamp = 500;
         }
         return comment;
@@ -1433,18 +1434,18 @@ describe("authors comments store", () => {
         const comment = new MockComment(opts);
         if (opts?.cid === "comment cid") {
           (comment as any).author = {
-            address: authorAddress,
+            ...verifiedAuthor(authorAddress),
             previousCommentCid: "prev 1",
             community: { lastCommentCid: leafLastCid },
           };
           (comment as any).timestamp = 1000;
         }
         if (opts?.cid === leafLastCid) {
-          (comment as any).author = { address: authorAddress };
+          (comment as any).author = verifiedAuthor(authorAddress);
           (comment as any).timestamp = 2000;
         }
         if (opts?.cid === "prev 1") {
-          (comment as any).author = { address: authorAddress };
+          (comment as any).author = verifiedAuthor(authorAddress);
           (comment as any).timestamp = 500;
         }
         return comment;
@@ -1492,14 +1493,14 @@ describe("authors comments store", () => {
         const comment = new MockComment(opts);
         if (opts?.cid === startCid) {
           (comment as any).author = {
-            address: authorAddress,
+            ...verifiedAuthor(authorAddress),
             previousCommentCid: previousCid,
             community: { lastCommentCid: startCid },
           };
           (comment as any).timestamp = 2000;
         }
         if (opts?.cid === previousCid) {
-          (comment as any).author = { address: authorAddress };
+          (comment as any).author = verifiedAuthor(authorAddress);
           (comment as any).timestamp = 1000;
         }
         return comment;
@@ -1543,12 +1544,15 @@ describe("authors comments store", () => {
     PKC.prototype.createComment = async function (opts: any) {
       const comment = new MockComment(opts);
       if (opts?.cid === startCid) {
-        (comment as any).author = { address: authorAddress, previousCommentCid: otherAuthorCid };
+        (comment as any).author = {
+          ...verifiedAuthor(authorAddress),
+          previousCommentCid: otherAuthorCid,
+        };
         (comment as any).timestamp = 2000;
       }
       if (opts?.cid === otherAuthorCid) {
         (comment as any).author = {
-          address: "other-author.bso",
+          ...verifiedAuthor("other-author.bso"),
           previousCommentCid: "other-author-older-cid",
         };
         (comment as any).timestamp = 1000;
@@ -1609,16 +1613,22 @@ describe("authors comments store", () => {
         if (opts?.cid === sharedCid) {
           // the shared comment stays in flight until the test releases it
           await sharedCommentReleased;
-          (comment as any).author = { address: ownerAddress, previousCommentCid: ownerOlderCid };
+          (comment as any).author = {
+            ...verifiedAuthor(ownerAddress),
+            previousCommentCid: ownerOlderCid,
+          };
           (comment as any).timestamp = 2000;
         }
         if (opts?.cid === ownerOlderCid) {
-          (comment as any).author = { address: ownerAddress };
+          (comment as any).author = verifiedAuthor(ownerAddress);
           (comment as any).timestamp = 1000;
         }
         if (opts?.cid === otherStartCid) {
           // another author's comment links to the owner's comment as its previous comment
-          (comment as any).author = { address: authorAddress, previousCommentCid: sharedCid };
+          (comment as any).author = {
+            ...verifiedAuthor(authorAddress),
+            previousCommentCid: sharedCid,
+          };
           (comment as any).timestamp = 3000;
         }
         return comment;

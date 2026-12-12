@@ -582,8 +582,8 @@ describe("states", () => {
       const comment: any = new Comment({ cid });
       return comment;
     };
-    PKC.prototype.createCommunity = async ({ address }: any) => {
-      const community: any = new Community({ address });
+    PKC.prototype.createCommunity = async ({ address, name, publicKey }: any) => {
+      const community: any = new Community({ address: address ?? name ?? publicKey });
       return community;
     };
     testUtils.silenceReactWarnings();
@@ -607,6 +607,21 @@ describe("states", () => {
       expect(() => renderHook(() => useClientsStates(123 as any))).toThrow(
         /options argument.*not an object/,
       );
+    });
+
+    test("reports a loading moderation page alongside post pages", () => {
+      const community = {
+        clients: {},
+        posts: { clients: { pkcRpcClients: { custom: { daemon: { state: "fetching-ipfs" } } } } },
+        modQueue: {
+          clients: { pkcRpcClients: { pendingApproval: { daemon: { state: "fetching-ipfs" } } } },
+        },
+      };
+      const result = renderHook(() => useClientsStates({ community }));
+      expect(result.result.current.states).toEqual({
+        "fetching-ipfs-page-custom": ["daemon"],
+        "fetching-ipfs-page-pendingApproval": ["daemon"],
+      });
     });
 
     test("useClientsStates with no options (branch 28)", () => {

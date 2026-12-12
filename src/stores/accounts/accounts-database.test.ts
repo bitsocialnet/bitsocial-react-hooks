@@ -377,6 +377,18 @@ describe("accounts-database", () => {
   });
 
   describe("migrateAccount (via getAccounts)", () => {
+    test("migrates a stored named account from its signer and persists the identity in backups", async () => {
+      const account = makeAccount({ version: 6, author: { address: "alice.bso" } });
+      await accountsDatabase.accountsDatabase.setItem(account.id, account);
+      const loaded = await accountsDatabase.getAccount(account.id);
+      expect(loaded.author).toMatchObject({
+        name: "alice.bso",
+        address: "alice.bso",
+        publicKey: account.signer.address,
+      });
+      const exported = JSON.parse(await accountsDatabase.getExportedAccountJson(account.id));
+      expect(exported.account.author).toEqual(loaded.author);
+    });
     test("v1 migrates ipfsHttpClientsOptions to kuboRpcClientsOptions", async () => {
       const v1Account = {
         id: "v1-acc",
@@ -401,7 +413,7 @@ describe("accounts-database", () => {
         "http://pubsub:5001",
       ]);
       expect(accounts["v1-acc"].pkcOptions.ipfsHttpClientsOptions).toBeUndefined();
-      expect(accounts["v1-acc"].version).toBe(6);
+      expect(accounts["v1-acc"].version).toBe(accountsDatabase.accountVersion);
     });
 
     test("v1 migration when pkcOptions absent (branch 111)", async () => {
@@ -419,7 +431,7 @@ describe("accounts-database", () => {
         V1NoOpts: "v1-no-opts",
       });
       const accounts = await accountsDatabase.getAccounts(["v1-no-opts"]);
-      expect(accounts["v1-no-opts"].version).toBe(6);
+      expect(accounts["v1-no-opts"].version).toBe(accountsDatabase.accountVersion);
     });
 
     test("migrateAccount when account.version is falsy uses 1 (branch 111)", async () => {
@@ -436,7 +448,7 @@ describe("accounts-database", () => {
         NoVer: "no-ver-acc",
       });
       const accounts = await accountsDatabase.getAccounts(["no-ver-acc"]);
-      expect(accounts["no-ver-acc"].version).toBe(6);
+      expect(accounts["no-ver-acc"].version).toBe(accountsDatabase.accountVersion);
     });
 
     test("v1 migration skips when ipfsHttpClientsOptions absent", async () => {
@@ -526,7 +538,7 @@ describe("accounts-database", () => {
       const accounts = await accountsDatabase.getAccounts(["v2-acc"]);
       expect(accounts["v2-acc"].author.wallets).toBeDefined();
       expect(accounts["v2-acc"].author.wallets.sol).toBeUndefined();
-      expect(accounts["v2-acc"].version).toBe(6);
+      expect(accounts["v2-acc"].version).toBe(accountsDatabase.accountVersion);
     });
 
     test("v3 regenerates only eth wallet when timestamp is in ms", async () => {
@@ -553,7 +565,7 @@ describe("accounts-database", () => {
       const accounts = await accountsDatabase.getAccounts(["v3-acc"]);
       expect(accounts["v3-acc"].author.wallets.eth).toBeUndefined();
       expect(accounts["v3-acc"].author.wallets.sol.timestamp).toBe(1e13);
-      expect(accounts["v3-acc"].version).toBe(6);
+      expect(accounts["v3-acc"].version).toBe(accountsDatabase.accountVersion);
     });
 
     test("v3 migration skips when wallet timestamps already in seconds", async () => {
@@ -609,7 +621,7 @@ describe("accounts-database", () => {
         V4ChainProviders: "v4-chain-providers",
       });
       const accounts = await accountsDatabase.getAccounts(["v4-chain-providers"]);
-      expect(accounts["v4-chain-providers"].version).toBe(6);
+      expect(accounts["v4-chain-providers"].version).toBe(accountsDatabase.accountVersion);
       expect(accounts["v4-chain-providers"].chainProviders).toEqual({
         eth: { urls: ["https://custom.bso"], chainId: 1 },
       });
@@ -636,8 +648,8 @@ describe("accounts-database", () => {
 
       expect(accounts["v5-missing"].savedComments).toEqual([]);
       expect(accounts["v5-existing"].savedComments).toEqual(["comment-1"]);
-      expect(accounts["v5-missing"].version).toBe(6);
-      expect(accounts["v5-existing"].version).toBe(6);
+      expect(accounts["v5-missing"].version).toBe(accountsDatabase.accountVersion);
+      expect(accounts["v5-existing"].version).toBe(accountsDatabase.accountVersion);
 
       const exportedMissing = JSON.parse(
         await accountsDatabase.getExportedAccountJson("v5-missing"),
@@ -645,9 +657,9 @@ describe("accounts-database", () => {
       const exportedExisting = JSON.parse(
         await accountsDatabase.getExportedAccountJson("v5-existing"),
       );
-      expect(exportedMissing.account.version).toBe(6);
+      expect(exportedMissing.account.version).toBe(accountsDatabase.accountVersion);
       expect(exportedMissing.account.savedComments).toEqual([]);
-      expect(exportedExisting.account.version).toBe(6);
+      expect(exportedExisting.account.version).toBe(accountsDatabase.accountVersion);
       expect(exportedExisting.account.savedComments).toEqual(["comment-1"]);
     });
   });

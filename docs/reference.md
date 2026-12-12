@@ -255,7 +255,7 @@ useExportCommunity(options?: UseExportCommunityOptions): {
 
 Each `publishComment()`, `publishVote()`, `publishCommentEdit()`, `publishCommentModeration()` or `publishCommunityEdit()` call starts a new result: the previous publication's `challenge`, `challengeVerification`, `publishChallengeAnswers`, `state`, `error` and `errors` are cleared, and `state` becomes `"failed"` if the call rejects before anything is published, for example because the community's challenge settings don't load. When a failed challenge answer makes the publication publish again automatically, its new `challenge` clears the failed `challengeVerification`. If `usePublishComment` or `usePublishVote` publishes again before its previous publication finished, only the newest publication updates the result and `abandonPublish()` abandons the newest one; `usePublishComment` also passes `onChallenge` a third argument that abandons the publication the challenge belongs to, so code that spreads `onChallenge`'s arguments into an array and appends its own value now finds that value at index 3 instead of 2. `usePublishCommentEdit`, `usePublishCommentModeration` and `usePublishCommunityEdit` also update the result only from the newest publication; an earlier one that is still running keeps calling the app's `onChallenge`, `onChallengeVerification` and `onError` with its own publication, so a late failure of an earlier edit reaches `onError` but does not change the newer edit's `state`, `error` or `errors`. `abandonPublish()` resets `state` and the challenge fields and stops the publication if it is still in progress, deleting the pending comment or restoring the previous vote in the account that published it. It leaves a comment alone once its publication succeeded or failed, and a vote once it was verified (use `deleteComment` to remove the comment). While a comment publishes, `index` follows it when deleting an earlier comment of the account shifts it. `exportCommunity()` likewise clears the previous `communityExports` and errors, and only the latest call's result is shown.
 
-**Final and recoverable publish errors.** The publish hooks and the store's `accountsActions.publish*` actions call `onError(error, publication, info)`, where `info` is a `PublishErrorInfo`, `{final: boolean}`. `final` is `true` when the error ended the publish: pkc-js stopped the publication with it (for example the community never answered, every pubsub provider failed, or the RPC server failed the publish), `publish()` rejected (for example signing or the RPC publish call failed), or a hook's publish action rejected, for example while loading the community's challenge settings, in which case `publication` is `undefined` (the store actions reject instead of calling `onError` then). `final` is `false` for any other error: one pkc-js recovers from, for example a challenge it could not decrypt or parse, after which the publication keeps publishing and can still get a challenge and succeed, one a stopped publication emits while it is torn down, for example a failed pubsub unsubscribe before the error that ended the publish, or one emitted after the challenge verification arrived, which decided the outcome. At most one error per publication is final. Run terminal side effects, such as counting a failed post, forgetting a kept password, deleting a temporary account or showing a "failed" alert, only for a final error. A recoverable error is still added to the hook's `error` and `errors`, and to a pending account comment's `error` and `errors`, but leaves the comment `pending`, keeps a pending comment edit, moderation or community edit, and does not change the hook's `state`: pkc-js reports `publishingState` `"failed"` for it too, and the hook keeps its previous `state` until the publication ends. A final error sets the hook's `state` to `"failed"`, also when `publish()` rejected before pkc-js reported any publishing state, and a publishing state pkc-js reports after it, such as an RPC server's `"stopped"`, does not replace it. Each error is reported once, also when pkc-js both emits it and rejects `publish()` with it. A challenge answer that could not be published is not an `onError` call: `publishChallengeAnswers()` rejects, pkc-js keeps the publication waiting so the answers can be published again, and the hook's `state` stays on its last value. `onError(error)` and `onError(error, publication)` keep working. In TypeScript, the second and third parameters are declared optional so the publish options stay assignable to `Options`; annotate `info` as `PublishErrorInfo` or read `info?.final`.
+**Final and recoverable publish errors.** The publish hooks and the store's `accountsActions.publish*` actions call `onError(error, publication, info)`, where `info` is a `PublishErrorInfo`, `{final: boolean}`. `final` is `true` when the error ended the publish: pkc-js stopped the publication with it (for example the replay also timed out, every pubsub provider failed, or the RPC server failed the publish), `publish()` rejected (for example signing or the RPC publish call failed), or a hook's publish action rejected, for example while loading the community's challenge settings, in which case `publication` is `undefined` (the store actions reject instead of calling `onError` then). `final` is `false` for any other error: one pkc-js recovers from, for example a challenge it could not decrypt or parse, after which the publication keeps publishing and can still get a challenge and succeed, one a stopped publication emits while it is torn down, for example a failed pubsub unsubscribe before the error that ended the publish, or one emitted after the challenge verification arrived, which decided the outcome. At most one error per publication is final. Run terminal side effects, such as counting a failed post, forgetting a kept password, deleting a temporary account or showing a "failed" alert, only for a final error. A recoverable error is still added to the hook's `error` and `errors`, and to a pending account comment's `error` and `errors`, but leaves the comment `pending`, keeps a pending comment edit, moderation or community edit, and does not change the hook's `state`: pkc-js reports `publishingState` `"failed"` for it too, and the hook keeps its previous `state` until the publication ends. A final error sets the hook's `state` to `"failed"`, also when `publish()` rejected before pkc-js reported any publishing state, and a publishing state pkc-js reports after it, such as an RPC server's `"stopped"`, does not replace it. Each error is reported once, also when pkc-js both emits it and rejects `publish()` with it. A challenge answer that could not be published is not an `onError` call: `publishChallengeAnswers()` rejects, pkc-js keeps the publication waiting so the answers can be published again, and the hook's `state` stays on its last value. `onError(error)` and `onError(error, publication)` keep working. In TypeScript, the second and third parameters are declared optional so the publish options stay assignable to `Options`; annotate `info` as `PublishErrorInfo` or read `info?.final`.
 
 ```jsx
 const onError = (error, publication, info) => {
@@ -375,8 +375,8 @@ verifies the author's signature, that `raw.comment` hashes to `cid`, and that th
 initialize. Pass the community loaded with `useCommunity` as `community` to check the update
 against its current signing key; the comment must then name that community, or carry its public key when
 either side has no name. Without it, the update must be signed by the `communityPublicKey` in the
-author-signed comment, which fails for communities whose signing key changed and for old
-records that only carry a domain `subplebbitAddress`. Without
+author-signed comment, which fails for communities whose signing key changed. Pre-rename records
+containing `subplebbitAddress` are invalid with or without a loaded community. Without
 `community` it does not check which community you expected, so compare `raw.comment.communityPublicKey`
 with the public key of the community you are displaying; `raw.comment.communityName` alone is only
 the author's claim.
@@ -881,6 +881,10 @@ await publishComment();
 
 A publication signed by another signer doesn't carry the account's `author.wallets`: their proofs name the account's signing key, and pkc-js refuses to publish them under another one. To publish a wallet with it, pass `author.wallets` signed for that signer's address.
 
+#### Recover a publication after a timeout
+
+When a challenge request reached pubsub and the community did not answer in time, the publish hook reports `unconfirmed`. It replays the original signed comment, vote, edit or moderation once, including its challenge-request data. The replay can prompt for a challenge. A successful verification saves the returned CID. A second timeout is final. If a replay receives an explicit duplicate response, the hook reports success with `alreadyPublished: true` and the original `duplicateEvidence`. A comment can therefore be accepted before its CID is known. The timeout replay preserves the original timestamp and signature and skips `onBeforeRepublish`.
+
 #### Re-sign a comment before an automatic republish
 
 After a wrong challenge answer, the comment is republished automatically with `timestamp` set to the current time, which is the same as the last timestamp if the republish happens within the same second. A client that signs over its publish options, such as a proof in `author.displayName`, re-signs them in `onBeforeRepublish`.
@@ -1260,10 +1264,9 @@ const editedAccount = {
 
 await setAccount(editedAccount)
 
-// domain names must be lowercase: setAccount throws an error with code 'ERR_AUTHOR_NAME_HAS_CAPITAL_LETTER'
-// when author.name or author.address is set to a name like 'Username.bso', and createCommunity and
-// publishCommunityEdit throw 'ERR_COMMUNITY_NAME_HAS_CAPITAL_LETTER' for a community name like 'MyBoard.bso'
-
+// A named account has author.name and author.publicKey. Its display address is name || publicKey.
+// setAccount validates a changed name. A spelling error carries ERR_AUTHOR_NAME_NOT_NORMALIZED
+// and may include error.details.normalizedName. Display that suggestion for the user to enter.
 // check if the user has set their .bso author name properly, use {cache: false} or it won't update
 const author = {...account.author, address: 'username.bso'}
 // authorAddress should equal to account.signer.address
@@ -1406,9 +1409,8 @@ const { replies: repliesWithLimit } = useReplies({
 #### Determine if a comment is your own
 
 ```jsx
-const account = useAccount();
 const comment = useComment({ commentCid });
-const isMyOwnComment = account?.author.address === comment?.author.address;
+const isMyOwnComment = useIsAccountComment({ comment });
 ```
 
 #### Get account notifications

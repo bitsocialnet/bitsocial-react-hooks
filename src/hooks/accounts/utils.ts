@@ -1,3 +1,4 @@
+import { authorIsBlocked } from "../../lib/author-identity";
 import assert from "../../lib/assert";
 import type {
   Account,
@@ -21,7 +22,7 @@ import {
   getModerationNotificationKey,
   moderationNotificationTypes,
 } from "../../stores/accounts/utils";
-const log = Logger("bitsocial-react-hooks:accounts:hooks");
+const log = Logger({ namespace: "bitsocial-react-hooks:accounts:hooks" });
 
 export const useCalculatedNotifications = (
   account?: Account,
@@ -265,7 +266,7 @@ const getReplyNotificationsFromAccountCommentsReplies = (
     }
     if (
       accountBlockedAddresses?.[reply.communityAddress] ||
-      accountBlockedAddresses?.[reply.author?.address]
+      authorIsBlocked(reply.author, (value) => !!accountBlockedAddresses?.[value])
     ) {
       continue;
     }

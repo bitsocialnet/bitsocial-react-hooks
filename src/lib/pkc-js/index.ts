@@ -2,7 +2,7 @@
 
 import Logger from "@pkcprotocol/pkc-logger";
 import assert from "../assert";
-const log = Logger("bitsocial-react-hooks:pkc-js");
+const log = Logger({ namespace: "bitsocial-react-hooks:pkc-js" });
 
 let loadedDefaultPkc: any;
 

@@ -58,14 +58,10 @@ describe("validateCommentWithPkc", () => {
     expect(pkc.validateComment.mock.calls[0][1]).toEqual({ validateReplies: true });
   });
 
-  test("legacy subplebbitAddress record passes with its community key", async () => {
+  test("a pre-rename address cannot supply the required community key", async () => {
     const pkc = createPkc();
-    expect(await validateCommentWithPkc(clone(fixture.legacyComment), {}, pkc)).toEqual({
-      valid: true,
-    });
-    expect(pkc.validateComment.mock.calls[0][0].communityPublicKey).toBe(
-      fixture.communityPublicKey,
-    );
+    expect((await validateCommentWithPkc(clone(fixture.legacyComment), {}, pkc)).valid).toBe(false);
+    expect(pkc.validateComment.mock.calls[0][0].communityPublicKey).toBeUndefined();
   });
 
   test("signed comment under another comment's cid and commentUpdate fails", async () => {

@@ -4,7 +4,8 @@ const commentsDatabase = localForageLru.createInstance({
   size: 5000,
 });
 import Logger from "@pkcprotocol/pkc-logger";
-export const log = Logger("bitsocial-react-hooks:comments:stores");
+import { getLogErrorCode, withLogTags } from "../../lib/log-tags";
+export const log = Logger({ namespace: "bitsocial-react-hooks:comments:stores" });
 import { Comment, Comments, Account } from "../../types";
 import utils from "../../lib/utils";
 import createStore from "zustand";
@@ -177,7 +178,11 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
     repliesPagesStore.getState().addRepliesPageCommentsToStore(nextComment);
 
     await commentsDatabase.setItem(commentCid, normalizedComment);
-    log("commentsStore comment update", { commentCid, updatedComment: normalizedComment });
+    withLogTags(log, {
+      cid: commentCid,
+      publicKey: normalizedComment.communityPublicKey,
+      parentCid: normalizedComment.parentCid,
+    })("commentsStore comment update", { commentCid, updatedAt: normalizedComment.updatedAt });
 
     return normalizedComment;
   };
@@ -237,7 +242,10 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
       trackLiveCommentStop(commentCid, stopCall);
       await stopCall;
     } catch (error) {
-      log.trace("comment.stop error", { commentCid, comment: liveComment, error });
+      withLogTags(log, { cid: commentCid, publicKey: liveComment?.communityPublicKey }).trace(
+        "comment.stop error",
+        { commentCid, errorCode: getLogErrorCode(error) },
+      );
     }
   };
 
@@ -267,7 +275,14 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
       emit.call(comment, "error", error);
     } catch (emitError) {
       if (emitError !== error) {
-        log.trace("comment.update error event error", { comment, error: emitError });
+        withLogTags(log, {
+          cid: comment?.cid,
+          parentCid: comment?.parentCid,
+          publicKey: comment?.communityPublicKey,
+        }).trace("comment.update error event error", {
+          commentCid: comment.cid,
+          errorCode: getLogErrorCode(emitError),
+        });
       }
     }
   };
@@ -431,7 +446,14 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
           .getState()
           .accountsActionsInternal.addCidToAccountComment(comment)
           .catch((error: any) =>
-            log.error("accountsActionsInternal.addCidToAccountComment error", { comment, error }),
+            withLogTags(log, {
+              cid: comment?.cid,
+              parentCid: comment?.parentCid,
+              publicKey: comment?.communityPublicKey,
+            }).error("accountsActionsInternal.addCidToAccountComment error", {
+              commentCid: comment.cid,
+              errorCode: getLogErrorCode(error),
+            }),
           ),
       );
     }
@@ -504,7 +526,10 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
       () => true,
       (error: unknown) => {
         const updateError = handleCommentUpdateError(commentCid, comment, error);
-        log.trace("comment.update error", { commentCid, comment, error: updateError });
+        withLogTags(log, { cid: commentCid, publicKey: comment?.communityPublicKey }).trace(
+          "comment.update error",
+          { commentCid, errorCode: getLogErrorCode(updateError) },
+        );
         return false;
       },
     );
@@ -614,7 +639,10 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
             cacheChecked: true,
           });
           comment = normalizeCommentCommunityAddress(comment);
-          log("commentsStore.addCommentToStore", { commentCid, comment, account });
+          withLogTags(log, { cid: commentCid, publicKey: comment?.communityPublicKey })(
+            "commentsStore.addCommentToStore",
+            { commentCid, updatingState: comment?.updatingState },
+          );
           setState((state: CommentsState) => ({
             comments: { ...state.comments, [commentCid]: utils.clone(comment) },
             openingUpdatesPending: { ...state.openingUpdatesPending, [commentCid]: true },
@@ -816,7 +844,10 @@ const readCachedComment = async (commentCid: string) => {
   try {
     return (await commentsDatabase.getItem(commentCid)) as Comment | undefined;
   } catch (error) {
-    log.error("commentsStore cached comment read error", { commentCid, error });
+    withLogTags(log, { cid: commentCid }).error("commentsStore cached comment read error", {
+      commentCid,
+      errorCode: getLogErrorCode(error),
+    });
   }
 };
 

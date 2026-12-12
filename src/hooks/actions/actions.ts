@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
 import useAccountsStore from "../../stores/accounts";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:actions:hooks");
+const log = Logger({ namespace: "bitsocial-react-hooks:actions:hooks" });
 import assert from "../../lib/assert";
 import { useAccount, useAccountId } from "../accounts";
 

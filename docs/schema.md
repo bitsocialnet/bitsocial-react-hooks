@@ -65,8 +65,11 @@ AccountVote extends Vote {
   previousAccountVoteCid: string // needed to scroll to every vote an account has published
 }
 Author {
-  displayName: string
-  address: string
+  displayName?: string
+  publicKey: string // key address of the signer
+  name?: string // signed domain, when one was claimed
+  address: string // runtime display value, name || publicKey
+  nameResolved?: boolean // protocol verdict on a record's name
 }
 Signer {
   privateKey?: string | buffer

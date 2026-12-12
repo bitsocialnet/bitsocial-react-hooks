@@ -1,4 +1,5 @@
 import { act, waitFor as tlWaitFor } from "@testing-library/react";
+import EventEmitter from "events";
 import testUtils, { renderHook } from "../../lib/test-utils";
 import useCommunitiesPagesStore, {
   resetCommunitiesPagesDatabaseAndStore,
@@ -71,7 +72,8 @@ class MockCommunity {
 const mockAccount: any = {
   id: "mock account id",
   pkc: {
-    createCommunity: async ({ address }: any) => new MockCommunity({ address }),
+    createCommunity: async ({ address, name, publicKey }: any) =>
+      new MockCommunity({ address: address ?? name ?? publicKey }),
   },
 };
 
@@ -232,8 +234,14 @@ describe("communities pages store", () => {
   });
 
   test("addNextCommunityPageToStore scopes cached page clients per account", async () => {
-    const createCommunityA = vi.fn(async ({ address }: any) => new MockCommunity({ address }));
-    const createCommunityB = vi.fn(async ({ address }: any) => new MockCommunity({ address }));
+    const createCommunityA = vi.fn(
+      async ({ address, name, publicKey }: any) =>
+        new MockCommunity({ address: address ?? name ?? publicKey }),
+    );
+    const createCommunityB = vi.fn(
+      async ({ address, name, publicKey }: any) =>
+        new MockCommunity({ address: address ?? name ?? publicKey }),
+    );
     const accountA = { id: "account-a", pkc: { createCommunity: createCommunityA } };
     const accountB = { id: "account-b", pkc: { createCommunity: createCommunityB } };
     const community = new MockCommunity({ address: "shared-community-address" });
@@ -249,6 +257,251 @@ describe("communities pages store", () => {
 
     expect(createCommunityA).toHaveBeenCalledTimes(1);
     expect(createCommunityB).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ["old.bso", { name: "old.bso" }],
+    [
+      "12D3KooWN5rLmRJ8fWMwTtkDN7w2RgPPGRM4mtWTnfbjpi1Sh7zR",
+      { publicKey: "12D3KooWN5rLmRJ8fWMwTtkDN7w2RgPPGRM4mtWTnfbjpi1Sh7zR" },
+    ],
+  ])(
+    "uses the protocol lookup field for a legacy address-only record %s",
+    async (address, expected) => {
+      const createCommunity = vi.fn(async () => ({
+        posts: { getPage: async () => ({ comments: [] }) },
+      }));
+      const community = { address, posts: { pageCids: { new: "page" } } };
+      await useCommunitiesPagesStore
+        .getState()
+        .addNextCommunityPageToStore(community, "new", { id: "legacy", pkc: { createCommunity } });
+      expect(createCommunity).toHaveBeenCalledWith(expected);
+    },
+  );
+
+  test("cold page fetches use the cached record, and refresh a partial instance when the record arrives", async () => {
+    const name = "pages.bso";
+    const publicKey = "cached-public-key";
+    const getPage = vi.fn(async () => ({ comments: [] }));
+    const createCommunity = vi.fn(async () => ({ posts: { getPage } }));
+    const account = { id: "identity-account", pkc: { createCommunity } };
+    const partial = { address: name, name, publicKey, posts: { pageCids: { new: "partial" } } };
+    const fetchNext = useCommunitiesPagesStore.getState().addNextCommunityPageToStore;
+    await fetchNext(partial, "new", account);
+    expect(createCommunity.mock.calls[0]).toEqual([{ name, publicKey }]);
+
+    const cached = {
+      ...partial,
+      fetchedAt: 1234,
+      clients: {},
+      updateCid: "stored-record",
+      raw: { communityIpfs: { name, posts: { pageCids: { custom: "first", newest: "second" } } } },
+      posts: { pageCids: { custom: "first", newest: "second" } },
+    };
+    const { fetchedAt: _fetchedAt, ...expectedRecord } = cached;
+    await Promise.all([fetchNext(cached, "custom", account), fetchNext(cached, "newest", account)]);
+    expect(createCommunity).toHaveBeenCalledTimes(2);
+    expect(createCommunity.mock.calls[1]).toEqual([expectedRecord]);
+    expect(cached.fetchedAt).toBe(1234);
+    expect(getPage.mock.calls).toEqual([
+      [{ cid: "partial" }],
+      [{ cid: "first" }],
+      [{ cid: "second" }],
+    ]);
+  });
+
+  test("a rejected cached record falls back to its identifiers and a failed lookup can be retried", async () => {
+    const name = "cached.bso";
+    const publicKey = "12D3KooWN5rLmRJ8fWMwTtkDN7w2RgPPGRM4mtWTnfbjpi1Sh7zR";
+    const community = {
+      address: name,
+      name,
+      publicKey,
+      raw: { communityIpfs: { address: "previous.eth" } },
+      posts: { pageCids: { new: "first", custom: "second" } },
+    };
+    const getPage = vi.fn(async () => ({ comments: [] }));
+    const createCommunity = vi
+      .fn()
+      .mockRejectedValueOnce(Error("unsupported cached record"))
+      .mockRejectedValueOnce(Error("lookup failed"))
+      .mockRejectedValueOnce(Error("unsupported cached record"))
+      .mockResolvedValue({ address: name, posts: { getPage } });
+    const fetchNext = useCommunitiesPagesStore.getState().addNextCommunityPageToStore;
+    const account = { id: "old-cache", pkc: { createCommunity } };
+
+    await expect(fetchNext(community, "new", account)).rejects.toThrow("lookup failed");
+    await Promise.all([
+      fetchNext(community, "new", account),
+      fetchNext(community, "custom", account),
+    ]);
+    expect(createCommunity.mock.calls).toEqual([
+      [community],
+      [{ name, publicKey }],
+      [community],
+      [{ name, publicKey }],
+    ]);
+    expect(getPage.mock.calls).toEqual([[{ cid: "first" }], [{ cid: "second" }]]);
+  });
+
+  test("a pending fetch sees the stored record that arrives during its retry", async () => {
+    const community = {
+      address: "late.bso",
+      name: "late.bso",
+      publicKey: "late-key",
+      posts: { pageCids: { new: "late-cid" } },
+    };
+    const stored = { ...community, raw: { communityIpfs: { name: community.name } }, clients: {} };
+    const original = communitiesStore.getState().communities;
+    const createCommunity = vi.fn(async (options) => ({
+      address: community.address,
+      posts: {
+        getPage: async () => {
+          if (!options.raw) {
+            communitiesStore.setState({ communities: { [community.publicKey]: stored } });
+            throw Error("no record yet");
+          }
+          return { comments: [] };
+        },
+      },
+    }));
+    const account = { id: "late-account", pkc: { createCommunity } };
+    const { restore } = await mockRetriesAndAccounts(10, () => ({ [account.id]: account }));
+    try {
+      await useCommunitiesPagesStore
+        .getState()
+        .addNextCommunityPageToStore(community, "new", account);
+      expect(createCommunity.mock.calls).toEqual([
+        [{ name: community.name, publicKey: community.publicKey }],
+        [stored],
+      ]);
+      expect(useCommunitiesPagesStore.getState().communitiesPages["late-cid"]).toEqual({
+        comments: [],
+      });
+    } finally {
+      restore();
+      communitiesStore.setState({ communities: original });
+    }
+  });
+
+  test("observes a custom sort created during getPage, exactly once, and detaches on reset", async () => {
+    const name = "states.bso";
+    const publicKey = "states-key";
+    const community = {
+      address: name,
+      name,
+      publicKey,
+      posts: { pageCids: { custom: "custom-first" } },
+      modQueue: { pageCids: { pendingApproval: "pending-first" } },
+    };
+    const emitter = Object.assign(new EventEmitter(), { state: "stopped" });
+    const rpcClients: Record<string, any> = {};
+    const loading: { state?: string; listeners: number }[] = [];
+    const getPage = vi.fn(async ({ cid }: { cid: string }) => {
+      rpcClients.custom = { daemon: emitter };
+      emitter.state = "fetching-ipfs";
+      emitter.emit("statechange", emitter.state);
+      await Promise.resolve();
+      loading.push({
+        state:
+          communitiesStore.getState().communities[publicKey].posts.clients?.pkcRpcClients?.custom
+            ?.daemon?.state,
+        listeners: emitter.listenerCount("statechange"),
+      });
+      emitter.state = "stopped";
+      emitter.emit("statechange", emitter.state);
+      return { comments: [], nextCid: cid === "custom-first" ? "custom-next" : undefined };
+    });
+    const queueClient = new EventEmitter();
+    const account = {
+      id: "sort-account",
+      pkc: {
+        createCommunity: async () => ({
+          posts: { clients: { pkcRpcClients: rpcClients }, getPage },
+          modQueue: {
+            clients: { pkcRpcClients: { pendingApproval: { daemon: queueClient } } },
+            getPage: async () => {
+              queueClient.emit("statechange", "stopped");
+              return { comments: [] };
+            },
+          },
+        }),
+      },
+    };
+    const previousCommunities = communitiesStore.getState().communities;
+    communitiesStore.setState({ communities: { [publicKey]: community } });
+    try {
+      const fetchNext = useCommunitiesPagesStore.getState().addNextCommunityPageToStore;
+      await fetchNext(community, "custom", account);
+      await fetchNext(community, "custom", account);
+      await fetchNext(community, undefined, account, ["pendingApproval"]);
+      expect(loading).toEqual([
+        { state: "fetching-ipfs", listeners: 1 },
+        { state: "fetching-ipfs", listeners: 1 },
+      ]);
+      const stored = communitiesStore.getState().communities[publicKey];
+      expect(stored.posts.clients.pkcRpcClients.custom.daemon.state).toBe("stopped");
+      expect(stored.modQueue.clients.pkcRpcClients.pendingApproval.daemon.state).toBe("stopped");
+      expect(stored.posts.clients.pkcRpcClients.pendingApproval).toBeUndefined();
+      await resetCommunitiesPagesStore();
+      expect(emitter.listenerCount("statechange")).toBe(0);
+      expect(queueClient.listenerCount("statechange")).toBe(0);
+    } finally {
+      communitiesStore.setState({ communities: previousCommunities });
+    }
+  });
+
+  test("replacing a page client clears only its own active sort states", async () => {
+    const community = {
+      address: "client-switch.bso",
+      posts: { pageCids: { custom: "old-page", hot: "other-page", new: "new-page" } },
+    };
+    const fetchNext = useCommunitiesPagesStore.getState().addNextCommunityPageToStore;
+    const makeAccount = (id: string, sorts: Record<string, { daemon: EventEmitter }>) => ({
+      id,
+      pkc: {
+        createCommunity: async () => ({
+          posts: {
+            clients: { pkcRpcClients: sorts },
+            getPage: async () => ({ comments: [] }),
+          },
+        }),
+      },
+    });
+    const old = new EventEmitter();
+    const shared = new EventEmitter();
+    const other = new EventEmitter();
+    const replacement = Object.assign(new EventEmitter(), { state: "stopped" });
+    const clients = () =>
+      communitiesStore.getState().communities[community.address].posts.clients.pkcRpcClients;
+    const previousCommunities = communitiesStore.getState().communities;
+    communitiesStore.setState({ communities: { [community.address]: community } });
+    try {
+      await fetchNext(
+        community,
+        "custom",
+        makeAccount("one", {
+          custom: { daemon: old },
+          hot: { daemon: shared },
+        }),
+      );
+      old.emit("statechange", "fetching-ipfs");
+      shared.emit("statechange", "fetching-ipfs");
+      expect(clients().custom.daemon.state).toBe("fetching-ipfs");
+
+      await fetchNext(community, "hot", makeAccount("two", { hot: { daemon: other } }));
+      other.emit("statechange", "fetching-ipfs");
+      await fetchNext(community, "new", makeAccount("one", { custom: { daemon: replacement } }));
+      expect(clients().custom.daemon.state).toBe("stopped");
+      expect(clients().hot.daemon.state).toBe("fetching-ipfs");
+      expect(old.listenerCount("statechange")).toBe(0);
+
+      replacement.emit("statechange", "fetching-ipfs");
+      old.emit("statechange", "stopped");
+      expect(clients().custom.daemon.state).toBe("fetching-ipfs");
+    } finally {
+      communitiesStore.setState({ communities: previousCommunities });
+    }
   });
 
   test("addNextCommunityPageToStore scopes modQueue pages per account and skips global comment caching", async () => {
@@ -322,8 +575,8 @@ describe("communities pages store", () => {
     const account: any = {
       id: "superseded-pages-account",
       pkc: {
-        createCommunity: async ({ address }: any) => ({
-          address,
+        createCommunity: async ({ address, name, publicKey }: any) => ({
+          address: address ?? name ?? publicKey,
           posts: { getPage, clients: {} },
           modQueue: { getPage, clients: {} },
           removeAllListeners() {},
@@ -655,7 +908,7 @@ describe("communities pages store", () => {
 
       expect(logSpy).toHaveBeenCalledWith(
         expect.stringContaining("failed community.posts.getPage"),
-        expect.any(Error),
+        { errorCode: "Error" },
       );
     } finally {
       logSpy.mockRestore();
@@ -721,6 +974,7 @@ describe("communities pages store", () => {
       address: "community address 1",
     });
     const sortType = "new";
+    const childSpy = vi.spyOn(log, "child").mockReturnValue(log);
     const logSpy = vi.spyOn(log, "error").mockImplementation(() => {});
 
     act(() => {
@@ -732,9 +986,10 @@ describe("communities pages store", () => {
 
     expect(logSpy).toHaveBeenCalledWith(
       "communitiesPagesStore.addNextCommunityPageToStore addCidToAccountComment error",
-      expect.objectContaining({ comment: expect.anything(), error: expect.any(Error) }),
+      expect.objectContaining({ commentCid: expect.any(String), errorCode: "Error" }),
     );
 
+    childSpy.mockRestore();
     logSpy.mockRestore();
     (accountsStore as any).getState = accountsGetState;
   });
@@ -1089,8 +1344,8 @@ describe("communities pages store", () => {
 
   // a client whose page fetches fail, e.g. because its options point to a dead gateway
   const createDeadGatewayPkc = () => ({
-    createCommunity: async ({ address }: any) => {
-      const community = new MockCommunity({ address });
+    createCommunity: async ({ address, name, publicKey }: any) => {
+      const community = new MockCommunity({ address: address ?? name ?? publicKey });
       community.posts.getPage = async () => {
         throw Error("dead gateway");
       };
@@ -1105,8 +1360,8 @@ describe("communities pages store", () => {
     const pkc: any = {
       getPageCalls: 0,
       release: () => release(),
-      createCommunity: async ({ address }: any) => {
-        const community = new MockCommunity({ address });
+      createCommunity: async ({ address, name, publicKey }: any) => {
+        const community = new MockCommunity({ address: address ?? name ?? publicKey });
         const getPage = community.posts.getPage.bind(community.posts);
         community.posts.getPage = async (options: { cid: string }) => {
           pkc.getPageCalls++;
@@ -1314,8 +1569,8 @@ describe("communities pages store", () => {
   test("a page fetch with another account's client that hasn't failed yet isn't started again", async () => {
     let getPageCalls = 0;
     const createCountingPkc = () => ({
-      createCommunity: async ({ address }: any) => {
-        const community = new MockCommunity({ address });
+      createCommunity: async ({ address, name, publicKey }: any) => {
+        const community = new MockCommunity({ address: address ?? name ?? publicKey });
         const getPage = community.posts.getPage.bind(community.posts);
         community.posts.getPage = async (options: { cid: string }) => {
           getPageCalls++;

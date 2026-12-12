@@ -1,8 +1,10 @@
+import { getLogErrorCode } from "../../lib/log-tags";
+import { matchesAuthorIdentifier } from "../../lib/author-identity";
 import { useEffect, useState, useMemo, useRef } from "react";
 import useInterval from "../utils/use-interval";
 import { useAccount } from "../accounts";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:authors:hooks");
+const log = Logger({ namespace: "bitsocial-react-hooks:authors:hooks" });
 import assert from "../../lib/assert";
 import {
   ChainProviders,
@@ -73,7 +75,32 @@ export function useAuthorComments(options?: UseAuthorCommentsOptions): UseAuthor
   );
   const { authorAddress, commentCid, accountName, filter } = options || {};
   const account = useAccount({ accountName });
-  const authorCommentsName = useAuthorCommentsName(account?.id, authorAddress, filter);
+  const authorResult = useAuthor({ commentCid, authorAddress, accountName });
+  // A domain can move between signers. Keep each verified chain separate, and bind every
+  // linked comment to both the requested name and the signer established at its first cid.
+  const isName = !!authorAddress?.includes(".");
+  const verifiedKey =
+    authorAddress && authorAddress === authorResult.author?.name
+      ? authorResult.author?.publicKey
+      : undefined;
+  const knownKeys = useRef(new WeakMap<object, Map<string, string>>());
+  const client = getProtocolClient(account);
+  useEffect(() => {
+    if (!verifiedKey || !client || !authorAddress) return;
+    let names = knownKeys.current.get(client);
+    if (!names) knownKeys.current.set(client, (names = new Map()));
+    names.set(authorAddress, verifiedKey);
+  }, [client, authorAddress, verifiedKey]);
+  // A new seed cid does not discard previously verified pages for the same profile.
+  const profileKey =
+    verifiedKey ||
+    (authorResult.state !== "failed" &&
+      client &&
+      authorAddress &&
+      knownKeys.current.get(client)?.get(authorAddress));
+  const chainKey = profileKey ? JSON.stringify([authorAddress, profileKey]) : authorAddress;
+  const identityReady = !isName || !!authorResult.author;
+  const authorCommentsName = useAuthorCommentsName(account?.id, chainKey, filter);
   const incrementPageNumber = useAuthorsCommentsStore((state) => state.incrementPageNumber);
   const addAuthorCommentsToStore = useAuthorsCommentsStore(
     (state) => state.addAuthorCommentsToStore,
@@ -82,26 +109,34 @@ export function useAuthorComments(options?: UseAuthorCommentsOptions): UseAuthor
     (state) => state.hasMoreBufferedComments[authorCommentsName || ""],
   );
   const hasNextCommentCidToFetch = useAuthorsCommentsStore((state) =>
-    Boolean(state.nextCommentCidsToFetch[authorAddress || ""]),
+    Boolean(state.nextCommentCidsToFetch[chainKey || ""]),
   );
   const authorComments = useAuthorsCommentsStore(
     (state) => state.loadedComments[authorCommentsName || ""],
   );
-  const lastCommentCid = useAuthorsCommentsStore(
-    (state) => state.lastCommentCids[authorAddress || ""],
-  );
+  const lastCommentCid = useAuthorsCommentsStore((state) => state.lastCommentCids[chainKey || ""]);
 
   // add authors comments to store
   useEffect(() => {
-    if (!authorAddress || !commentCid || !account) {
+    if (!chainKey || !commentCid || !account || !identityReady) {
       return;
     }
     try {
-      addAuthorCommentsToStore(authorCommentsName, authorAddress, commentCid, filter, account);
+      addAuthorCommentsToStore(
+        authorCommentsName,
+        chainKey,
+        commentCid,
+        filter,
+        account,
+        profileKey ? { name: authorAddress, publicKey: profileKey } : undefined,
+      );
     } catch (error: any) {
-      log.error("useAuthorComments addAuthorCommentsToStore error", { authorCommentsName, error });
+      log.error("useAuthorComments addAuthorCommentsToStore error", {
+        authorCommentsName,
+        errorCode: getLogErrorCode(error),
+      });
     }
-  }, [authorCommentsName, commentCid]);
+  }, [authorCommentsName, commentCid, identityReady]);
 
   const loadMore = async () => {
     try {
@@ -116,9 +151,15 @@ export function useAuthorComments(options?: UseAuthorCommentsOptions): UseAuthor
     }
   };
 
-  const hasMore = hasMoreBufferedComments || hasNextCommentCidToFetch;
+  const hasMore =
+    hasMoreBufferedComments ||
+    hasNextCommentCidToFetch ||
+    (isName &&
+      !!commentCid &&
+      !identityReady &&
+      !authorComments &&
+      authorResult.state !== "failed");
 
-  const authorResult = useAuthor({ commentCid, authorAddress, accountName });
   const state = authorResult.state;
   const errors = authorResult.errors;
 
@@ -133,8 +174,6 @@ export function useAuthorComments(options?: UseAuthorCommentsOptions): UseAuthor
       hasNextCommentCidToFetch,
       hasMore,
       state,
-      errors,
-      authorResult,
       accountName,
     });
   }
@@ -167,11 +206,43 @@ export function useAuthor(options?: UseAuthorOptions): UseAuthorResult {
   const { authorAddress, commentCid, accountName } = options || {};
   const comment = useComment({ commentCid, accountName });
 
+  const account = useAccount({ accountName });
+  const client = getProtocolClient(account);
+  const candidateKey = comment?.author?.publicKey;
+  const unresolvedName =
+    authorAddress &&
+    authorAddress === comment?.author?.name &&
+    comment?.author?.nameResolved === undefined
+      ? authorAddress
+      : undefined;
+  const subscribeToProfileName = useAuthorsCommentsStore((state) => state.subscribeToProfileName);
+  const currentResolution = useAuthorsCommentsStore((state) => {
+    if (!client || !unresolvedName || !candidateKey) return;
+    const entry = state.profileResolutions.get(client)?.get(unresolvedName);
+    return entry?.subscribers.has(candidateKey) ? entry.result : undefined;
+  });
+  useEffect(() => {
+    if (client && unresolvedName && candidateKey) {
+      return subscribeToProfileName(client, unresolvedName, candidateKey);
+    }
+  }, [client, unresolvedName, candidateKey, subscribeToProfileName]);
+  const waitingForName = !!(unresolvedName && candidateKey && !currentResolution);
+  const verifiedHere = !!candidateKey && currentResolution?.key === candidateKey;
+
   // the commentCid doesnt have the same author address as authorAddress
   const useAuthorError = useMemo(() => {
     // if comment is loaded and author address is different from authorAddress
-    if (comment?.timestamp && authorAddress && comment?.author?.address !== authorAddress) {
-      return Error("commentCid author.address is different from authorAddress");
+    if (
+      comment?.timestamp &&
+      authorAddress &&
+      !waitingForName &&
+      !verifiedHere &&
+      !matchesAuthorIdentifier(comment.author, authorAddress)
+    ) {
+      return (
+        currentResolution?.error ||
+        Error("commentCid author.address is different from authorAddress")
+      );
     }
     if (commentCid && !authorAddress) {
       return Error("missing UseAuthorOptions.authorAddress");
@@ -179,11 +250,19 @@ export function useAuthor(options?: UseAuthorOptions): UseAuthorResult {
     if (!commentCid && authorAddress) {
       return Error("missing UseAuthorOptions.commentCid");
     }
-  }, [commentCid, comment?.timestamp, comment?.author?.address, authorAddress]);
+  }, [
+    commentCid,
+    comment?.timestamp,
+    comment?.author,
+    authorAddress,
+    waitingForName,
+    verifiedHere,
+    currentResolution,
+  ]);
 
   // if has author error, don't return the autor
   let author: Author | undefined;
-  if (!useAuthorError) {
+  if (!useAuthorError && !waitingForName) {
     author = comment?.author;
   }
 
@@ -196,21 +275,17 @@ export function useAuthor(options?: UseAuthorOptions): UseAuthorResult {
   }, [comment.errors, useAuthorError]);
 
   // if has author error, state failed
-  let state = author ? "succeeded" : comment?.state || "initializing";
+  let state = waitingForName
+    ? "initializing"
+    : author
+      ? "succeeded"
+      : comment?.state || "initializing";
   if (useAuthorError) {
     state = "failed";
   }
 
   if (comment?.timestamp) {
-    log("useAuthor", {
-      authorAddress,
-      commentCid,
-      author,
-      comment,
-      useAuthorError,
-      state,
-      accountName,
-    });
+    log("useAuthor", { authorAddress, commentCid, state, accountName });
   }
 
   return useMemo(
@@ -279,7 +354,7 @@ export function useAuthorAvatar(options?: UseAuthorAvatarOptions): UseAuthorAvat
   }
 
   if (author?.avatar) {
-    log("useAuthorAvatar", { author, state, verified, isWhitelisted, metadataUrl, imageUrl });
+    log("useAuthorAvatar", { authorAddress: author?.address, state, verified, isWhitelisted });
   }
 
   return useMemo(
@@ -308,15 +383,18 @@ export function useAuthorAddress(options?: UseAuthorAddressOptions): UseAuthorAd
   const { comment, accountName } = options || {};
   const account = useAccount({ accountName });
   const protocolClient = getProtocolClient(account);
-  const isCryptoName = !!comment?.author?.address?.includes?.(".");
+  const displayAddress =
+    comment?.author?.name || comment?.author?.address || comment?.author?.publicKey;
+  const rejectedName = comment?.author?.nameResolved === false;
+  const isCryptoName = !!displayAddress?.includes?.(".");
   // keep the name with its resolved address, a resolution only verifies the name it was made for
   const [resolved, setResolved] = useState<{ name: string; address: string }>();
   let resolvedAddress: string | undefined;
-  if (isCryptoName) {
+  if (isCryptoName && !rejectedName) {
     resolvedAddress =
-      resolved?.name === comment?.author?.address
+      resolved?.name === displayAddress
         ? resolved?.address
-        : resolvedAuthorAddressCache.get(comment?.author?.address);
+        : resolvedAuthorAddressCache.get(displayAddress);
   }
   const signerAddress = usePkcAddress(isCryptoName ? comment?.signature?.publicKey : undefined);
 
@@ -324,10 +402,10 @@ export function useAuthorAddress(options?: UseAuthorAddressOptions): UseAuthorAd
   const [authorAddressChanged, setAuthorAddressChanged] = useState(false);
 
   useEffect(() => {
-    if (!protocolClient || !comment?.author?.address || !isCryptoName) {
+    if (!protocolClient || !displayAddress || !isCryptoName || rejectedName) {
       return;
     }
-    const addr = comment?.author?.address;
+    const addr = displayAddress;
     const resolveAuthorAddressNoCache = () => {
       const existing = resolveAuthorAddressPromises[addr];
       if (existing) return existing;
@@ -359,26 +437,35 @@ export function useAuthorAddress(options?: UseAuthorAddressOptions): UseAuthorAd
           setAuthorAddressChanged(true);
         }
       })
-      .catch((error: any) => log.error("useAuthorAddress error", { error, comment }));
+      .catch((error: any) =>
+        log.error("useAuthorAddress error", {
+          commentCid: comment?.cid,
+          errorCode: getLogErrorCode(error),
+        }),
+      );
     return () => {
       cancelled = true;
     };
-  }, [protocolClient, comment?.author?.address, isCryptoName]);
+  }, [protocolClient, displayAddress, isCryptoName, rejectedName]);
 
   // use signer address by default
   let authorAddress = signerAddress;
   // if author address was resolved successfully, use author address
   if (resolvedAddress && signerAddress === resolvedAddress) {
-    authorAddress = comment?.author?.address;
+    authorAddress = displayAddress;
   }
   // if isn't crypto name, always use author address
   if (!isCryptoName) {
-    authorAddress = comment?.author?.address;
+    authorAddress = displayAddress;
   }
   // if comment has no signature, it's a pending account comment, no need to verify it
   // TODO: eventually account comments will have a signature immediately
   if (comment && !comment?.signature) {
-    authorAddress = comment?.author?.address;
+    authorAddress = displayAddress;
+  }
+
+  if (rejectedName) {
+    authorAddress = comment?.author?.publicKey || signerAddress;
   }
 
   let shortAuthorAddress = authorAddress && PkcJs.PKC.getShortAddress({ address: authorAddress });
@@ -386,15 +473,11 @@ export function useAuthorAddress(options?: UseAuthorAddressOptions): UseAuthorAd
   // if shortAddress is smaller than crypto name, give a longer
   // shortAddress to cause the least UI displacement as possible
   // -4 chars because most fonts will make the address larger
-  if (
-    isCryptoName &&
-    authorAddress &&
-    shortAuthorAddress.length < comment?.author?.address?.length - 4
-  ) {
+  if (isCryptoName && authorAddress && shortAuthorAddress.length < displayAddress?.length - 4) {
     const restOfAuthorAddress = authorAddress.split(shortAuthorAddress).pop();
     shortAuthorAddress = (shortAuthorAddress + restOfAuthorAddress).substring(
       0,
-      comment?.author?.address?.length - 4,
+      displayAddress?.length - 4,
     );
   }
 
@@ -402,18 +485,19 @@ export function useAuthorAddress(options?: UseAuthorAddressOptions): UseAuthorAd
     () => ({
       authorAddress,
       shortAuthorAddress,
-      authorAddressChanged,
-      state: "initializing",
-      error: undefined,
-      errors: [],
+      authorAddressChanged: !rejectedName && authorAddressChanged,
+      state: rejectedName ? "failed" : "initializing",
+      error: rejectedName ? rejectedNameError : undefined,
+      errors: rejectedName ? [rejectedNameError] : [],
     }),
-    [authorAddress, shortAuthorAddress],
+    [authorAddress, shortAuthorAddress, authorAddressChanged, rejectedName],
   );
 }
 // TODO: figure out how to upgrade to quick-lru 6+ to use maxAge
 const resolvedAuthorAddressCache = new QuickLRU<string, string>({ maxSize: 1000 });
 const resolveAuthorAddressPromises: { [address: string]: Promise<string> } = {};
 const emptyErrors: Error[] = [];
+const rejectedNameError = new Error("Author name does not resolve to the signing key");
 
 /** For tests: reset caches to make resolution paths deterministic. */
 export function resetAuthorAddressCacheForTesting() {
@@ -438,6 +522,11 @@ export function useResolvedAuthorAddress(
   );
   let { author, accountName, cache } = options || {};
 
+  const rejectedName = author?.nameResolved === false;
+  // Settings forms may spread the saved author and override address with the text being checked.
+  const nameToResolve =
+    rejectedName || !author ? undefined : "address" in author ? author.address : author.name;
+
   // cache by default
   if (typeof cache !== "boolean") {
     cache = true;
@@ -454,8 +543,8 @@ export function useResolvedAuthorAddress(
   const protocolClient = getProtocolClient(account);
   const chainProviders = getChainProviders(account);
   const configuredNameResolvers = useMemo(
-    () => getMatchingNameResolvers(account, author?.address),
-    [account, author?.address],
+    () => getMatchingNameResolvers(account, nameToResolve),
+    [account, nameToResolve],
   );
   const [resolvedAddress, setResolvedAddress] = useState<string>();
   const [errors, setErrors] = useState<Error[]>([]);
@@ -468,36 +557,36 @@ export function useResolvedAuthorAddress(
 
   let initialState = "initializing";
   // before those defined, nothing can happen
-  if (options && account && author?.address) {
+  if (options && account && nameToResolve) {
     initialState = "ready";
   }
 
-  const isCryptoName = author?.address?.includes?.(".");
+  const isCryptoName = nameToResolve?.includes?.(".");
 
   const resolveAuthorAddressNoCache = () => {
-    if (Boolean(resolveAuthorAddressPromises[author?.address])) {
-      return resolveAuthorAddressPromises[author?.address];
+    if (Boolean(resolveAuthorAddressPromises[nameToResolve])) {
+      return resolveAuthorAddressPromises[nameToResolve];
     }
-    log("useResolvedAuthorAddress protocol.resolveAuthorName", { name: author?.address });
+    log("useResolvedAuthorAddress protocol.resolveAuthorName", { name: nameToResolve });
     return cacheResolveAuthorAddressPromise(
-      author?.address,
+      nameToResolve,
       resolveAuthorNameWithProtocol(protocolClient, {
-        name: author?.address,
+        name: nameToResolve,
       }),
     );
   };
   const resolveAuthorAddress = async () => {
-    const cached = resolvedAuthorAddressCache.get(author?.address);
+    const cached = resolvedAuthorAddressCache.get(nameToResolve);
     if (cached) {
       return cached;
     }
     const res = await resolveAuthorAddressNoCache();
-    resolvedAuthorAddressCache.set(author?.address, res);
+    resolvedAuthorAddressCache.set(nameToResolve, res);
     return res;
   };
 
   useEffect(() => {
-    if (!protocolClient || !author?.address) {
+    if (!protocolClient || !nameToResolve) {
       setActiveNameResolverKey(undefined);
       return;
     }
@@ -553,12 +642,12 @@ export function useResolvedAuthorAddress(
         dispose?.();
       }
     };
-  }, [author?.address, protocolClient]);
+  }, [nameToResolve, protocolClient]);
 
   useInterval(
     () => {
       // no options, do nothing or reset
-      if (!account || !author?.address) {
+      if (!account || !nameToResolve) {
         resultName.current = undefined;
         setRenderedResultName(undefined);
         if (resolvedAddress !== undefined) {
@@ -577,7 +666,7 @@ export function useResolvedAuthorAddress(
       }
 
       // a new name starts without the result of the previous name
-      const name = author.address;
+      const name = nameToResolve;
       let currentState = state;
       if (resultName.current !== name) {
         resultName.current = name;
@@ -642,16 +731,15 @@ export function useResolvedAuthorAddress(
           setState("failed");
           setResolvedAddress(undefined);
           log.error("useResolvedAuthorAddress resolveAuthorAddress error", {
-            author,
-            chainProviders,
-            error,
+            authorAddress: author?.address,
+            errorCode: getLogErrorCode(error),
           });
         }
       })();
     },
     interval,
     true,
-    [author?.address, configuredNameResolvers, protocolClient],
+    [nameToResolve, configuredNameResolvers, protocolClient],
   );
 
   const nameResolver =
@@ -662,25 +750,27 @@ export function useResolvedAuthorAddress(
     : undefined;
 
   log("useResolvedAuthorAddress", {
-    author,
+    authorAddress: author?.address,
     state,
-    errors,
     resolvedAddress,
-    chainProviders,
-    nameResolver,
+    nameResolverKey: nameResolver?.key,
   });
 
   // until the interval has run for a new name, the stored result is the previous name's
-  const isCurrentResult = renderedResultName === author?.address;
+  const isCurrentResult = renderedResultName === nameToResolve;
   return useMemo(
     () => ({
       resolvedAddress: isCurrentResult ? resolvedAddress : undefined,
       chainProvider,
       nameResolver,
-      state: (isCurrentResult && state) || initialState,
-      error: isCurrentResult ? errors[errors.length - 1] : undefined,
-      errors: isCurrentResult ? errors : emptyErrors,
+      state: rejectedName ? "failed" : (isCurrentResult && state) || initialState,
+      error: rejectedName
+        ? rejectedNameError
+        : isCurrentResult
+          ? errors[errors.length - 1]
+          : undefined,
+      errors: rejectedName ? [rejectedNameError] : isCurrentResult ? errors : emptyErrors,
     }),
-    [isCurrentResult, resolvedAddress, chainProvider, nameResolver, state, errors],
+    [isCurrentResult, resolvedAddress, chainProvider, nameResolver, state, errors, rejectedName],
   );
 }

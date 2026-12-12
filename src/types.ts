@@ -989,6 +989,7 @@ export type RepliesPages = { [pageCid: string]: RepliesPage };
 export type AuthorsComments = { [authorCommentsName: string]: Comment[] };
 export type AuthorCommentsOptions = {
   authorAddress: string;
+  namedIdentity?: { name: string; publicKey: string };
   pageNumber: number;
   filter?: CommentsFilter;
   accountId: string;

@@ -1,3 +1,5 @@
+import { getLogErrorCode } from "../../lib/log-tags";
+import { getStoredAuthorKey } from "../../lib/author-identity";
 // internal accounts actions that are not called by the user
 
 import accountsStore, { listeners } from "./accounts-store";
@@ -5,9 +7,10 @@ import accountsDatabase from "./accounts-database";
 import Logger from "@pkcprotocol/pkc-logger";
 import assert from "../../lib/assert";
 import isEqual from "../../lib/is-equal";
-const log = Logger("bitsocial-react-hooks:accounts:stores");
+const log = Logger({ namespace: "bitsocial-react-hooks:accounts:stores" });
 import {
   Account,
+  AccountComment,
   AccountCommentModerationNotifications,
   AccountCommentReply,
   AccountDeletedNotifications,
@@ -29,6 +32,7 @@ import {
 import {
   addShortAddressesToAccountComment,
   getAccountsCommentsIndexes,
+  resolveAccountRole,
   getModerationNotificationKey,
   moderationNotificationTypes,
   sanitizeStoredAccountComment,
@@ -357,8 +361,7 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
     log("startUpdatingAccountCommentOnCommentUpdateEvents comment update", {
       commentCid: comment.cid,
       accountCommentIndex: currentIndex,
-      updatedComment: storedUpdatedComment,
-      account,
+      accountId: account.id,
     });
     accountsStore.setState(({ accountsComments, accountsCommentsIndexes }) => {
       // account no longer exists
@@ -571,7 +574,12 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
     }
   });
   listeners.push(comment);
-  comment.update().catch((error: unknown) => log.trace("comment.update error", { comment, error }));
+  comment.update().catch((error: unknown) =>
+    log.trace("comment.update error", {
+      commentCid: comment.cid,
+      errorCode: getLogErrorCode(error),
+    }),
+  );
 };
 
 // internal accounts action: the comment CID is not known at the time of publishing, so every time
@@ -579,69 +587,90 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
 export const addCidToAccountComment = async (comment: Comment) => {
   const { accounts } = accountsStore.getState();
   assert(accounts, `can't use accountsStore.accountActions before initialized`);
-  const accountCommentsWithoutCids = getAccountsCommentsWithoutCids()[comment?.author?.address];
+  if (!comment?.author?.publicKey) return;
+  const accountCommentsWithoutCids = getAccountsCommentsWithoutCids()[comment.author.publicKey];
   if (!accountCommentsWithoutCids) {
     return;
   }
-  for (const accountComment of accountCommentsWithoutCids) {
-    // if author address and timestamp is the same, we assume it's the right comment
-    if (accountComment.timestamp && accountComment.timestamp === comment.timestamp) {
-      const commentWithCid = utils.merge(accountComment, comment);
-      await accountsDatabase.addAccountComment(
-        accountComment.accountId,
-        commentWithCid,
-        accountComment.index,
-      );
-      log("accountsActions.addCidToAccountComment", {
-        commentCid: comment.cid,
-        accountCommentIndex: accountComment.index,
-        accountComment: commentWithCid,
-      });
-      accountsStore.setState(
-        ({ accountsComments, accountsCommentsIndexes, commentCidsToAccountsComments }) => {
-          const updatedAccountComments = [...accountsComments[accountComment.accountId]];
-          updatedAccountComments[accountComment.index] = commentWithCid;
-          const newAccountsComments = {
-            ...accountsComments,
-            [accountComment.accountId]: updatedAccountComments,
-          };
-          return {
-            accountsComments: newAccountsComments,
-            accountsCommentsIndexes: {
-              ...accountsCommentsIndexes,
-              [accountComment.accountId]: getAccountsCommentsIndexes({
-                [accountComment.accountId]: updatedAccountComments,
-              } as AccountsComments)[accountComment.accountId],
-            },
-            commentCidsToAccountsComments: {
-              ...commentCidsToAccountsComments,
-              [comment.cid]: {
-                accountId: accountComment.accountId,
-                accountCommentIndex: accountComment.index,
-              },
-            },
-          };
-        },
-      );
-
-      startUpdatingAccountCommentOnCommentUpdateEvents(
-        comment,
-        accounts[accountComment.accountId],
-        accountComment.index,
-      ).catch((error: unknown) =>
-        log.error(
-          "accountsActions.addCidToAccountComment startUpdatingAccountCommentOnCommentUpdateEvents error",
-          {
-            comment,
-            account: accounts[accountComment.accountId],
-            accountCommentIndex: accountComment.index,
-            error,
-          },
-        ),
-      );
-      break;
+  // Signing timestamps only have second precision and local accounts can share an
+  // alternate signer. Never write a CID to the first of several ambiguous pending rows.
+  const original = comment.raw?.comment ?? comment.original ?? comment;
+  const identifiers = [
+    comment.communityAddress,
+    original.communityName,
+    original.communityPublicKey,
+  ].filter(Boolean);
+  const matches = accountCommentsWithoutCids.filter((pending: AccountComment) => {
+    if (!pending.timestamp || pending.timestamp !== comment.timestamp) return false;
+    if (pending.signature?.signature && comment.signature?.signature) {
+      return pending.signature.signature === comment.signature.signature;
     }
-  }
+    // Pending comments can predate signing. Compare the fields present in the
+    // original publication, since edits may have changed the rendered comment.
+    if (
+      pending.communityAddress &&
+      identifiers.length &&
+      !identifiers.includes(pending.communityAddress)
+    )
+      return false;
+    return ["content", "title", "link", "parentCid"].every(
+      (field) => original[field] === undefined || pending[field] === original[field],
+    );
+  });
+  if (matches.length !== 1) return;
+  const [accountComment] = matches;
+  const commentWithCid = utils.merge(accountComment, comment);
+  await accountsDatabase.addAccountComment(
+    accountComment.accountId,
+    commentWithCid,
+    accountComment.index,
+  );
+  log("accountsActions.addCidToAccountComment", {
+    commentCid: comment.cid,
+    accountCommentIndex: accountComment.index,
+  });
+  accountsStore.setState(
+    ({ accountsComments, accountsCommentsIndexes, commentCidsToAccountsComments }) => {
+      const updatedAccountComments = [...accountsComments[accountComment.accountId]];
+      updatedAccountComments[accountComment.index] = commentWithCid;
+      const newAccountsComments = {
+        ...accountsComments,
+        [accountComment.accountId]: updatedAccountComments,
+      };
+      return {
+        accountsComments: newAccountsComments,
+        accountsCommentsIndexes: {
+          ...accountsCommentsIndexes,
+          [accountComment.accountId]: getAccountsCommentsIndexes({
+            [accountComment.accountId]: updatedAccountComments,
+          } as AccountsComments)[accountComment.accountId],
+        },
+        commentCidsToAccountsComments: {
+          ...commentCidsToAccountsComments,
+          [comment.cid]: {
+            accountId: accountComment.accountId,
+            accountCommentIndex: accountComment.index,
+          },
+        },
+      };
+    },
+  );
+
+  startUpdatingAccountCommentOnCommentUpdateEvents(
+    comment,
+    accounts[accountComment.accountId],
+    accountComment.index,
+  ).catch((error: unknown) =>
+    log.error(
+      "accountsActions.addCidToAccountComment startUpdatingAccountCommentOnCommentUpdateEvents error",
+      {
+        commentCid: comment.cid,
+        accountId: accountComment.accountId,
+        accountCommentIndex: accountComment.index,
+        errorCode: getLogErrorCode(error),
+      },
+    ),
+  );
 };
 
 // cache the last result of this function
@@ -667,7 +696,11 @@ const getAccountsCommentsWithoutCids = () => {
     for (const accountCommentIndex in accountComments) {
       const accountComment = accountComments[accountCommentIndex];
       if (!accountComment.cid) {
-        const authorAddress = account?.author?.address;
+        // New rows record the actual signer, including alternate signers. For a legacy
+        // named row whose key is unknown, never infer ownership from the name alone.
+        const authorAddress =
+          getStoredAuthorKey(accountComment.author) ||
+          (!accountComment.author?.address ? account?.author?.publicKey : undefined);
         if (!authorAddress) {
           continue;
         }
@@ -813,8 +846,8 @@ const setModerationNotificationsReadState = async (
   };
 
   log("accountsActions.setModerationNotificationsReadState", {
-    account,
-    targets: [...typesByIndex.values()],
+    accountId: account.id,
+    targetCount: typesByIndex.size,
     markedAsRead,
   });
   accountsStore.setState(({ accountsComments }) => {
@@ -929,8 +962,8 @@ export const markNotificationsAsRead = async (account: Account) => {
       } finally {
         if (Object.keys(persistedReplies).length > 0 || hasStaleDeletedReplies) {
           log("accountsActions.markNotificationsAsRead", {
-            account,
-            repliesToMarkAsRead: persistedReplies,
+            accountId: account.id,
+            replyCount: Object.keys(persistedReplies).length,
           });
           accountsStore.setState(({ accountsCommentsReplies, accountsDeletedNotifications }) => {
             if (!accountsCommentsReplies[account.id]) {
@@ -1040,7 +1073,7 @@ const setNotificationReadState = async (
       };
       await accountsDatabase.addAccountCommentReply(account.id, updatedReply);
 
-      log(`accountsActions.${actionName}`, { account, notificationCid, updatedReply });
+      log(`accountsActions.${actionName}`, { accountId: account.id, notificationCid });
       accountsStore.setState(({ accountsCommentsReplies }) => {
         if (!accountsCommentsReplies[account.id]) {
           return {};
@@ -1123,7 +1156,11 @@ export const deleteNotification = async (
         }
         // the durable deletion marker hides it, the account comment keeps its history
         await accountsDatabase.addAccountDeletedNotification(account.id, notificationKey);
-        log("accountsActions.deleteNotification", { account, notificationCid, notificationType });
+        log("accountsActions.deleteNotification", {
+          accountId: account.id,
+          notificationCid,
+          notificationType,
+        });
         addDeletedNotificationsToStore(account.id, [notificationKey]);
         return;
       }
@@ -1145,7 +1182,7 @@ export const deleteNotification = async (
         });
       }
 
-      log("accountsActions.deleteNotification", { account, notificationCid });
+      log("accountsActions.deleteNotification", { accountId: account.id, notificationCid });
       accountsStore.setState(({ accountsCommentsReplies, accountsDeletedNotifications }) => {
         if (!accountsCommentsReplies[account.id]) {
           return {};
@@ -1233,7 +1270,7 @@ export const deleteAllNotifications = async (account: Account) => {
       } finally {
         if (persistedDeletedCids.length > 0) {
           log("accountsActions.deleteAllNotifications", {
-            account,
+            accountId: account.id,
             deletedReplyCids: persistedDeletedCids,
           });
           accountsStore.setState(({ accountsCommentsReplies, accountsDeletedNotifications }) => {
@@ -1266,75 +1303,57 @@ export const deleteAllNotifications = async (account: Account) => {
   );
 };
 
-// internal accounts action: if a community has a role with an account's address
-// add it to the account.communities database
+// Resolve only domain-keyed roles. A later update may arrive while the name is resolving.
+const pendingRoleUpdates = new Map<string, object>();
 export const addCommunityRoleToAccountsCommunities = async (community: Community) => {
-  if (!community) {
-    return;
-  }
+  if (!community) return;
   const { accounts } = accountsStore.getState();
-  assert(accounts, `can't use accountsStore.accountActions before initialized`);
-
-  // find community roles to add and remove
-  const getRole = (community: any, authorAddress: string) =>
-    community.roles && community.roles[authorAddress];
-  const getChange = (accounts: any, community: any) => {
-    const toUpsert: string[] = [];
-    const toRemove: string[] = [];
-    for (const accountId in accounts) {
-      const account = accounts[accountId];
-      const role = getRole(community, account.author.address);
-      if (!role) {
-        if (account.communities[community.address]) {
-          toRemove.push(accountId);
-        }
-      } else {
-        const currentRole = account.communities[community.address]?.role;
-        if (!currentRole || currentRole.role !== role.role) {
-          toUpsert.push(accountId);
-        }
-      }
-    }
-    return {
-      toUpsert,
-      toRemove,
-      hasChange: toUpsert.length !== 0 || toRemove.length !== 0,
-    };
-  };
-
-  const { hasChange } = getChange(accounts, community);
-  if (!hasChange) {
+  assert(accounts, "can't use accountsStore.accountActions before initialized");
+  const token = {};
+  const address = community.address;
+  pendingRoleUpdates.set(address, token);
+  const storedCommunity = findLoadedCommentCommunity(
+    { communityAddress: address },
+    communitiesStore.getState().communities,
+  );
+  const roles = await Promise.all(
+    Object.values(accounts).map(async (account) => ({
+      account,
+      role: await resolveAccountRole(account, community),
+    })),
+  );
+  if (pendingRoleUpdates.get(address) !== token) return;
+  pendingRoleUpdates.delete(address);
+  if (
+    storedCommunity &&
+    !findLoadedCommentCommunity(
+      { communityAddress: address },
+      communitiesStore.getState().communities,
+    )
+  )
     return;
-  }
 
-  accountsStore.setState(({ accounts }) => {
-    const { toUpsert, toRemove } = getChange(accounts, community);
-    const nextAccounts = { ...accounts };
-
-    // edit databases and build next accounts (toUpsert implies role exists from getChange)
-    for (const accountId of toUpsert) {
-      const account = { ...nextAccounts[accountId] };
-      const role = community.roles![account.author.address];
-      account.communities = {
-        ...account.communities,
-        [community.address]: { ...account.communities[community.address], role },
-      };
-      nextAccounts[accountId] = account;
-      accountsDatabase.addAccount(account);
+  accountsStore.setState((state) => {
+    const nextAccounts = { ...state.accounts };
+    let changed = false;
+    for (const { account, role } of roles) {
+      const current = state.accounts[account.id];
+      if (
+        !current ||
+        current.author?.name !== account.author?.name ||
+        current.author?.publicKey !== account.author?.publicKey
+      )
+        continue;
+      const previous = current.communities[address];
+      if (role ? previous?.role?.role === role.role : !previous) continue;
+      const communities = { ...current.communities };
+      if (role) communities[address] = { ...previous, role };
+      else delete communities[address];
+      changed = true;
+      const updated = { ...current, communities };
+      nextAccounts[account.id] = updated;
+      void accountsDatabase.addAccount(updated);
     }
-    for (const accountId of toRemove) {
-      const account = { ...nextAccounts[accountId] };
-      account.communities = { ...account.communities };
-      delete account.communities[community.address];
-      nextAccounts[accountId] = account;
-      accountsDatabase.addAccount(account);
-    }
-
-    log("accountsActions.addCommunityRoleToAccountsCommunities", {
-      community,
-      toUpsert,
-      toRemove,
-    });
-    return { accounts: nextAccounts };
+    return changed ? { accounts: nextAccounts } : state;
   });
 };

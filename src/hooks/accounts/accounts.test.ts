@@ -2417,30 +2417,28 @@ describe("accounts", () => {
       // wait for account comments to render
       await waitFor(() => rendered.result.current.accountComments?.length > 0);
 
-      // get feed page with our timestamp and author address in it
-      const accountCommentTimestamp = rendered.result.current.accountComments[0].timestamp;
-      const accountCommentAuthor = rendered.result.current.accountComments[0].author;
-      const accountCommentCommunityAddress =
-        rendered.result.current.accountComments[0].communityAddress;
+      // The first two publications can share a signer, timestamp and community.
+      // Return the second post, so matching the first row by timestamp cannot pass.
+      const post = rendered.result.current.accountComments[1];
       Pages.prototype.getPage = async () => ({
         comments: [
           {
             cid: "cid from feed",
-            timestamp: accountCommentTimestamp,
-            author: accountCommentAuthor,
-            communityAddress: accountCommentCommunityAddress,
+            timestamp: post.timestamp,
+            author: post.author,
+            communityAddress: post.communityAddress,
+            content: post.content,
+            title: post.title,
           },
         ],
         nextCid: undefined,
       });
-      rendered.rerender({ communityAddresses: [accountCommentCommunityAddress] });
+      rendered.rerender({ communityAddresses: [post.communityAddress] });
 
-      // wait for feed to load
       await waitFor(() => rendered.result.current.feed?.length > 0);
-
-      // wait for cid from feed to have been added to account comments
-      await waitFor(() => rendered.result.current.accountComments[0].cid === "cid from feed");
-      expect(rendered.result.current.accountComments[0].cid).toBe("cid from feed");
+      await waitFor(() => rendered.result.current.accountComments[1].cid === "cid from feed");
+      expect(rendered.result.current.accountComments[1].cid).toBe("cid from feed");
+      expect(rendered.result.current.accountComments[0].cid).toBeUndefined();
 
       // restore mock
       Pages.prototype.getPage = getPage;
@@ -3875,11 +3873,12 @@ describe("accounts", () => {
       // don't use the same setup or test doesnt work
 
       // mock the roles on a new community
-      const moderatorAuthorAddress = "author address";
+      const state = accountsStore.getState();
+      const moderatorPublicKey = state.accounts[state.activeAccountId!].signer.address;
       const moderatingCommunityAddress = "moderating community address";
       const rolesToGet = Community.prototype.rolesToGet;
       Community.prototype.rolesToGet = () => ({
-        [moderatorAuthorAddress]: { role: "moderator" },
+        [moderatorPublicKey]: { role: "moderator" },
       });
 
       const rendered = renderHook<any, any>((communityAddress) => {
@@ -3896,12 +3895,10 @@ describe("accounts", () => {
       await act(async () => {
         await rendered.result.current.setAccount({
           ...rendered.result.current.account,
-          author: { address: moderatorAuthorAddress },
+          author: { ...rendered.result.current.account.author, name: "moderator.bso" },
         });
       });
-      await waitFor(
-        () => rendered.result.current.account.author.address === moderatorAuthorAddress,
-      );
+      await waitFor(() => rendered.result.current.account.author.name === "moderator.bso");
       // account communities are not yet added, will be added after we fetch the sub
       expect(rendered.result.current.accountCommunities[moderatingCommunityAddress]).toBe(
         undefined,
@@ -4052,7 +4049,7 @@ describe("accounts", () => {
       const otherCommunityAddress = "moderating community address";
       // every community the account fetches gives it a moderator role
       const role = { role: "moderator" };
-      const authorAddress = rendered.result.current.account.author.address;
+      const authorAddress = rendered.result.current.account.signer.address;
       const rolesToGet = Community.prototype.rolesToGet;
       Community.prototype.rolesToGet = () => ({ [authorAddress]: role });
       try {

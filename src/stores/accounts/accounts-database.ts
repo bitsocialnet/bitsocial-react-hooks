@@ -1,3 +1,5 @@
+import { getLogErrorCode } from "../../lib/log-tags";
+import { getAccountAuthor } from "../../lib/author-identity";
 import PkcJs from "../../lib/pkc-js";
 import validator from "../../lib/validator";
 import chain from "../../lib/chain";
@@ -37,7 +39,7 @@ import {
   withProtocolAliases,
 } from "../../lib/pkc-compat";
 import Logger from "@pkcprotocol/pkc-logger";
-const log = Logger("bitsocial-react-hooks:accounts:stores");
+const log = Logger({ namespace: "bitsocial-react-hooks:accounts:stores" });
 // Storage keeps the existing namespace so current installs reuse the same IndexedDB data.
 const accountsDatabaseNamespace = "bitsocialReactHooks";
 const getAccountsDatabaseName = (databaseName: string) =>
@@ -145,7 +147,7 @@ const repairEthWallet = async (account: any): Promise<boolean> => {
     // a malformed key or a failed load mustn't stop accounts from loading
     log.error("repairEthWallet failed, retrying on the next load", {
       accountId: account.id,
-      error,
+      errorCode: getLogErrorCode(error),
     });
     return false;
   }
@@ -176,7 +178,7 @@ const saveRepairedEthWallet = (
   }).catch((error) =>
     log.error("saving the repaired eth wallet failed, retrying on the next load", {
       accountId,
-      error,
+      errorCode: getLogErrorCode(error),
     }),
   );
 };
@@ -215,7 +217,9 @@ const getAccountsFromStoredAccounts = async (storedAccounts: Accounts) => {
     // handle errors or error events are uncaught
     // no need to log them because pkc-js already logs them
     pkc.on("error", (error: any) =>
-      log.error("uncaught pkc instance error, should never happen", { error }),
+      log.error("uncaught pkc instance error, should never happen", {
+        errorCode: getLogErrorCode(error),
+      }),
     );
     accounts[accountId] = withProtocolAliases(accounts[accountId], pkc, protocolOptions);
   }
@@ -235,7 +239,7 @@ const getAccounts = async (accountIds: string[]) => {
   return getAccountsFromStoredAccounts(storedAccounts);
 };
 
-const accountVersion = 6;
+const accountVersion = 7;
 const migrateAccount = async (account: any) => {
   account = normalizeAccountProtocolConfig(account);
 
@@ -291,6 +295,7 @@ const migrateAccount = async (account: any) => {
     }
   }
 
+  account.author = getAccountAuthor(account);
   account.version = accountVersion;
   return account;
 };
@@ -474,7 +479,7 @@ const addAccountUnqueued = async (
   }
 
   // handle updating accounts database
-  const accountToPutInDatabase: any = normalizeAccountProtocolConfig({
+  const accountToPutInDatabase: any = await migrateAccount({
     ...account,
     pkc: undefined,
   });

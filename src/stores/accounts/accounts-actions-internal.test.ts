@@ -1,3 +1,4 @@
+import * as authorIdentity from "../../lib/author-identity";
 import { act } from "@testing-library/react";
 import testUtils from "../../lib/test-utils";
 import * as accountsActionsInternal from "./accounts-actions-internal";
@@ -1057,6 +1058,22 @@ describe("accounts-actions-internal", () => {
   });
 
   describe("addCidToAccountComment", () => {
+    test("matching a claimed name and timestamp does not attach a different signer's cid", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const pending = {
+        timestamp: 1,
+        index: 0,
+        accountId: account.id,
+        author: { publicKey: account.signer.address, name: "same.bso", address: "same.bso" },
+      };
+      accountsStore.setState({ accountsComments: { [account.id]: [pending] } });
+      await accountsActionsInternal.addCidToAccountComment({
+        cid: "other",
+        timestamp: 1,
+        author: { publicKey: "other-key", name: "same.bso", address: "same.bso" },
+      });
+      expect(accountsStore.getState().accountsComments[account.id][0].cid).toBeUndefined();
+    });
     beforeEach(async () => {
       await testUtils.resetDatabasesAndStores();
     });
@@ -1080,7 +1097,7 @@ describe("accounts-actions-internal", () => {
               timestamp: ts,
               index: 0,
               accountId: account.id,
-              author: { address: account.author.address },
+              author: { publicKey: account.author.publicKey, address: account.author.address },
             },
           ],
         },
@@ -1088,7 +1105,7 @@ describe("accounts-actions-internal", () => {
 
       const comment = {
         cid: "new-cid",
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
         timestamp: ts + 100,
       };
       await accountsActionsInternal.addCidToAccountComment(comment as any);
@@ -1104,7 +1121,7 @@ describe("accounts-actions-internal", () => {
         timestamp: ts,
         index: 0,
         accountId: account.id,
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
       };
       await accountsDatabase.addAccountComment(account.id, pendingComment as any);
       accountsStore.setState((s) => ({
@@ -1116,7 +1133,7 @@ describe("accounts-actions-internal", () => {
 
       const comment = new Comment({
         cid: "matched-cid",
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
         timestamp: ts,
       });
 
@@ -1137,7 +1154,7 @@ describe("accounts-actions-internal", () => {
         timestamp: ts,
         index: 0,
         accountId: account.id,
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
       };
       await accountsDatabase.addAccountComment(account.id, pendingComment as any);
       accountsStore.setState((s) => ({
@@ -1149,7 +1166,7 @@ describe("accounts-actions-internal", () => {
 
       const comment = new Comment({
         cid: "err-cid",
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
         timestamp: ts,
       });
       vi.spyOn(comment, "update").mockRejectedValueOnce(new Error("update failed"));
@@ -1166,7 +1183,7 @@ describe("accounts-actions-internal", () => {
         timestamp: ts,
         index: 0,
         accountId: account.id,
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
       };
       await accountsDatabase.addAccountComment(account.id, pendingComment as any);
       accountsStore.setState((s) => ({
@@ -1178,7 +1195,7 @@ describe("accounts-actions-internal", () => {
 
       const plainComment = {
         cid: "plain-cid",
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
         timestamp: ts,
       };
       vi.spyOn(account.pkc, "createComment").mockRejectedValueOnce(
@@ -1197,7 +1214,11 @@ describe("accounts-actions-internal", () => {
         accountsComments: undefined as any,
       }));
 
-      const comment = { cid: "c1", author: { address: account.author.address }, timestamp: 1 };
+      const comment = {
+        cid: "c1",
+        author: { publicKey: account.author.publicKey, address: account.author.address },
+        timestamp: 1,
+      };
       await accountsActionsInternal.addCidToAccountComment(comment as any);
 
       accountsStore.setState((s) => ({
@@ -1233,7 +1254,11 @@ describe("accounts-actions-internal", () => {
         },
       }));
 
-      const comment = { cid: "c1", author: { address: account.author.address }, timestamp: 1 };
+      const comment = {
+        cid: "c1",
+        author: { publicKey: account.author.publicKey, address: account.author.address },
+        timestamp: 1,
+      };
       await accountsActionsInternal.addCidToAccountComment(comment as any);
     });
 
@@ -1246,7 +1271,11 @@ describe("accounts-actions-internal", () => {
         },
       }));
 
-      const comment = { cid: "c1", author: { address: account.author.address }, timestamp: 1 };
+      const comment = {
+        cid: "c1",
+        author: { publicKey: account.author.publicKey, address: account.author.address },
+        timestamp: 1,
+      };
       await accountsActionsInternal.addCidToAccountComment(comment as any);
     });
 
@@ -1257,7 +1286,7 @@ describe("accounts-actions-internal", () => {
         timestamp: 1,
         index: 0,
         accountId: account.id,
-        author: { address: account.author.address },
+        author: { publicKey: account.author.publicKey, address: account.author.address },
       } as any);
       await accountsDatabase.addAccountComment(account2.id, {
         timestamp: 2,
@@ -1274,8 +1303,37 @@ describe("accounts-actions-internal", () => {
         },
       }));
 
-      const comment = { cid: "c1", author: { address: account.author.address }, timestamp: 1 };
+      const comment = {
+        cid: "c1",
+        author: { publicKey: account.author.publicKey, address: account.author.address },
+        timestamp: 1,
+      };
       await accountsActionsInternal.addCidToAccountComment(comment as any);
+    });
+
+    test("does not attach a CID to an ambiguous signer and timestamp across accounts", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const author = { publicKey: "shared-signer" };
+      const pending = { timestamp: 42, index: 0, author };
+      accountsStore.setState({
+        accounts: { [account.id]: account, other: { ...account, id: "other" } },
+        accountsComments: {
+          [account.id]: [{ ...pending, accountId: account.id }],
+          other: [{ ...pending, accountId: "other" }],
+        },
+      });
+      const write = vi.spyOn(accountsDatabase, "addAccountComment").mockResolvedValue(undefined);
+      try {
+        await accountsActionsInternal.addCidToAccountComment({
+          author,
+          timestamp: 42,
+          cid: "ambiguous",
+        });
+        expect(write).not.toHaveBeenCalled();
+        expect(accountsStore.getState().commentCidsToAccountsComments.ambiguous).toBeUndefined();
+      } finally {
+        write.mockRestore();
+      }
     });
 
     test("cache: same accountsComments returns cached", async () => {
@@ -1289,7 +1347,7 @@ describe("accounts-actions-internal", () => {
               timestamp: ts,
               index: 0,
               accountId: account.id,
-              author: { address: account.author.address },
+              author: { publicKey: account.author.publicKey, address: account.author.address },
             },
           ],
         },
@@ -1297,11 +1355,19 @@ describe("accounts-actions-internal", () => {
 
       const commentNoMatch = {
         cid: "c1",
-        author: { address: "other-addr" },
+        author: { publicKey: "other-key", address: "other-addr" },
         timestamp: ts,
       };
-      await accountsActionsInternal.addCidToAccountComment(commentNoMatch as any);
-      await accountsActionsInternal.addCidToAccountComment(commentNoMatch as any);
+      const getKey = vi.spyOn(authorIdentity, "getStoredAuthorKey");
+      try {
+        await accountsActionsInternal.addCidToAccountComment(commentNoMatch);
+        expect(getKey).toHaveBeenCalled();
+        getKey.mockClear();
+        await accountsActionsInternal.addCidToAccountComment(commentNoMatch);
+        expect(getKey).not.toHaveBeenCalled();
+      } finally {
+        getKey.mockRestore();
+      }
 
       const comments = accountsStore.getState().accountsComments[account.id] || [];
       expect(comments[0]?.cid).toBeUndefined();
@@ -1934,6 +2000,51 @@ describe("accounts-actions-internal", () => {
   describe("addCommunityRoleToAccountsCommunities", () => {
     beforeEach(async () => {
       await testUtils.resetDatabasesAndStores();
+    });
+
+    test("a resolver outage can retain an existing role but cannot grant or upgrade one", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const name = "moderator.bso";
+      const resolveAuthorName = vi.fn().mockRejectedValue(Error("offline"));
+      const admin = { role: "admin" };
+      const community = { address: "sub.bso", roles: { [name]: admin } };
+      const update = accountsActionsInternal.addCommunityRoleToAccountsCommunities;
+      const roles = () => accountsStore.getState().accounts[account.id].communities;
+      const save = vi.spyOn(accountsDatabase, "addAccount").mockResolvedValue(undefined);
+      accountsStore.setState({
+        accounts: {
+          [account.id]: {
+            ...account,
+            author: { ...account.author, name },
+            pkc: { resolveAuthorName },
+            communities: { "sub.bso": { role: admin } },
+          },
+        },
+      });
+      try {
+        await update(community);
+        await update({ ...community, address: "new.bso" });
+        expect(roles()).toEqual({ "sub.bso": { role: admin } });
+        expect(save).not.toHaveBeenCalled();
+        await update({ ...community, roles: { [name]: { role: "owner" } } });
+        expect(roles()).toEqual({});
+
+        resolveAuthorName.mockResolvedValueOnce({ resolvedAuthorName: account.author.publicKey });
+        await update(community);
+        expect(roles()["sub.bso"].role).toEqual(admin);
+        resolveAuthorName.mockResolvedValueOnce({ resolvedAuthorName: "another-key" });
+        await update(community);
+        expect(roles()).toEqual({});
+
+        resolveAuthorName.mockResolvedValueOnce({ resolvedAuthorName: account.author.publicKey });
+        await update(community);
+        expect(roles()["sub.bso"].role).toEqual(admin);
+        resolveAuthorName.mockResolvedValueOnce({ resolvedAuthorName: null });
+        await update(community);
+        expect(roles()).toEqual({});
+      } finally {
+        save.mockRestore();
+      }
     });
 
     test("no community: returns early", async () => {
