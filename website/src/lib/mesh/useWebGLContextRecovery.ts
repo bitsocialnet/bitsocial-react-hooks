@@ -2,6 +2,7 @@
 // Adapted from bitsocialnet/bitsocial-web, about/src/lib/webgl-context-recovery.ts (efec9611).
 // Modified 2026-10-11 for the Hooks docs: Astro theme, layout, and motion preferences.
 // Modified 2026-11-11: back off rapid rebuild retries.
+// Modified 2026-12-12 to coalesce visibility changes during recovery.
 // Upstream license and attribution: website/LICENSES/bitsocial-web-AGPL-3.0.txt.
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -36,12 +37,11 @@ type WebGLContextLike = Pick<WebGLRenderingContext, "isContextLost">;
  */
 export function useWebGLContextRecovery(onUnrecoverable?: () => void) {
   const [contextGeneration, setContextGeneration] = useState(0);
-  const [isRecoveryPending, setIsRecoveryPending] = useState(false);
+  const [retryDelay, setRetryDelay] = useState<number | null>(null);
   const recoveryPendingRef = useRef(false);
   const stoppedRecoveringRef = useRef(false);
   const rapidLossCountRef = useRef(0);
   const lastLossAtRef = useRef(0);
-  const retryDelayRef = useRef(0);
   const contextRef = useRef<WebGLContextLike | null>(null);
   const onUnrecoverableRef = useRef(onUnrecoverable);
 
@@ -67,12 +67,12 @@ export function useWebGLContextRecovery(onUnrecoverable?: () => void) {
     }
 
     // The first rebuild after a loss is immediate; rapid retries after it back off.
-    retryDelayRef.current = (rapidLossCountRef.current - 1) * RAPID_RETRY_DELAY_MS;
+    const delay = (rapidLossCountRef.current - 1) * RAPID_RETRY_DELAY_MS;
     // Measure the next loss from the delayed rebuild, so the wait never counts as
     // time the rebuilt context survived.
-    lastLossAtRef.current += retryDelayRef.current;
+    lastLossAtRef.current += delay;
     recoveryPendingRef.current = true;
-    setIsRecoveryPending(true);
+    setRetryDelay(delay);
   }, []);
 
   const handleContextLost = useCallback(
@@ -107,42 +107,24 @@ export function useWebGLContextRecovery(onUnrecoverable?: () => void) {
   }, [requestContextRecovery]);
 
   useEffect(() => {
-    if (!isRecoveryPending) return;
-
-    const rebuild = () => {
-      recoveryPendingRef.current = false;
-      setIsRecoveryPending(false);
-      setContextGeneration((generation) => generation + 1);
-    };
-
-    const handleVisibilityChange = () => {
-      if (document.visibilityState !== "visible") return;
-      rebuild();
-    };
-
-    const rebuildWhenVisible = () => {
-      // Contexts created for a hidden tab are refused or dropped again on iOS, so
-      // wait until the page is actually on screen before rebuilding.
-      if (document.visibilityState === "visible") {
-        rebuild();
-        return;
-      }
-      document.addEventListener("visibilitychange", handleVisibilityChange);
-    };
-
-    const retryDelay = retryDelayRef.current;
-    let retryTimeoutId: ReturnType<typeof setTimeout> | undefined;
+    if (retryDelay === null) return;
     if (retryDelay > 0) {
-      retryTimeoutId = setTimeout(rebuildWhenVisible, retryDelay);
-    } else {
-      rebuildWhenVisible();
+      const timer = setTimeout(() => setRetryDelay(0), retryDelay);
+      return () => clearTimeout(timer);
     }
 
-    return () => {
-      clearTimeout(retryTimeoutId);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
+    // Hidden iOS tabs can lose a new context immediately. Start listening only
+    // after the backoff so visibility changes cannot bypass the retry delay.
+    const rebuildWhenVisible = () => {
+      if (document.visibilityState !== "visible" || !recoveryPendingRef.current) return;
+      recoveryPendingRef.current = false;
+      setRetryDelay(null);
+      setContextGeneration((generation) => generation + 1);
     };
-  }, [isRecoveryPending]);
+    document.addEventListener("visibilitychange", rebuildWhenVisible);
+    rebuildWhenVisible();
+    return () => document.removeEventListener("visibilitychange", rebuildWhenVisible);
+  }, [retryDelay]);
 
   return { contextGeneration, handleContextLost, registerContext, requestContextRecovery };
 }

@@ -35,14 +35,27 @@ export function splitReference(markdown) {
         title,
         slug: `${section}/${slugify(title)}`,
         group: section === "api" ? "API reference" : "Recipes",
+        fragments: [],
         body: [],
       };
       entries.push(current);
     } else if (current) {
+      const subheading = !fence && line.match(/^#{5,6}\s+(.+)/);
+      if (subheading) current.fragments.push(slugify(subheading[1]));
       current.body.push(line);
     }
   }
   return entries.map(({ body, ...entry }) => ({ ...entry, body: body.join("\n").trim() }));
+}
+
+export function referenceLinks(entries) {
+  const links = new Map();
+  for (const { title, slug, fragments } of entries) {
+    const page = `/docs/${slug}/`;
+    links.set(slugify(title), page);
+    for (const fragment of fragments) links.set(fragment, `${page}#${fragment}`);
+  }
+  return links;
 }
 
 const sourceRoutes = new Map([
@@ -56,16 +69,13 @@ const sourceRoutes = new Map([
 export function rewriteLinks(markdown, source, anchors = new Map()) {
   return markdown.replace(/(!?\[[^\]\n]*\]\()([^\s)]+)(\))/g, (match, start, href, end) => {
     if (/^(https?:|mailto:|\/)/.test(href)) return match;
-    if (href.startsWith("#"))
-      return anchors.has(href.slice(1))
-        ? `${start}/docs/${anchors.get(href.slice(1))}/${end}`
-        : match;
     const url = new URL(href, `https://source.local/${source}`);
     const resolved = decodeURIComponent(url.pathname.slice(1));
+    if (resolved === "docs/reference.md" && anchors.has(url.hash.slice(1)))
+      return `${start}${anchors.get(url.hash.slice(1))}${end}`;
+    if (href.startsWith("#")) return match;
     if (resolved === "llms.txt" || resolved === "llms-full.txt")
       return `${start}/${resolved}${end}`;
-    if (resolved === "docs/reference.md" && anchors.has(url.hash.slice(1)))
-      return `${start}/docs/${anchors.get(url.hash.slice(1))}/${end}`;
     if (sourceRoutes.has(resolved)) {
       const suffix = url.searchParams.get("raw") === "1" ? ".md" : "/";
       return `${start}/docs/${sourceRoutes.get(resolved)}${suffix}${url.hash}${end}`;
@@ -82,7 +92,7 @@ export async function prepareDocs() {
   const entries = splitReference(reference);
   if (entries.length < 40)
     throw new Error("Reference extraction unexpectedly lost API or recipe sections.");
-  const anchors = new Map(entries.map((entry) => [slugify(entry.title), entry.slug]));
+  const anchors = referenceLinks(entries);
   await rm(output, { recursive: true, force: true });
   await mkdir(output, { recursive: true });
   const writeDoc = async (slug, data, body) => {

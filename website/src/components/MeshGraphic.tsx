@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Adapted from bitsocialnet/bitsocial-web, about/src/components/mesh-graphic/index.tsx (efec9611).
 // Modified 2026-10-11 for the Hooks docs: Astro theme, layout, and motion preferences.
+// Modified 2026-12-12 to keep a lost context paused while a replacement is pending.
 // Upstream license and attribution: website/LICENSES/bitsocial-web-AGPL-3.0.txt.
 import { useCallback, useRef, useEffect, useState } from "react";
 import * as THREE from "three";
@@ -222,7 +223,9 @@ export default function MeshGraphic() {
       requestContextRecovery();
       return;
     }
+    let retired = false;
     const onContextLost = (event: Event) => {
+      retired = true;
       container.dataset.rendered = "false";
       stopRenderLoop();
       handleContextLost(event);
@@ -431,7 +434,7 @@ export default function MeshGraphic() {
 
     const tick = (now: number) => {
       animationId = null;
-      if (!shouldAnimate) return;
+      if (retired || !shouldAnimate) return;
 
       if (frameBudgetMs > 0 && now - lastRenderTime < frameBudgetMs) {
         animationId = requestAnimationFrame(tick);
@@ -479,12 +482,14 @@ export default function MeshGraphic() {
     };
 
     const renderStillFrame = () => {
-      if (!pageVisible || !inViewport || renderer.getContext().isContextLost()) return;
+      if (retired || !pageVisible || !inViewport || renderer.getContext().isContextLost()) return;
       renderer.render(scene, camera);
       container.dataset.rendered = "true";
     };
 
     const syncAnimationState = () => {
+      // Visibility and intersection events can still arrive during the recovery delay.
+      if (retired) return;
       shouldAnimate = pageVisible && inViewport && !reducedMotion;
       if (shouldAnimate) startRenderLoop();
       else {
@@ -597,6 +602,7 @@ export default function MeshGraphic() {
     syncAnimationState();
 
     return () => {
+      retired = true;
       container.dataset.rendered = "false";
       stopRenderLoop();
       themeObserver.disconnect();

@@ -2010,7 +2010,7 @@ describe("accounts-actions-internal", () => {
       const community = { address: "sub.bso", roles: { [name]: admin } };
       const update = accountsActionsInternal.addCommunityRoleToAccountsCommunities;
       const roles = () => accountsStore.getState().accounts[account.id].communities;
-      const save = vi.spyOn(accountsDatabase, "addAccount").mockResolvedValue(undefined);
+      const save = vi.spyOn(accountsDatabase, "updateAccount").mockResolvedValue(null);
       accountsStore.setState({
         accounts: {
           [account.id]: {

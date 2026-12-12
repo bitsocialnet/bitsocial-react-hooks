@@ -59,9 +59,10 @@ jobs:
             exit 0
           fi
           node scripts/accept-known-vitest-worker-error.mjs "$LOG_FILE"
-      - name: Print failed unit tests
+      - name: Print coverage test failures
         if: ${{ failure() && steps.run_unit_tests.outcome == 'failure' }}
-        run: node .github/workflows/print-vitest-failures.cjs
+        # Coverage uses only the default reporter. The JSON report is browser-only.
+        run: tail -n 120 .tmp/vitest-coverage.log
       - name: Write coverage badge payload
         if: github.event_name == 'push' && github.ref == 'refs/heads/master'
         run: node scripts/write-coverage-badge.mjs

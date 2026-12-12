@@ -535,8 +535,8 @@ describe("actions", () => {
       rendered.rerender({ commentCid: "comment-1", onError });
       await waitFor(() => rendered.result.current.state === "ready");
 
-      const addAccountSpy = vi
-        .spyOn(accountsDatabase, "addAccount")
+      const updateAccountSpy = vi
+        .spyOn(accountsDatabase, "updateAccount")
         .mockRejectedValueOnce(persistenceError);
       await act(async () => {
         await rendered.result.current.saveComment();
@@ -545,37 +545,37 @@ describe("actions", () => {
       expect(rendered.result.current.saved).toBe(false);
       expect(rendered.result.current.error).toBe(persistenceError);
       expect(onError).toHaveBeenCalledWith(persistenceError);
-      addAccountSpy.mockRestore();
+      updateAccountSpy.mockRestore();
     });
 
     test("serializes concurrent saves for the same account", async () => {
       rendered.rerender({ commentCid: "comment-1" });
       await waitFor(() => rendered.result.current.state === "ready");
 
-      const originalAddAccount = accountsDatabase.addAccount.bind(accountsDatabase);
+      const originalUpdateAccount = accountsDatabase.updateAccount.bind(accountsDatabase);
       let releaseFirstSave: () => void = () => {};
       const firstSavePending = new Promise<void>((resolve) => {
         releaseFirstSave = resolve;
       });
-      const addAccountSpy = vi
-        .spyOn(accountsDatabase, "addAccount")
-        .mockImplementationOnce(async (account) => {
+      const updateAccountSpy = vi
+        .spyOn(accountsDatabase, "updateAccount")
+        .mockImplementationOnce(async (accountId, update) => {
           await firstSavePending;
-          return originalAddAccount(account);
+          return originalUpdateAccount(accountId, update);
         });
       const accountsActions = useAccountsStore.getState().accountsActions;
 
       const firstSave = accountsActions.saveComment("comment-1");
-      await vi.waitFor(() => expect(addAccountSpy).toHaveBeenCalledTimes(1));
+      await vi.waitFor(() => expect(updateAccountSpy).toHaveBeenCalledTimes(1));
       const secondSave = accountsActions.saveComment("comment-2");
-      expect(addAccountSpy).toHaveBeenCalledTimes(1);
+      expect(updateAccountSpy).toHaveBeenCalledTimes(1);
 
       releaseFirstSave();
       await Promise.all([firstSave, secondSave]);
 
       const exported = JSON.parse(await exportAccount());
       expect(exported.account.savedComments).toEqual(["comment-2", "comment-1"]);
-      addAccountSpy.mockRestore();
+      updateAccountSpy.mockRestore();
     });
 
     test("saves and unsaves a named non-active account", async () => {

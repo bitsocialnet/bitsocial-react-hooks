@@ -17,7 +17,6 @@
   --blue: #82aaff;
   --blue-strong: #2563eb;
   --blue-fill: #101d39;
-  --glass: rgba(15, 17, 21, 0.83);
   --code-bg: #090c12;
   --code-text: #e6edf3;
   --code-comment: #8b949e;
@@ -29,6 +28,28 @@
   --danger: #ff8a80;
   --shadow: 0 24px 90px #0006;
   --page: 1200px;
+  /* Topbar surfaces and spacing, matching bitsocial.net. */
+  --space-page-inline: clamp(1rem, 0.6667rem + 1.4815vw, 2rem);
+  --topbar-border: rgba(232, 238, 247, 0.14);
+  --topbar-fill: linear-gradient(
+    rgba(188, 200, 214, 0.045),
+    rgba(118, 128, 140, 0.06),
+    rgba(52, 58, 68, 0.075)
+  );
+  --topbar-fill-mobile: linear-gradient(
+    rgba(188, 200, 214, 0.055),
+    rgba(118, 128, 140, 0.072),
+    rgba(52, 58, 68, 0.09)
+  );
+  --topbar-divider: hsl(0 0% 27%);
+  --topbar-hover: hsl(0 0% 27% / 0.7);
+  --topbar-rule: hsl(0 0% 27% / 0.3);
+  --topbar-pill-border: rgba(232, 238, 247, 0.14);
+  --topbar-pill-fill: linear-gradient(
+    rgba(222, 244, 255, 0.1),
+    rgba(171, 188, 197, 0.11),
+    rgba(120, 135, 148, 0.14)
+  );
 }
 :root[data-theme="light"] {
   color-scheme: light;
@@ -42,7 +63,6 @@
   --blue: #2459c4;
   --blue-strong: #215bd2;
   --blue-fill: #e9f0ff;
-  --glass: rgba(255, 255, 255, 0.88);
   --code-bg: #f7f9fc;
   --code-text: #1f2328;
   --code-comment: #6e7781;
@@ -53,6 +73,22 @@
   --code-constant: #0550ae;
   --danger: #c42b1c;
   --shadow: 0 24px 80px #20447710;
+  --topbar-border: rgba(70, 70, 70, 0.14);
+  --topbar-fill: linear-gradient(
+    rgba(170, 182, 200, 0.133),
+    rgba(144, 160, 185, 0.1),
+    rgba(93, 117, 155, 0.067)
+  );
+  --topbar-fill-mobile: linear-gradient(
+    rgba(170, 182, 200, 0.23),
+    rgba(144, 160, 185, 0.1),
+    rgba(93, 117, 155, 0.067)
+  );
+  --topbar-divider: hsl(0 0% 89.8%);
+  --topbar-hover: hsl(0 0% 89.8% / 0.7);
+  --topbar-rule: hsl(0 0% 89.8% / 0.3);
+  --topbar-pill-border: rgba(68, 74, 88, 0.16);
+  --topbar-pill-fill: var(--topbar-fill);
 }
 * {
   box-sizing: border-box;
@@ -164,22 +200,353 @@ button:disabled {
 .skip-link:focus {
   top: 10px;
 }
-.site-header {
-  height: 64px;
-  position: sticky;
-  top: 16px;
-  z-index: 40;
-  width: min(1360px, calc(100% - 48px));
-  margin: 16px auto 0;
+/* Topbar: the frosted pill shared with bitsocial.net, chain.bitsocial.net, and bitsocialforge.com. */
+.topbar-shell {
+  position: fixed;
+  top: max(0.75rem, env(safe-area-inset-top));
+  right: max(var(--space-page-inline), env(safe-area-inset-right));
+  left: max(var(--space-page-inline), env(safe-area-inset-left));
+  z-index: 50;
+  max-width: 80rem;
+  margin: 0 auto;
+  font-family: Exo, Arial, sans-serif;
+  font-size: 16px;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+}
+:root[data-topbar-enter] .topbar-shell {
+  animation: topbar-enter 0.5s cubic-bezier(0.4, 0, 0.2, 1) both;
+}
+@keyframes topbar-enter {
+  from {
+    transform: translateY(-100px);
+  }
+}
+.topbar-shell .lucide {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2;
+}
+.topbar-frosted {
+  position: relative;
+  isolation: isolate;
+  /* clip, not hidden: `hidden` makes this a scroll container that focus can scroll sideways. */
+  overflow: hidden;
+  overflow: clip;
+  /* Restore the pill only after the closing animation. Reduced motion skips both delays. */
+  border-radius: 9999px;
+  transition: border-radius 0s 0.28s;
+}
+.topbar-frosted.is-expanded {
+  border-radius: 2rem;
+  transition-delay: 0s;
+}
+.topbar-frosted::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  border-radius: inherit;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+}
+.topbar-frosted.is-expanded::before {
+  /* Keep the menu legible over large headings and code blocks in both themes. */
+  background-color: color-mix(in srgb, var(--bg) 78%, transparent);
+}
+.topbar-frosted::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  border: 1px solid var(--topbar-border);
+  background: var(--topbar-fill);
+}
+.topbar-inner {
+  padding: 8px 16px;
+}
+.topbar-content {
   display: flex;
   align-items: center;
-  padding: 0 23px;
-  gap: 36px;
-  border: 1px solid var(--line);
-  border-radius: 100px;
-  background: var(--glass);
-  backdrop-filter: blur(18px);
-  box-shadow: inset 0 1px #ffffff06;
+  justify-content: space-between;
+  gap: 12px;
+  height: 2.75rem;
+}
+.topbar-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 2.75rem;
+  min-width: 0;
+  color: var(--muted);
+  white-space: nowrap;
+  transition: color 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.topbar-brand img {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  transition: filter 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.topbar-brand span {
+  font-size: clamp(1rem, 5vw, 1.25rem);
+  line-height: 1.75rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.topbar-brand:hover {
+  color: var(--text);
+}
+.topbar-brand:hover img {
+  filter: brightness(1.1);
+}
+.topbar-desktop-nav,
+.topbar-links,
+.topbar-controls {
+  display: flex;
+  align-items: center;
+}
+.topbar-desktop-nav {
+  height: 2.75rem;
+}
+.topbar-links {
+  gap: 20px;
+  white-space: nowrap;
+}
+/* Every topbar control is an explicit 44px flex-centred box on every pointer type, as on bitsocial.net. */
+.topbar-link {
+  display: flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding: 0 8px;
+  font-size: 1.125rem;
+  line-height: 1;
+  color: var(--muted);
+  transition: color 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.topbar-desktop-nav .topbar-link {
+  height: 2.75rem;
+  min-width: 2.75rem;
+  justify-content: center;
+  font-size: 1rem;
+}
+.topbar-link:hover,
+.topbar-link[aria-current] {
+  color: var(--text);
+}
+.topbar-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 16px;
+  background: var(--topbar-divider);
+}
+.topbar-controls {
+  gap: 8px;
+}
+.topbar-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 2.75rem;
+  min-width: 2.75rem;
+  padding: 0 12px;
+  border-radius: 9999px;
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 20px;
+  white-space: nowrap;
+  color: var(--muted);
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.topbar-icon-button {
+  width: 2.75rem;
+  padding: 0;
+}
+.topbar-button:hover,
+.topbar-button:focus-visible {
+  background: var(--topbar-hover);
+  color: var(--text);
+}
+.theme-icons {
+  position: relative;
+  display: inline-flex;
+}
+.theme-icons svg {
+  transition: transform 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.theme-icons .theme-icon-moon {
+  position: absolute;
+  inset: 0;
+}
+:root:not([data-theme="light"]) .theme-icon-sun {
+  transform: rotate(-90deg) scale(0);
+}
+:root[data-theme="light"] .theme-icon-moon {
+  transform: rotate(90deg) scale(0);
+}
+.topbar-compact-controls {
+  display: none;
+  align-items: center;
+  height: 2.75rem;
+  gap: 8px;
+}
+.topbar-hamburger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  color: var(--muted);
+}
+.topbar-hamburger-lines {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+}
+.topbar-hamburger-lines span {
+  position: absolute;
+  width: 20px;
+  height: 2px;
+  border-radius: 9999px;
+  background: currentColor;
+  will-change: transform;
+  transition:
+    transform 0.35s cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 0.25s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.topbar-hamburger-lines span:nth-child(1) {
+  transform: translateY(-6px);
+}
+.topbar-hamburger-lines span:nth-child(3) {
+  transform: translateY(6px);
+}
+.topbar-hamburger.is-open .topbar-hamburger-lines span:nth-child(1) {
+  transform: rotate(45deg);
+}
+.topbar-hamburger.is-open .topbar-hamburger-lines span:nth-child(2) {
+  opacity: 0;
+  transform: scale(0);
+}
+.topbar-hamburger.is-open .topbar-hamburger-lines span:nth-child(3) {
+  transform: rotate(-45deg);
+}
+.mobile-menu {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 0.28s cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 0.28s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.mobile-menu.is-open {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+.mobile-menu-inner {
+  min-height: 0;
+  max-height: calc(100dvh - 6rem);
+  overflow-y: auto;
+}
+.mobile-menu-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px 16px;
+}
+.mobile-menu-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mobile-menu-controls {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 16px;
+  border-top: 1px solid var(--topbar-rule);
+}
+.topbar-pill {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--topbar-pill-border);
+  border-radius: 9999px;
+  background: var(--topbar-pill-fill);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--muted);
+  transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.topbar-pill:hover {
+  border-color: color-mix(in srgb, var(--muted) 40%, transparent);
+  color: var(--text);
+}
+.topbar-spacer {
+  height: 4.75rem;
+}
+@media (min-width: 768px) {
+  .topbar-inner {
+    padding-inline: 20px;
+  }
+  .topbar-link {
+    font-size: 1rem;
+  }
+}
+/* Matches COMPACT_NAVIGATION_QUERY in Topbar.tsx. */
+@media (max-width: 968px) {
+  .topbar-desktop-nav {
+    display: none;
+  }
+  .topbar-compact-controls {
+    display: flex;
+  }
+}
+@media (min-width: 969px) {
+  .mobile-menu {
+    display: none;
+  }
+}
+@media (max-width: 767px) {
+  .topbar-frosted::after {
+    background: var(--topbar-fill-mobile);
+  }
+}
+/* Keep plain navigation links available when the menu and search cannot run. */
+@media (scripting: none) {
+  .topbar-compact-controls,
+  .mobile-menu,
+  .topbar-controls button,
+  button[data-search-open] {
+    display: none;
+  }
+  .topbar-desktop-nav {
+    display: flex;
+  }
+}
+@media (scripting: none) and (max-width: 580px) {
+  .topbar-brand span,
+  .topbar-divider {
+    display: none;
+  }
+  .topbar-content,
+  .topbar-links {
+    gap: 4px;
+  }
+  .topbar-desktop-nav .topbar-link {
+    padding-inline: 3px;
+    font-size: 0.875rem;
+  }
 }
 .brand {
   display: flex;
@@ -191,33 +558,6 @@ button:disabled {
 }
 .brand img {
   object-fit: contain;
-}
-.brand strong {
-  font-weight: 500;
-  font-size: 16px;
-}
-.brand-divider {
-  color: var(--subtle);
-  margin-inline: 7px;
-}
-.site-header nav {
-  display: flex;
-  align-items: center;
-  gap: 28px;
-  margin-left: auto;
-  font-size: 14px;
-}
-.site-header nav a {
-  color: var(--muted);
-}
-.site-header nav a:hover,
-.site-header nav a[aria-current] {
-  color: var(--text);
-}
-.header-tools {
-  display: flex;
-  align-items: center;
-  gap: 14px;
 }
 .icon-button {
   width: 32px;
@@ -231,17 +571,6 @@ button:disabled {
 }
 .icon-button:hover {
   color: var(--blue);
-}
-.search-trigger {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  font-size: 12px;
-  color: var(--muted);
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  padding: 6px 8px;
-  background: var(--surface);
 }
 kbd {
   font-size: 10px;
@@ -292,11 +621,17 @@ kbd {
   background: var(--blue);
   box-shadow: 0 0 10px #2563eb66;
 }
+/* Display titles follow bitsocial.net's section titles: Exo 600 in the muted tone, with its untightened tracking. */
+.hero h1,
+.section-intro h2,
+.ecosystem h2 {
+  color: var(--muted);
+  font-weight: 600;
+  line-height: 1.08;
+  letter-spacing: 0.01rem;
+}
 .hero h1 {
   font-size: clamp(44px, 5.5vw, 76px);
-  font-weight: 500;
-  line-height: 1.08;
-  letter-spacing: -0.052em;
 }
 .hero-description {
   color: var(--muted);
@@ -757,8 +1092,6 @@ kbd {
 .section-intro h2,
 .ecosystem h2 {
   font-size: 38px;
-  line-height: 1.2;
-  font-weight: 500;
 }
 .section-intro > p {
   font-size: 14px;
@@ -1343,25 +1676,6 @@ body:has(dialog[open]) {
   }
 }
 @media (max-width: 1150px) {
-  .site-header {
-    gap: 20px;
-    padding-inline: 18px;
-  }
-  .site-header nav {
-    gap: 18px;
-  }
-  .header-tools {
-    gap: 7px;
-  }
-  .search-trigger span {
-    display: none;
-  }
-  .site-header .brand {
-    font-size: 16px;
-  }
-  .brand strong {
-    font-size: 14px;
-  }
   .docs-shell {
     grid-template-columns: 180px minmax(0, 1fr);
     gap: 35px;
@@ -1388,48 +1702,6 @@ body:has(dialog[open]) {
 @media (max-width: 800px) {
   .page-width {
     width: calc(100% - 36px);
-  }
-  .site-header {
-    width: calc(100% - 24px);
-    top: 10px;
-    margin-top: 10px;
-    height: 58px;
-    padding-inline: 13px;
-    gap: 14px;
-  }
-  .site-header .brand {
-    gap: 7px;
-    font-size: 15px;
-  }
-  .brand strong {
-    font-size: 13px;
-  }
-  .brand-divider {
-    margin-inline: 3px;
-  }
-  .brand img {
-    width: 28px;
-    height: 28px;
-  }
-  .desktop-link,
-  .github-link,
-  .search-trigger kbd {
-    display: none;
-  }
-  .site-header nav {
-    gap: 10px;
-    font-size: 12px;
-  }
-  .header-tools {
-    gap: 4px;
-  }
-  .search-trigger {
-    padding: 8px;
-    border: 0;
-    background: none;
-  }
-  .site-header .icon-button {
-    width: 27px;
   }
   /* The hero copy spans nearly the full width here, so the mesh needs a wider, deeper center fade. */
   .hero-scene::after {
@@ -1587,24 +1859,8 @@ body:has(dialog[open]) {
   }
 }
 @media (max-width: 560px) {
-  .site-header {
-    gap: 9px;
-  }
-  .site-header .brand > span {
-    font-size: 0;
-  }
-  .site-header .brand strong {
-    font-size: 14px;
-  }
-  .brand-divider {
-    font-size: 14px;
-    margin-right: 7px;
-  }
-  .site-header nav {
-    margin-left: auto;
-  }
   .hero h1 {
-    font-size: 43px;
+    font-size: 40px;
     line-height: 1.12;
   }
   .hero {

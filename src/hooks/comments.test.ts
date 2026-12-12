@@ -2404,9 +2404,10 @@ describe("comments", () => {
       commentsStore.setState((s) => ({ comments: { ...s.comments, [cid]: storeComment } }));
       repliesPagesStore.setState((s) => ({ comments: { ...s.comments, [cid]: repliesComment } }));
 
-      const rendered = renderHook<any, any>(() => useComment({ commentCid: cid }));
-      const waitFor = testUtils.createWaitFor(rendered);
-      await waitFor(() => rendered.result.current.timestamp === 200);
+      const rendered = renderHook<any, any>(() =>
+        useComment({ commentCid: cid, onlyIfCached: true }),
+      );
+      expect(rendered.result.current.timestamp).toBe(200);
       expect(rendered.result.current.replyCount).toBe(50);
     });
 
@@ -2420,9 +2421,10 @@ describe("comments", () => {
       commentsStore.setState((s) => ({ comments: { ...s.comments, [cid]: storeComment } }));
       repliesPagesStore.setState((s) => ({ comments: { ...s.comments, [cid]: repliesComment } }));
 
-      const rendered = renderHook<any, any>(() => useComment({ commentCid: cid }));
-      const waitFor = testUtils.createWaitFor(rendered);
-      await waitFor(() => rendered.result.current.timestamp === 200);
+      const rendered = renderHook<any, any>(() =>
+        useComment({ commentCid: cid, onlyIfCached: true }),
+      );
+      expect(rendered.result.current.timestamp).toBe(200);
       expect(rendered.result.current.updatedAt).toBe(300);
     });
   });
@@ -2449,9 +2451,10 @@ describe("comments", () => {
         },
       }));
 
-      const rendered = renderHook<any, any>(() => useComments({ commentCids: [cid1, cid2] }));
-      const waitFor = testUtils.createWaitFor(rendered);
-      await waitFor(() => rendered.result.current.comments.length === 2);
+      const rendered = renderHook<any, any>(() =>
+        useComments({ commentCids: [cid1, cid2], onlyIfCached: true }),
+      );
+      expect(rendered.result.current.comments).toHaveLength(2);
       expect(rendered.result.current.comments[0].timestamp).toBe(10);
       expect(rendered.result.current.comments[1].timestamp).toBe(2);
     });
@@ -2477,9 +2480,10 @@ describe("comments", () => {
         },
       }));
 
-      const rendered = renderHook<any, any>(() => useComments({ commentCids: [cid1, cid2] }));
-      const waitFor = testUtils.createWaitFor(rendered);
-      await waitFor(() => rendered.result.current.comments.length === 2);
+      const rendered = renderHook<any, any>(() =>
+        useComments({ commentCids: [cid1, cid2], onlyIfCached: true }),
+      );
+      expect(rendered.result.current.comments).toHaveLength(2);
       expect(rendered.result.current.comments[0].timestamp).toBe(10);
       expect(rendered.result.current.comments[1].timestamp).toBe(20);
     });

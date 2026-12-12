@@ -1,8 +1,6 @@
 ---
 import '../styles/global.css';
-import Icon from '../components/Icon.astro';
-import Search from '../components/Search';
-import ThemeToggle from '../components/ThemeToggle';
+import Topbar from '../components/Topbar';
 import { Check, Copy } from 'lucide-react';
 import { packageVersion, repoUrl } from '../lib/docs';
 interface Props { title?: string; description?: string; docs?: boolean; }
@@ -28,6 +26,8 @@ const isVercel = import.meta.env.PROD && process.env.VERCEL === '1';
     <link rel="alternate" type="text/plain" href="/llms.txt" title="AI documentation index" />
     <script is:inline>
       try { document.documentElement.dataset.theme = localStorage.getItem('hooks-theme') === 'light' ? 'light' : 'dark'; } catch {}
+      // The other Bitsocial sites are single-page apps whose topbar slides in once; here every docs page is a full load, so only the first page of a visit animates it.
+      if (!document.referrer.startsWith(location.origin + '/')) document.documentElement.dataset.topbarEnter = '';
     </script>
     {isVercel && <>
       <script is:inline>
@@ -38,19 +38,8 @@ const isVercel = import.meta.env.PROD && process.env.VERCEL === '1';
   </head>
   <body class:list={[{ 'docs-page': docs }]}>
     <a class="skip-link" href="#main">Skip to content</a>
-    <header class="site-header">
-      <a class="brand" href="/" aria-label="Bitsocial React Hooks home"><img src="/logo.png" width="34" height="34" alt="" /><span>Bitsocial <span class="brand-divider">/</span> <strong>React Hooks</strong></span></a>
-      <nav aria-label="Main navigation">
-        <a href="/docs/quickstart/" aria-current={docs ? 'page' : undefined}>Docs</a>
-        <a href="/#playground" class="desktop-link">Playground</a>
-        <a href="/docs/ai/" class="desktop-link">For AI</a>
-      </nav>
-      <div class="header-tools">
-        <Search client:load />
-        <a class="icon-button github-link" href={repoUrl} aria-label="View source on GitHub"><Icon name="github" size={19} /></a>
-        <ThemeToggle client:load />
-      </div>
-    </header>
+    <Topbar client:load repoUrl={repoUrl} docs={docs} />
+    <div class="topbar-spacer" aria-hidden="true"></div>
     <slot />
     <footer class="site-footer">
       <a class="brand" href="https://bitsocial.net"><img src="/logo.png" width="28" height="28" alt="" /><span>Part of Bitsocial</span></a>

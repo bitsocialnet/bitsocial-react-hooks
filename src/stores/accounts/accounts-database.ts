@@ -5,6 +5,7 @@ import validator from "../../lib/validator";
 import chain from "../../lib/chain";
 import assert from "../../lib/assert";
 import localForage from "localforage";
+import { applyAccountChanges, updateStoredAccount } from "./account-record";
 import isEqual from "../../lib/is-equal";
 import localForageLru from "../../lib/localforage-lru";
 import {
@@ -166,15 +167,21 @@ const saveRepairedEthWallet = (
   repairedWallet: unknown,
 ) => {
   queueAccountsMetadataMutation(async () => {
-    const storedAccount: any = await accountsDatabase.getItem(accountId);
-    if (
-      storedAccount?.signer?.privateKey !== signerPrivateKey ||
-      !isEqual(storedAccount?.author?.wallets?.eth, invalidWallet)
-    ) {
-      return;
-    }
-    storedAccount.author.wallets = { ...storedAccount.author.wallets, eth: repairedWallet };
-    await accountsDatabase.setItem(accountId, storedAccount);
+    await updateStoredAccount(accountsDatabase, accountId, (storedAccount) => {
+      if (
+        storedAccount?.signer?.privateKey !== signerPrivateKey ||
+        !isEqual(storedAccount?.author?.wallets?.eth, invalidWallet)
+      ) {
+        return;
+      }
+      return {
+        ...storedAccount,
+        author: {
+          ...storedAccount.author,
+          wallets: { ...storedAccount.author.wallets, eth: repairedWallet },
+        },
+      };
+    });
   }).catch((error) =>
     log.error("saving the repaired eth wallet failed, retrying on the next load", {
       accountId,
@@ -186,11 +193,25 @@ const saveRepairedEthWallet = (
 const getAccountsFromStoredAccounts = async (storedAccounts: Accounts) => {
   const accounts: Accounts = {};
   for (const [accountId, storedAccount] of Object.entries(storedAccounts)) {
-    const storedVersion = storedAccount.version || 1;
-    const migratedAccount = await migrateAccount(storedAccount);
-    // saved before the repair, so the whole-record write doesn't wait on its signing
-    if (storedVersion !== migratedAccount.version) {
-      await accountsDatabase.setItem(accountId, migratedAccount);
+    let sourceAccount = storedAccount;
+    let migratedAccount: Account;
+    // Signing during a legacy migration yields to other tabs. Save only the record we migrated;
+    // if another writer changed it meanwhile, migrate that newer record rather than undo its save.
+    while (true) {
+      const storedVersion = sourceAccount.version || 1;
+      const beforeMigration =
+        storedVersion !== accountVersion ? structuredClone(sourceAccount) : undefined;
+      migratedAccount = await migrateAccount(sourceAccount);
+      if (storedVersion === migratedAccount.version) break;
+      let saved = false;
+      const latestAccount = await updateStoredAccount(accountsDatabase, accountId, (current) => {
+        if (!isEqual(current, beforeMigration)) return;
+        saved = true;
+        return migratedAccount;
+      });
+      // addAccount can hydrate a new import before its record is first saved.
+      if (saved || !latestAccount) break;
+      sourceAccount = latestAccount;
     }
     const ethWallet = migratedAccount.author?.wallets?.eth;
     if (await repairEthWallet(migratedAccount)) {
@@ -446,10 +467,41 @@ const queueAccountsMetadataMutation = <T>(mutation: () => Promise<T>): Promise<T
   return queuedMutation;
 };
 
-const addAccountUnqueued = async (
-  account: Account,
-  options?: { returnHydratedAccount?: boolean },
-) => {
+const serializeAccount = (account: Account) => {
+  const accountToPutInDatabase: any = normalizeAccountProtocolConfig({
+    ...account,
+    pkc: undefined,
+  });
+  const protocolOptions = accountToPutInDatabase.pkcOptions;
+  // don't save default protocol options in database in case they change
+  if (JSON.stringify(protocolOptions) === JSON.stringify(getDefaultPkcOptions())) {
+    delete accountToPutInDatabase.pkcOptions;
+  }
+  if (
+    JSON.stringify(accountToPutInDatabase.chainProviders) ===
+    JSON.stringify(getDefaultChainProviders())
+  ) {
+    delete accountToPutInDatabase.chainProviders;
+  }
+  return { record: accountToPutInDatabase, protocolOptions };
+};
+
+// Store objects are public and callers can mutate a shared nested object before setAccount.
+// Keep the pre-edit serialized snapshot by object identity, rather than comparing two aliases of
+// an already-mutated author/subscriptions object. Weak keys release snapshots with old accounts.
+const accountSnapshots = new WeakMap<Account, Account>();
+const rememberAccountSnapshot = (account: Account) => {
+  if (!accountSnapshots.has(account)) {
+    const { record: snapshot } = serializeAccount(account);
+    delete snapshot.pkc;
+    accountSnapshots.set(account, structuredClone(snapshot));
+  }
+};
+const getAccountSnapshot = (account: Account) => accountSnapshots.get(account) || account;
+
+type AddAccountOptions = { returnHydratedAccount?: boolean; previousAccount?: Account };
+
+const addAccountUnqueued = async (account: Account, options?: AddAccountOptions) => {
   validator.validateAccountsDatabaseAddAccountArguments(account);
   let [accountIds, accountNamesToAccountIds] = await Promise.all([
     accountsMetadataDatabase.getItem<string[]>("accountIds"),
@@ -478,23 +530,9 @@ const addAccountUnqueued = async (
     }
   }
 
-  // handle updating accounts database
-  const accountToPutInDatabase: any = await migrateAccount({
-    ...account,
-    pkc: undefined,
-  });
-  const protocolOptions = accountToPutInDatabase.pkcOptions;
-  accountToPutInDatabase.pkcOptions = protocolOptions;
-  // don't save default protocol options in database in case they change
-  if (JSON.stringify(protocolOptions) === JSON.stringify(getDefaultPkcOptions())) {
-    delete accountToPutInDatabase.pkcOptions;
-  }
-  if (
-    JSON.stringify(accountToPutInDatabase.chainProviders) ===
-    JSON.stringify(getDefaultChainProviders())
-  ) {
-    delete accountToPutInDatabase.chainProviders;
-  }
+  const { record: accountToPutInDatabase, protocolOptions } = serializeAccount(
+    await migrateAccount({ ...account, pkc: undefined }),
+  );
   // make sure accountToPutInDatabase protocol options are valid
   let hydratedAccount: Account | undefined;
   if (options?.returnHydratedAccount) {
@@ -508,15 +546,21 @@ const addAccountUnqueued = async (
     pkc.on("error", () => {});
     void pkc.destroy?.(); // gc; errors intentionally unhandled to avoid uncounted callback
   }
-  await accountsDatabase.setItem(accountToPutInDatabase.id, accountToPutInDatabase);
+  const previousAccount =
+    options?.previousAccount && serializeAccount(options.previousAccount).record;
+  const savedAccount = await updateStoredAccount(accountsDatabase, account.id, (storedAccount) => {
+    if (!previousAccount) return accountToPutInDatabase;
+    assert(storedAccount?.id, `account '${account.id}' was removed while setting the account`);
+    return applyAccountChanges(storedAccount!, previousAccount, accountToPutInDatabase);
+  });
 
   // handle updating accountNamesToAccountIds database
   for (const [accountName, accountId] of Object.entries(accountNamesToAccountIds)) {
-    if (accountId === account.id && accountName !== account.name) {
+    if (accountId === account.id && accountName !== savedAccount!.name) {
       delete accountNamesToAccountIds[accountName];
     }
   }
-  accountNamesToAccountIds[account.name] = account.id;
+  accountNamesToAccountIds[savedAccount!.name] = account.id;
   await accountsMetadataDatabase.setItem("accountNamesToAccountIds", accountNamesToAccountIds);
 
   // handle updating accountIds database
@@ -535,8 +579,17 @@ const addAccountUnqueued = async (
   return hydratedAccount;
 };
 
-const addAccount = (account: Account, options?: { returnHydratedAccount?: boolean }) =>
+const addAccount = (account: Account, options?: AddAccountOptions) =>
   queueAccountsMetadataMutation(() => addAccountUnqueued(account, options));
+
+// Routine account actions express their change against the durable record, never a tab snapshot.
+const updateAccount = (accountId: string, update: (account: Account) => Account | undefined) =>
+  queueAccountsMetadataMutation(() =>
+    updateStoredAccount(accountsDatabase, accountId, (account) => {
+      assert(account?.id, `account '${accountId}' was removed while updating the account`);
+      return update(account!);
+    }),
+  );
 
 const removeAccountUnqueued = async (account: Account) => {
   assert(
@@ -1631,6 +1684,9 @@ const database = {
   updateAccountCommentModerationNotifications,
   deleteAccountComment,
   addAccount,
+  rememberAccountSnapshot,
+  getAccountSnapshot,
+  updateAccount,
   removeAccount,
   repairAccountsMetadata,
   getExportedAccountJson,
