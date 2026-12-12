@@ -18,6 +18,12 @@ import {
 import utils from "../../lib/utils";
 import createStore from "zustand";
 import accountsStore from "../accounts";
+import {
+  getCurrentAccount,
+  onClientRetired,
+  retainClient,
+  withClient,
+} from "../accounts/client-lifecycle";
 import communitiesPagesStore from "../communities-pages";
 import { getCommunityLookupOptions, getCommunityRefKey } from "../../lib/community-ref";
 import {
@@ -38,12 +44,13 @@ export const COMMUNITY_UPDATE_INTERVAL_MS = 15 * 60 * 1000;
 // community costs to about one restart's worth of downloads.
 export const COMMUNITY_UPDATE_STOP_GRACE_MS = 2 * 60 * 1000;
 
-let pkcGetCommunityPending: { [key: string]: boolean } = {};
+let pkcGetCommunityPending: { [key: string]: object } = {};
 
 // The pkc-js instance kept for each community in the store, keyed by community so
 // delete/reset can stop it and subscribers can stop and restart its update loop.
 type LiveCommunity = {
   community: any;
+  releaseClient: () => void;
   // defined while the update loop runs
   updateInterval?: ReturnType<typeof setInterval>;
   updateCall?: Promise<void>;
@@ -63,9 +70,6 @@ const liveCommunities: { [communityKey: string]: LiveCommunity } = {};
 // hooks and feeds that need a community kept updating, the loop stops after the last one leaves
 const communityUpdateSubscribers: { [communityKey: string]: Set<string> } = {};
 const communityStopTimers: { [communityKey: string]: ReturnType<typeof setTimeout> } = {};
-
-// reset all event listeners in between tests
-const listeners: any = [];
 
 const COMMUNITY_ERROR_UPDATE_GRACE_MS = 1000;
 const pendingCommunityErrorTimers: {
@@ -379,15 +383,16 @@ const stopCommunityUpdatePolling = (communityKey: string) => {
     return;
   }
 
+  pauseCommunityUpdatePolling(communityKey);
   clearPendingCommunityErrors(communityKey);
-  clearInterval(liveCommunity.updateInterval);
-  liveCommunity.updateInterval = undefined;
-  liveCommunity.community.removeAllListeners();
-  const listenerIndex = listeners.indexOf(liveCommunity.community);
-  if (listenerIndex >= 0) {
-    listeners.splice(listenerIndex, 1);
-  }
   delete liveCommunities[communityKey];
+  // The old client still owns the subscription until the asynchronous stop finishes.
+  const release = () => {
+    liveCommunity.community.removeAllListeners();
+    liveCommunity.releaseClient();
+  };
+  if (liveCommunity.stopping) void liveCommunity.stopping.then(release);
+  else release();
 };
 
 const clearPendingCommunityErrors = (communityKey: string) => {
@@ -518,16 +523,44 @@ const communitiesStore = createStore<CommunitiesState>(
         `communitiesStore.addCommunityToStore invalid account argument '${account}'`,
       );
 
-      // community is in store already, do nothing
-      const { communities } = getState();
-      let community: Community | undefined = communities[communityKey];
+      // A cached record can outlive the client that was keeping it updated.
+      const owner = getCurrentAccount(account);
+      if (!owner) throw Error("community client was retired");
+      account = owner;
+      let community: Community | undefined;
       const pendingKey = communityKey + account.id;
-      if (community || pkcGetCommunityPending[pendingKey]) {
+      const pending = pkcGetCommunityPending;
+      if (liveCommunities[communityKey] || pending[pendingKey] === account.pkc) {
         return;
       }
 
-      // start trying to get community
-      pkcGetCommunityPending[pendingKey] = true;
+      pending[pendingKey] = account.pkc;
+      const release = retainClient(account.pkc);
+      let adopted = false;
+      const unwatch = onClientRetired(account.pkc, (replacement) => {
+        if (pending !== pkcGetCommunityPending) return;
+        const live = liveCommunities[communityKey];
+        // deleteCommunity has already detached this instance and is waiting for stop().
+        if ((adopted && !live) || (live && live.community !== community)) return;
+        const restart =
+          !live || live.openingUpdatePending || hasCommunityUpdateSubscribers(communityKey);
+        if (live) stopCommunityUpdatePolling(communityKey);
+        if (!replacement || !restart) return;
+        void getState()
+          .addCommunityToStore(communityAddressOrRef, replacement)
+          .catch((error: unknown) =>
+            log.trace("restarting community after account change failed", {
+              communityKey,
+              errorCode: getLogErrorCode(error),
+            }),
+          );
+      });
+      const releaseClient = () => {
+        unwatch();
+        release();
+      };
+      const isCurrent = () =>
+        pending === pkcGetCommunityPending && getCurrentAccount(account)?.pkc === account.pkc;
       updateCommunitySyncStatus(setState, communityKey, "initializing");
       let errorGettingCommunity: any;
       try {
@@ -613,6 +646,7 @@ const communitiesStore = createStore<CommunitiesState>(
           }
         }
 
+        if (!isCurrent()) return;
         // failure getting community
         if (!community) {
           if (errorGettingCommunity) {
@@ -629,19 +663,26 @@ const communitiesStore = createStore<CommunitiesState>(
           );
         }
 
-        // success getting community
-        const firstCommunityState = utils.clone({
-          ...community,
-          ...(fetchedAt !== undefined ? { fetchedAt } : undefined),
-        });
+        // A replacement client may start with only a lookup address. Keep the record
+        // and its original cache age until this client has at least as recent an update.
+        const stored = getState().communities[communityKey];
+        const keepStored =
+          hasCommunityRecord(stored) &&
+          (!hasCommunityRecord(community) || stored.updatedAt >= community.updatedAt!);
+        const firstCommunityState = keepStored
+          ? stored
+          : utils.clone({
+              ...community,
+              ...(fetchedAt !== undefined ? { fetchedAt } : undefined),
+            });
         // a cache hit already is the database entry, rewriting it would only delay the store
         // update behind an IndexedDB write of the whole record
-        if (!isFromCache) {
+        if (!isFromCache && !keepStored) {
           await communitiesDatabase.setItem(communityKey, firstCommunityState);
         }
         // another load of this community, e.g. by another account, finished first and keeps it
         // updating, so this instance is discarded before it starts updating
-        if (liveCommunities[communityKey]) {
+        if (!isCurrent() || liveCommunities[communityKey]) {
           return;
         }
         withLogTags(log, { publicKey: community?.publicKey })(
@@ -657,14 +698,17 @@ const communitiesStore = createStore<CommunitiesState>(
           ),
         }));
 
+        if (!isCurrent()) return;
         const liveCommunity: LiveCommunity = {
           community,
+          releaseClient,
           // pkc-js re-emits the record a community was created with when update() starts
           replayRecordId: isFromCache ? getCommunityRecordId(firstCommunityState) : undefined,
           replayRefreshesFetchedAt: true,
           openingUpdatePending: false,
           stopWhenOpeningUpdateEnds: false,
           onUpdatingStateChange: (updatingState: string) => {
+            if (liveCommunities[communityKey] !== liveCommunity) return;
             setState((state: CommunitiesState) => {
               const syncStatuses = getNextSyncStatuses(
                 state,
@@ -698,6 +742,15 @@ const communitiesStore = createStore<CommunitiesState>(
 
         // the community has published new posts
         community.on("update", async (updatedCommunity: Community) => {
+          if (liveCommunities[communityKey] !== liveCommunity) return;
+          // A replacement can replay an older cached record after a failed cache write.
+          // A name can move to a different key, whose timestamps are independent.
+          const current = getState().communities[communityKey];
+          if (
+            current?.updatedAt > updatedCommunity.updatedAt &&
+            (!current.publicKey || current.publicKey === updatedCommunity.publicKey)
+          )
+            return;
           clearPendingCommunityErrors(communityKey);
           setState((state: CommunitiesState) =>
             clearStoredCommunityErrorsState(state, communityKey),
@@ -761,7 +814,7 @@ const communitiesStore = createStore<CommunitiesState>(
             // deleteCommunity removed the community during the write above: don't leave the record
             // cached or give its roles back to the accounts the deletion just removed it from
             await communitiesDatabase.removeItem(communityKey);
-          } else {
+          } else if (liveCommunities[communityKey] === liveCommunity) {
             // if a community has a role with an account's address add it to the account.communities
             accountsStore
               .getState()
@@ -777,6 +830,7 @@ const communitiesStore = createStore<CommunitiesState>(
         community.on("updatingstatechange", liveCommunity.onUpdatingStateChange);
 
         community.on("error", (error: Error) => {
+          if (liveCommunities[communityKey] !== liveCommunity) return;
           scheduleCommunityError(setState, communityKey, error);
         });
 
@@ -784,6 +838,7 @@ const communitiesStore = createStore<CommunitiesState>(
         utils.clientsOnStateChange(
           community?.clients,
           (clientState: string, clientType: string, clientUrl: string, chainTicker?: string) => {
+            if (liveCommunities[communityKey] !== liveCommunity) return;
             setState((state: CommunitiesState) => {
               // make sure not undefined, sometimes happens in e2e tests
               if (!state.communities[communityKey]) {
@@ -807,8 +862,8 @@ const communitiesStore = createStore<CommunitiesState>(
           },
         );
 
-        listeners.push(community);
         liveCommunities[communityKey] = liveCommunity;
+        adopted = true;
         startCommunityUpdatePolling(communityKey, liveCommunity);
         // joining a shared pkc-js instance that another consumer, e.g. a comment's update loop,
         // keeps updating emits no state change until its next fetch, so take its current state
@@ -830,10 +885,12 @@ const communitiesStore = createStore<CommunitiesState>(
           scheduleCommunityUpdateStop(communityKey);
         }
       } catch (error) {
+        if (!isCurrent()) return;
         updateCommunitySyncStatus(setState, communityKey, "failed");
         throw error;
       } finally {
-        pkcGetCommunityPending[pendingKey] = false;
+        if (pending[pendingKey] === account.pkc) delete pending[pendingKey];
+        if (!adopted) releaseClient();
       }
     },
 
@@ -902,8 +959,10 @@ const communitiesStore = createStore<CommunitiesState>(
         `communitiesStore.refreshCommunity invalid account argument '${account}'`,
       );
 
+      const owner = getCurrentAccount(account);
+      if (!owner) throw Error("community client was retired");
       const refreshedCommunity = utils.clone(
-        await getPkcCommunity(account.pkc, communityLookupOptions),
+        await withClient(owner.pkc, () => getPkcCommunity(owner.pkc, communityLookupOptions)),
       );
       refreshedCommunity.fetchedAt = Math.floor(Date.now() / 1000);
 
@@ -941,37 +1000,58 @@ const communitiesStore = createStore<CommunitiesState>(
         `communitiesStore.editCommunity invalid account argument '${account}'`,
       );
 
-      // if not added to store first, community.update() is never called
-      await getState().addCommunityToStore(communityAddress, account);
+      const community = await withClient(account.pkc, async () => {
+        // if not added to store first, community.update() is never called
+        await getState().addCommunityToStore(communityAddress, account);
 
-      // `communityAddress` is different from  `communityEditOptions.address` when editing the community address
-      const community = await createPkcCommunity(account.pkc, {
-        address: communityAddress,
+        // `communityAddress` is different from  `communityEditOptions.address` when editing the community address
+        const community = await createPkcCommunity(account.pkc, {
+          address: communityAddress,
+        });
+
+        community.on("error", (error: unknown) =>
+          withLogTags(log, { publicKey: community.publicKey }).error("community error", {
+            errorCode: getLogErrorCode(error),
+          }),
+        );
+
+        await community.edit(communityEditOptions);
+        return community;
       });
 
-      community.on("error", (error: unknown) =>
-        withLogTags(log, { publicKey: community.publicKey }).error("community error", {
-          errorCode: getLogErrorCode(error),
-        }),
-      );
-
-      await community.edit(communityEditOptions);
-
       const updatedCommunity = utils.clone(community);
-      // edit db of both old and new community address to not break the UI
-      await communitiesDatabase.setItem(communityAddress, updatedCommunity);
-      await communitiesDatabase.setItem(community.address, updatedCommunity);
+      const updates: Communities = {
+        [communityAddress]: updatedCommunity,
+        [community.address]: updatedCommunity,
+      };
+      for (const key of Object.keys(updates)) {
+        await communitiesDatabase.setItem(key, updatedCommunity);
+      }
+      // A local role edit need not advance updatedAt. A tied alias would still show
+      // the previous roles, so refresh its roles without changing lookup-specific data.
+      function* roleEdits() {
+        if (!updatedCommunity.publicKey || !("roles" in communityEditOptions)) return;
+        for (const key of Object.keys(getState().communities)) {
+          // A prior alias write can yield while this one receives a newer record.
+          const alias = getState().communities[key];
+          if (
+            !updates[key] &&
+            alias?.publicKey === updatedCommunity.publicKey &&
+            alias.updatedAt === updatedCommunity.updatedAt
+          ) {
+            yield [key, { ...alias, roles: updatedCommunity.roles }] as const;
+          }
+        }
+      }
+      for (const [key, alias] of roleEdits()) {
+        await communitiesDatabase.setItem(key, alias);
+      }
       withLogTags(log, { publicKey: community?.publicKey })("communitiesStore.editCommunity", {
         communityAddress,
         updatedAddress: community.address,
       });
-      setState((state: any) => ({
-        communities: {
-          ...state.communities,
-          // edit react state of both old and new community address to not break the UI
-          [communityAddress]: updatedCommunity,
-          [community.address]: updatedCommunity,
-        },
+      setState(({ communities }: CommunitiesState) => ({
+        communities: { ...communities, ...updates, ...Object.fromEntries(roleEdits()) },
       }));
     },
 
@@ -992,7 +1072,13 @@ const communitiesStore = createStore<CommunitiesState>(
         `communitiesStore.createCommunity invalid account argument '${account}'`,
       );
 
-      const community = await createPkcCommunity(account.pkc, createCommunityOptions);
+      // Name validation can yield while account settings change. Private creation
+      // must not follow a deleted account's public watches to a different account.
+      const owner = getCurrentAccount(account);
+      if (!owner || owner.id !== account.id) throw Error("community client was retired");
+      const community = await withClient(owner.pkc, () =>
+        createPkcCommunity(owner.pkc, createCommunityOptions),
+      );
 
       community.on("error", (error: unknown) =>
         withLogTags(log, { publicKey: community.publicKey }).error("community error", {
@@ -1001,7 +1087,7 @@ const communitiesStore = createStore<CommunitiesState>(
       );
 
       // if not added to store first, community.update() is never called
-      await getState().addCommunityToStore(community.address, account);
+      await getState().addCommunityToStore(community.address, owner);
 
       await communitiesDatabase.setItem(community.address, utils.clone(community));
       withLogTags(log, { publicKey: community?.publicKey })("communitiesStore.createCommunity", {
@@ -1024,17 +1110,20 @@ const communitiesStore = createStore<CommunitiesState>(
         `communitiesStore.deleteCommunity invalid account argument '${account}'`,
       );
 
-      const community = await createPkcCommunity(account.pkc, {
-        address: communityAddress,
+      const community = await withClient(account.pkc, async () => {
+        const community = await createPkcCommunity(account.pkc, {
+          address: communityAddress,
+        });
+
+        community.on("error", (error: unknown) =>
+          withLogTags(log, { publicKey: community.publicKey }).error("community error", {
+            errorCode: getLogErrorCode(error),
+          }),
+        );
+
+        await community.delete();
+        return community;
       });
-
-      community.on("error", (error: unknown) =>
-        withLogTags(log, { publicKey: community.publicKey }).error("community error", {
-          errorCode: getLogErrorCode(error),
-        }),
-      );
-
-      await community.delete();
       stopCommunityUpdatePolling(communityAddress);
       await communitiesDatabase.removeItem(communityAddress);
       withLogTags(log, { publicKey: community?.publicKey })("communitiesStore.deleteCommunity", {
@@ -1061,9 +1150,6 @@ const originalState = communitiesStore.getState();
 export const resetCommunitiesStore = async () => {
   pkcGetCommunityPending = {};
   Object.keys(pendingCommunityErrorTimers).forEach(clearPendingCommunityErrors);
-  // remove all event listeners
-  listeners.forEach((listener: any) => listener.removeAllListeners());
-  listeners.length = 0;
   Object.keys(liveCommunities).forEach(stopCommunityUpdatePolling);
   Object.keys(communityStopTimers).forEach(clearCommunityStopTimer);
   for (const communityKey in communityUpdateSubscribers) {

@@ -65,9 +65,9 @@ describe("chain", () => {
 
     test("getEthWalletFromPkcPrivateKey signs a BSIP-22 proof over the key address", async () => {
       expect(wallet.timestamp).toBe(walletTimestamp);
-      expect(wallet.address).toBe("0x9097084f571AF3BFcc64E4dcA33FB3223071E4aB");
+      expect(wallet.address).toBe("0x0968619CAB79E712Fc6536f3335d8aa4C01Bd96D");
       expect(wallet.privateKey).toBe(undefined);
-      expect(privateKey).toBe("0x43676c23305680766ea1fd00ab52a1b4c8665b6cf980cf0d618d0d2fe75a05c2");
+      expect(privateKey).toBe("0xc491a655d731cabdc4dd03e14c1bd6ef41d9a06445b80df9755c3f3b1e53ac1b");
       expect(wallet.signature.type).toBe("eip191");
       expect(
         verifyAuthorWallet(wallet, authorPublicKey, { nowSeconds: walletTimestamp }).outcome,

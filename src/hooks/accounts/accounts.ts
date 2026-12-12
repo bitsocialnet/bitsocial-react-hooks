@@ -1,3 +1,5 @@
+import { pendingExpirySeconds } from "../../stores/accounts/publish-with-recovery";
+import { isClientRetired, retainClient } from "../../stores/accounts/client-lifecycle";
 import { getLogErrorCode } from "../../lib/log-tags";
 import { useCallback, useMemo, useState, useEffect } from "react";
 import isEqual from "../../lib/is-equal";
@@ -9,6 +11,7 @@ import assert from "../../lib/assert";
 import { useListCommunities, useCommunities } from "../communities";
 import type {
   AccountComment,
+  AccountEdit,
   AccountComments,
   Account,
   Accounts,
@@ -47,12 +50,13 @@ import {
 } from "./utils";
 import {
   COMMENT_MODERATION_AUTHOR_SUMMARY_KEY,
+  compactStoredOriginalComment,
   getAccountEditPropertySummary,
   addShortCommunityAddressToAccountPublication,
   isModerationNotificationType,
 } from "../../stores/accounts/utils";
 import { addCommentModeration } from "../../lib/utils/comment-moderation";
-import { isCommentBySigner, useAuthorTagCheckStore } from "../../lib/author-tag-check";
+import { isCommentBySigner, useSignerKeyStore } from "../../lib/comment-signer";
 import useInterval from "../utils/use-interval";
 import PkcJs from "../../lib/pkc-js";
 
@@ -147,14 +151,15 @@ export function useAccount(options?: UseAccountOptions): UseAccountResult {
   const accountDeletedNotifications = useAccountsStore(
     (state) => state.accountsDeletedNotifications[accountId || ""],
   );
-  const account = useAccountWithCalculatedProperties(
+  const account: Account | undefined = useAccountWithCalculatedProperties(
     accountStore,
     accountComments,
     accountCommentsReplies,
     accountDeletedNotifications,
   );
   log("useAccount", { accountId, accountName });
-  return account;
+  // Preserve the existing public signature while accounts initialize.
+  return account as UseAccountResult;
 }
 
 /**
@@ -519,9 +524,6 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
   );
 }
 
-// a pending comment or edit that nothing resolved within this time is considered failed
-const pendingExpirySeconds = 60 * 20;
-
 /** Calls onTime once Date.now() reaches time (in seconds), for states derived from the clock. */
 const useTimeoutAt = (time: number | undefined, onTime: () => void) => {
   useEffect(() => {
@@ -872,17 +874,16 @@ const isInAccountComments = (
 };
 
 /**
- * Whether the account published a loaded comment: it is in the account's local history (pending
- * comments included), it is signed by the account's key, or the community that aliased it on a
- * pseudonymous board tagged it as the account's (`pseudonymityAuthorTag`). The last two work on any
- * device holding the account key. Defaults to the active account. Use it outside React, e.g. to
- * check every reply of a thread.
+ * A comment belongs to the account if it appears in its local history (including pending comments)
+ * or bears its signing key. A community that re-signs a comment under an alias replaces the
+ * account's signature, so recognizing that comment requires the account's history.
+ * Defaults to the active account. Use this outside React to check the replies in a thread.
  *
- * The signature and the tag are read, not verified: pass comments loaded through the hooks or
- * pkc-js, which verify them, or a comment from another source only after validateComment.
+ * Pass comments loaded through the hooks or pkc-js. Verify comments from other sources with
+ * validateComment first.
  *
- * The tag check loads the first time a comment needs it. Until then a comment recognized only by
- * its tag returns false; useIsAccountComment rerenders once it has loaded.
+ * Older backups missing signer.publicKey require a lazy Ed25519 lookup. A signature match returns
+ * false until the lookup loads. useIsAccountComment rerenders when it is ready.
  */
 export function isAccountComment(
   comment: Comment | undefined,
@@ -916,13 +917,8 @@ export function useIsAccountComment(options?: UseIsAccountCommentOptions): boole
   const inAccountComments = useAccountsStore((state) =>
     isInAccountComments(state, accountId, comment),
   );
-  const authorTagCheckLoaded = useAuthorTagCheckStore((state) => state.loaded);
-  const bySigner = useMemo(
-    () => isCommentBySigner(comment, signer),
-    // a tagged comment reads as not the account's until the author tag check loads
-    [comment, signer, authorTagCheckLoaded],
-  );
-  return inAccountComments || bySigner;
+  const derivePublicKey = useSignerKeyStore((state) => state.derivePublicKey);
+  return inAccountComments || isCommentBySigner(comment, signer, derivePublicKey);
 }
 
 /**
@@ -1197,20 +1193,14 @@ export function useEditedComment(options?: UseEditedCommentOptions): UseEditedCo
     let pendingEditsExpireAt: number | undefined;
 
     // there are no edits
-    const propertyNameEdits: any =
-      commentEdits?.length > 0 ? getAccountEditPropertySummary(commentEdits) : commentEditSummary;
+    const propertyNameEdits = commentEditSummary ?? getAccountEditPropertySummary(commentEdits);
 
     if (!propertyNameEdits || Object.keys(propertyNameEdits).length === 0) {
       return { editedResult, pendingEditsExpireAt };
     }
 
-    const now = Math.round(Date.now() / 1000);
-    // no longer consider an edit pending ater an expiry time of 20 minutes
-    const expiryTime = pendingExpirySeconds;
-    const expirePendingEditLater = (propertyNameEdit: any) => {
-      const expireAt = propertyNameEdit.timestamp + expiryTime;
-      pendingEditsExpireAt = Math.min(pendingEditsExpireAt ?? expireAt, expireAt);
-    };
+    const now = Date.now() / 1000;
+    let pendingAuthorEdit: AccountEdit | undefined;
 
     // iterate over propertyNameEdits and find if succeeded, pending or failed
     for (const propertyName in propertyNameEdits) {
@@ -1234,72 +1224,45 @@ export function useEditedComment(options?: UseEditedCommentOptions): UseEditedCo
         }
       };
 
-      // Without a newer update we can only treat recent edits as pending. Older edits that never
-      // produced any update are effectively stale and should stop shadowing the live comment.
-      if (!comment?.updatedAt) {
-        if (isCommentEditPropertyApplied(comment, propertyName, propertyNameEdit.value)) {
-          setPropertyNameEditState("succeeded");
-        } else if (propertyNameEdit.timestamp > now - expiryTime) {
-          setPropertyNameEditState("pending");
-          expirePendingEditLater(propertyNameEdit);
-        } else {
-          setPropertyNameEditState("failed");
-        }
-        continue;
-      }
-
-      // comment.updatedAt is older than propertyNameEdit, propertyNameEdit is pending
-      // because we haven't received the update yet and can't evaluate
-      if (comment.updatedAt < propertyNameEdit.timestamp) {
+      // An older update cannot confirm an edit. A missing or non-matching update
+      // must not extend the deadline either. Later protocol updates still win.
+      const { authorEdit, timestamp, value } = propertyNameEdit;
+      const canConfirm = !comment?.updatedAt || comment.updatedAt >= timestamp;
+      const expiresAt = timestamp + pendingExpirySeconds;
+      // pkc-js keeps the author's reason in edit.reason. The top-level reason is the moderator's.
+      const applied =
+        authorEdit && propertyName === "reason"
+          ? comment?.edit?.reason === value
+          : isCommentEditPropertyApplied(comment, propertyName, value);
+      if (canConfirm && applied) {
+        setPropertyNameEditState("succeeded");
+      } else if (expiresAt > now) {
         setPropertyNameEditState("pending");
-        continue;
-      }
-
-      // comment.updatedAt is newer than propertyNameEdit, a comment update
-      // has been received after the edit was published so we can evaluate
-      else {
-        // comment has propertyNameEdit, propertyNameEdit succeeded
-        if (isCommentEditPropertyApplied(comment, propertyName, propertyNameEdit.value)) {
-          setPropertyNameEditState("succeeded");
-          continue;
+        pendingEditsExpireAt = Math.min(pendingEditsExpireAt ?? expiresAt, expiresAt);
+        if (authorEdit && (!pendingAuthorEdit || timestamp >= pendingAuthorEdit.timestamp)) {
+          pendingAuthorEdit = authorEdit;
         }
-
-        // comment does not have propertyNameEdit
-        else {
-          // propertyNameEdit is newer than 20min, it is too recent to evaluate
-          // so we should assume pending
-          if (propertyNameEdit.timestamp > now - expiryTime) {
-            setPropertyNameEditState("pending");
-            expirePendingEditLater(propertyNameEdit);
-            continue;
-          }
-
-          // propertyNameEdit is older than 20min, we can evaluate it
-          else {
-            // comment update was received too shortly after propertyNameEdit was
-            // published, assume pending until a more recent comment update is received
-            const timeSinceUpdate = comment.updatedAt - propertyNameEdit.timestamp;
-            if (timeSinceUpdate < expiryTime) {
-              setPropertyNameEditState("pending");
-              continue;
-            }
-
-            // comment update time is sufficiently distanced from propertyNameEdit
-            // and comment doesn't have propertyNameEdit, assume failed
-            else {
-              setPropertyNameEditState("failed");
-              continue;
-            }
-          }
-        }
+      } else {
+        setPropertyNameEditState("failed");
       }
     }
 
     // define editedComment
     editedResult.editedComment = { ...comment };
+    // Flat properties can come from different edits. Like pkc-js, edit describes
+    // just the most recent applicable author publication, never a moderation.
+    if (pendingAuthorEdit && !(comment?.edit?.timestamp > pendingAuthorEdit.timestamp)) {
+      editedResult.editedComment.edit = { ...pendingAuthorEdit };
+      // A previously edited display value isn't proof of the signed original.
+      editedResult.editedComment.original =
+        comment?.original ??
+        comment?.raw?.comment ??
+        (comment?.edit ? undefined : compactStoredOriginalComment(comment));
+    }
     // add pending and succeeded props so the editor can see his changes right away
     // don't add failed edits to reflect the current state of the edited comment
     for (const propertyName in editedResult.pendingEdits) {
+      if (propertyName === "reason" && propertyNameEdits[propertyName].authorEdit) continue;
       applyEditedCommentProperty(
         editedResult.editedComment,
         propertyName,
@@ -1307,6 +1270,7 @@ export function useEditedComment(options?: UseEditedCommentOptions): UseEditedCo
       );
     }
     for (const propertyName in editedResult.succeededEdits) {
+      if (propertyName === "reason" && propertyNameEdits[propertyName].authorEdit) continue;
       applyEditedCommentProperty(
         editedResult.editedComment,
         propertyName,
@@ -1330,6 +1294,63 @@ export function useEditedComment(options?: UseEditedCommentOptions): UseEditedCo
   );
 }
 
+type TopicSubscription = {
+  users: number;
+  ready: Promise<void>;
+  closing?: Promise<void>;
+  release: () => void;
+};
+const topicSubscriptions = new WeakMap<object, Map<string, TopicSubscription>>();
+
+// pkc-js keeps a single handler per topic, even if several hooks need it. Share both
+// the pending subscribe and its client lease, including across a Strict Mode remount.
+const joinTopic = (client: Account["pkc"], communityAddress: string) => {
+  const topics = topicSubscriptions.get(client) ?? new Map<string, TopicSubscription>();
+  const previous = topics.get(communityAddress);
+  const subscribe = async () => {
+    // A late unsubscribe must not remove a newly mounted hook's subscription.
+    if (previous?.closing) await previous.closing;
+    await client.pubsubSubscribe(communityAddress);
+  };
+  const topic: TopicSubscription =
+    previous && !previous.closing
+      ? previous
+      : { users: 0, release: retainClient(client), ready: subscribe() };
+  const release = () => {
+    if (topics.get(communityAddress) === topic) topics.delete(communityAddress);
+    topic.release();
+  };
+  if (topic !== previous) {
+    topicSubscriptions.set(client, topics);
+    topics.set(communityAddress, topic);
+    void topic.ready.catch(release);
+  }
+  topic.users++;
+  const unsubscribe = async () => {
+    try {
+      await client.pubsubUnsubscribe(communityAddress);
+    } catch (error) {
+      log.error("usePubsubSubscribe pkc.pubsubUnsubscribe error", {
+        communityAddress,
+        errorCode: getLogErrorCode(error),
+      });
+    } finally {
+      release();
+    }
+  };
+  const leave = async () => {
+    topic.users--;
+    if (topic.users) return;
+    try {
+      await topic.ready;
+    } catch {
+      return; // subscribe failed and already released its client
+    }
+    if (!topic.users && !topic.closing) topic.closing = unsubscribe();
+  };
+  return { ready: topic.ready, leave };
+};
+
 /**
  * This hook should be added to pages where the user is likely to publish something, i,e. the
  * submit page and the /c/<commentCid> page, it improves the speed of publishing to the pubsub
@@ -1352,15 +1373,20 @@ export function usePubsubSubscribe(options?: UsePubsubSubscribeOptions): UsePubs
   const [errors, setErrors] = useState<Error[]>([]);
 
   useEffect(() => {
-    if (!account?.pkc || !communityAddress) {
-      return;
-    }
+    const client = account?.pkc;
+    if (!client || !communityAddress || isClientRetired(client)) return;
+    // pkc-js can unsubscribe every topic on its Kubo client during destroy if even
+    // one pre-subscription remains. Finish unsubscribing before releasing this client.
+    const { ready, leave } = joinTopic(client, communityAddress);
+    let disposed = false;
     setState("subscribing");
-    account.pkc
-      .pubsubSubscribe(communityAddress)
-      .then(() => setState("succeeded"))
-      .catch((error: any) => {
-        setErrors([...errors, error]);
+    void ready
+      .then(() => {
+        if (!disposed) setState("succeeded");
+      })
+      .catch((error: Error) => {
+        if (disposed) return;
+        setErrors((previous) => [...previous, error]);
         setState("failed");
         log.error("usePubsubSubscribe pkc.pubsubSubscribe error", {
           communityAddress,
@@ -1368,15 +1394,9 @@ export function usePubsubSubscribe(options?: UsePubsubSubscribeOptions): UsePubs
         });
       });
 
-    // unsub on component unmount
-    return function () {
-      account.pkc.pubsubUnsubscribe(communityAddress).catch((error: any) => {
-        setErrors([...errors, error]);
-        log.error("usePubsubSubscribe pkc.pubsubUnsubscribe error", {
-          communityAddress,
-          errorCode: getLogErrorCode(error),
-        });
-      });
+    return () => {
+      disposed = true;
+      void leave();
     };
   }, [account?.pkc, communityAddress]);
 

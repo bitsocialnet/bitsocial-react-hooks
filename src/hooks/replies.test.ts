@@ -235,6 +235,224 @@ describe("replies", () => {
       expect(rendered.result.current.replies[0]?.commentModeration?.purged).toBe(true);
     });
 
+    test("notification replies fill the thread until the actual page takes over each CID", async () => {
+      const accountId = accountsStore.getState().activeAccountId!;
+      const comment = {
+        cid: "notification-parent",
+        postCid: "thread",
+        depth: 1,
+        communityAddress: "thread.bso",
+        updatedAt: 1,
+        replies: { pageCids: { new: "thread-page" } },
+      };
+      const reply = {
+        cid: "known",
+        parentCid: comment.cid,
+        postCid: comment.postCid,
+        depth: 2,
+        communityAddress: comment.communityAddress,
+        timestamp: 5,
+        updatedAt: 6,
+        content: "inbox",
+      };
+      const setNotifications = (rows: any[]) =>
+        act(() => {
+          accountsStore.setState((state) => ({
+            accountsCommentsReplies: {
+              ...state.accountsCommentsReplies,
+              [accountId]: Object.fromEntries(
+                rows.map((row) => [row.cid, { ...row, markedAsRead: true }]),
+              ),
+            },
+          }));
+        });
+      rendered.rerender({ comment, sortType: "new", onlyIfCached: true });
+      await waitFor(() =>
+        Object.values(repliesStore.getState().loadedFeeds).some((feed) => !feed.length),
+      );
+      setNotifications([{ ...reply, cid: "older", timestamp: 3 }, reply]);
+      const ids = () => rendered.result.current.replies.map((entry: any) => entry.cid);
+      await waitFor(() => ids().length === 2);
+      expect(ids()).toEqual(["known", "older"]);
+      expect(rendered.result.current.replies[0]).not.toHaveProperty("markedAsRead");
+
+      setNotifications([reply]);
+      await waitFor(() => ids().length === 1);
+      expect(ids()).toEqual(["known"]);
+      expect(rendered.result.current.updatedReplies[0].content).toBe("inbox");
+
+      // Once a nested list is populated, late arrivals respect the same stable list as page rows.
+      setNotifications([reply, { ...reply, cid: "late", timestamp: 7 }]);
+      await waitFor(() => rendered.result.current.bufferedReplies.length === 1);
+      expect(ids()).toEqual(["known"]);
+      expect(rendered.result.current.bufferedReplies[0].cid).toBe("late");
+      expect(rendered.result.current.hasMore).toBe(true);
+      setNotifications([reply]);
+
+      // A page with the same update time still supersedes the provisional copy.
+      act(() => {
+        repliesPagesStore.setState({
+          repliesPages: { "thread-page": { comments: [{ ...reply, content: "page" }] } },
+        });
+      });
+      await waitFor(() => rendered.result.current.replies[0]?.content === "page");
+      expect(ids()).toEqual(["known"]);
+      expect(rendered.result.current.replies[0].content).toBe("page");
+      expect(rendered.result.current.updatedReplies[0].content).toBe("page");
+      expect(rendered.result.current.bufferedReplies).toEqual([]);
+      expect(rendered.result.current.hasMore).toBe(false);
+      setNotifications([]);
+      await act(async () => {
+        await rendered.result.current.reset();
+      });
+      await waitFor(() => rendered.result.current.replies[0]?.content === "page");
+      expect(ids()).toEqual(["known"]);
+    });
+
+    test("inbox writes during validation do not stall a visible reply or restore a dismissed one", async () => {
+      const { accounts, activeAccountId } = accountsStore.getState();
+      const account = accounts[activeAccountId!];
+      const comment = { cid: "busy-root", depth: 0, updatedAt: 1, communityAddress: "busy.bso" };
+      const entry = (cid: string) => ({
+        cid,
+        parentCid: comment.cid,
+        postCid: comment.cid,
+        depth: 1,
+        communityAddress: comment.communityAddress,
+        timestamp: 2,
+        markedAsRead: false,
+      });
+      const visible = entry("visible");
+      const dismissed = entry("dismissed");
+      const inbox = (rows: any[]) =>
+        accountsStore.setState((state) => ({
+          accountsCommentsReplies: {
+            ...state.accountsCommentsReplies,
+            [account.id]: Object.fromEntries(rows.map((row) => [row.cid, row])),
+          },
+        }));
+      const first = Promise.withResolvers<void>();
+      const retry = Promise.withResolvers<void>();
+      const followUp = Promise.withResolvers<void>();
+      let validation = first;
+      const validating = vi.fn();
+      const validate = vi
+        .spyOn(account.pkc, "validateComment")
+        .mockImplementation(async (row: any) => {
+          if (row.parentCid !== comment.cid) return;
+          validating(validation, row.cid);
+          await validation.promise;
+        });
+      try {
+        act(() => inbox([visible, dismissed]));
+        rendered.rerender({ comment, sortType: "new", onlyIfCached: true });
+        await vi.waitFor(() => expect(validating).toHaveBeenCalledWith(first, dismissed.cid));
+        // Dismissal changes which rows are safe to display. The next pass must recheck.
+        act(() => inbox([{ ...visible }]));
+        validation = retry;
+        first.resolve();
+        await vi.waitFor(() => expect(validating).toHaveBeenCalledWith(retry, visible.cid));
+        expect(rendered.result.current.replies).toEqual([]);
+        // A read receipt and new activity on another thread must not discard this pass.
+        const unrelated = { ...entry("other"), parentCid: "elsewhere", postCid: "elsewhere" };
+        act(() => inbox([{ ...visible, markedAsRead: true }, unrelated]));
+        validation = followUp;
+        retry.resolve();
+        await vi.waitFor(() =>
+          expect(rendered.result.current.replies.map((row: any) => row.cid)).toEqual(["visible"]),
+        );
+      } finally {
+        first.resolve();
+        retry.resolve();
+        followUp.resolve();
+        validate.mockRestore();
+      }
+    });
+
+    test("only valid visible notifications for this account and parent enter the reply feed", async () => {
+      const { accounts, activeAccountId } = accountsStore.getState();
+      const account = accounts[activeAccountId!];
+      const comment = {
+        cid: "root",
+        depth: 0,
+        updatedAt: 1,
+        communityAddress: "visibility.bso",
+        communityPublicKey: "board",
+      };
+      const reply = {
+        parentCid: "root",
+        postCid: "root",
+        depth: 1,
+        communityAddress: comment.communityAddress,
+        timestamp: 2,
+        markedAsRead: false,
+      };
+      const validate = vi
+        .spyOn(account.pkc, "validateComment")
+        .mockImplementation(async (row: any) => {
+          if (row.cid === "invalid") throw Error("invalid signature");
+        });
+      try {
+        act(() => {
+          accountsStore.setState({
+            accounts: {
+              ...accounts,
+              [account.id]: {
+                ...account,
+                blockedAddresses: { blocked: true },
+                blockedCids: { hidden: true },
+              },
+            },
+            accountsCommentsReplies: {
+              [account.id]: {
+                invalid: { ...reply, cid: "invalid" },
+                sibling: { ...reply, cid: "sibling", parentCid: "other" },
+                wrongPost: { ...reply, cid: "wrongPost", postCid: "another-post" },
+                wrongDepth: { ...reply, cid: "wrongDepth", depth: 3 },
+                foreign: { ...reply, cid: "foreign", communityAddress: "other.bso" },
+                wrongKey: { ...reply, cid: "wrongKey", communityPublicKey: "other-board" },
+                blocked: { ...reply, cid: "blocked", author: { publicKey: "blocked" } },
+                hidden: { ...reply, cid: "hidden" },
+                dismissed: { ...reply, cid: "dismissed" },
+                pending: { ...reply, cid: "pending", pendingApproval: true },
+                filtered: { ...reply, cid: "filtered" },
+                valid: { ...reply, cid: "valid" },
+              },
+              other: { private: { ...reply, cid: "private" } },
+            },
+            accountsDeletedNotifications: { [account.id]: { dismissed: true } },
+          });
+        });
+        rendered.rerender({
+          comment,
+          sortType: "new",
+          filter: { key: "skip-filtered", filter: (row: any) => row.cid !== "filtered" },
+        });
+        await waitFor(() => rendered.result.current.replies.length > 0);
+        expect(rendered.result.current.replies.map((row: any) => row.cid)).toEqual(["valid"]);
+        expect(rendered.result.current.bufferedReplies).toEqual([]);
+        expect(validate).toHaveBeenCalledWith(expect.objectContaining({ cid: "invalid" }), {
+          validateReplies: false,
+        });
+        act(() => {
+          accountsStore.setState({
+            accounts: {
+              ...accounts,
+              [account.id]: {
+                ...account,
+                blockedCids: { valid: true, hidden: true },
+                blockedAddresses: { blocked: true },
+              },
+            },
+          });
+        });
+        await waitFor(() => !rendered.result.current.replies.length);
+        expect(rendered.result.current.updatedReplies).toEqual([]);
+      } finally {
+        validate.mockRestore();
+      }
+    });
+
     test("optimistically includes the active account vote in reply counts", async () => {
       rendered.rerender({ commentCid: "comment cid 1" });
       await waitFor(() => rendered.result.current.replies.length > 0);
@@ -1851,7 +2069,7 @@ describe("replies", () => {
       expect(rendered.result.current.repliesDepth2.replies.length).toBe(2);
       expect(rendered.result.current.repliesDepth2.bufferedReplies.length).toBe(0);
 
-      // with streamPage: false
+      // with streamPage: true
       rendered.rerender({
         commentCid: "comment cid 2",
         sortType: "best",
@@ -1873,7 +2091,7 @@ describe("replies", () => {
       Comment.prototype.simulateUpdateEvent = simulateUpdateEvent;
     });
 
-    test("new nested replies (with no nested replies initially) are not automatically added to feed, loadMore must be called", async () => {
+    test("an empty nested list fills on the first arrival unless streaming is disabled", async () => {
       const simulateUpdateEvent = Comment.prototype.simulateUpdateEvent;
       Comment.prototype.simulateUpdateEvent = async function () {
         this.updatedAt = Math.floor(Date.now() / 1000);
@@ -1914,7 +2132,12 @@ describe("replies", () => {
         }, 200);
       };
 
-      rendered.rerender({ commentCid: "comment cid 1", sortType: "best", flat: false });
+      rendered.rerender({
+        commentCid: "comment cid 1",
+        sortType: "best",
+        flat: false,
+        streamPage: false,
+      });
       await waitFor(() => rendered.result.current.repliesDepth1.replies.length > 0);
       expect(rendered.result.current.repliesDepth1.replies.length).toBe(1);
       expect(rendered.result.current.repliesDepth2.replies.length).toBe(0);
@@ -1937,12 +2160,11 @@ describe("replies", () => {
       expect(rendered.result.current.repliesDepth2.replies.length).toBe(1);
       expect(rendered.result.current.repliesDepth2.bufferedReplies.length).toBe(0);
 
-      // with streamPage: false
+      // no explicit streaming preference
       rendered.rerender({
         commentCid: "comment cid 2",
         sortType: "best",
         flat: false,
-        streamPage: true,
       });
       await waitFor(() => rendered.result.current.repliesDepth1.replies.length > 0);
       expect(rendered.result.current.repliesDepth1.replies.length).toBe(1);

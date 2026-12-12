@@ -51,7 +51,7 @@ export default defineConfig({
     server: { deps: { inline: true } },
   },
   optimizeDeps: {
-    include: ["react-dom/client"],
+    include: ["react-dom/client", "multiformats/cid"],
   },
   define: {
     localStorageDebug: JSON.stringify(process.env.DEBUG || ""),

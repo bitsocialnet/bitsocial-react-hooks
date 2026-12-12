@@ -10,11 +10,20 @@ import { Comment, Comments, Account } from "../../types";
 import utils from "../../lib/utils";
 import createStore from "zustand";
 import accountsStore from "../accounts";
+import {
+  getCurrentAccount,
+  isClientRetired,
+  onClientRetired,
+  retainClient,
+  withClient,
+} from "../accounts/client-lifecycle";
 import repliesPagesStore from "../replies-pages";
 import { normalizeCommentCommunityAddress } from "../../lib/pkc-compat";
 
 let pkcGetCommentPending: { [key: string]: boolean } = {};
 const liveComments: { [commentCid: string]: Comment } = {};
+const commentClients = new WeakMap<Comment, { client: any; release: () => void }>();
+const retiredDuringRefresh = Symbol("retiredDuringRefresh");
 const liveCommentPromises: { [commentCid: string]: Promise<Comment> | undefined } = {};
 // settles when every comment.stop() in progress for the CID has returned
 const liveCommentStops: { [commentCid: string]: Promise<void> | undefined } = {};
@@ -111,6 +120,9 @@ const mergeCommentData = (
 const releaseLiveComment = (commentCid: string, comment?: Comment) => {
   const liveComment = comment || liveComments[commentCid];
   if (liveComment) {
+    commentClients.get(liveComment)?.release();
+    commentClients.delete(liveComment);
+    trackedListeners.delete(liveComment);
     const listenerIndex = listeners.indexOf(liveComment);
     if (listenerIndex !== -1) {
       listeners.splice(listenerIndex, 1);
@@ -165,26 +177,29 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
     });
   };
 
-  const persistComment = async (commentCid: string, nextComment: Comment) => {
-    const normalizedComment = normalizeCommentCommunityAddress(utils.clone(nextComment)) as Comment;
+  const persistComment = async (commentCid: string, snapshot: Comment) => {
     // Store the update before the database write. pkc-js emits "updatingstatechange" right after
     // "update", so waiting on the write would let "succeeded" land on a CID-only entry, and a
     // frozen useComment would settle on that empty shell.
     setState((state: CommentsState) => ({
-      comments: { ...state.comments, [commentCid]: normalizedComment },
+      comments: { ...state.comments, [commentCid]: snapshot },
     }));
 
-    // add comment replies pages to repliesPagesStore so they can be used in useComment
-    repliesPagesStore.getState().addRepliesPageCommentsToStore(nextComment);
+    // The page store retains child objects by reference. Isolate only the preloaded
+    // pages from the snapshot already taken at the live update boundary.
+    const pages = snapshot.replies?.pages;
+    repliesPagesStore.getState().addRepliesPageCommentsToStore({
+      cid: snapshot.cid,
+      communityPublicKey: snapshot.communityPublicKey,
+      replies: pages && typeof pages === "object" ? { pages: utils.clone(pages) } : undefined,
+    });
 
-    await commentsDatabase.setItem(commentCid, normalizedComment);
+    await commentsDatabase.setItem(commentCid, snapshot);
     withLogTags(log, {
       cid: commentCid,
-      publicKey: normalizedComment.communityPublicKey,
-      parentCid: normalizedComment.parentCid,
-    })("commentsStore comment update", { commentCid, updatedAt: normalizedComment.updatedAt });
-
-    return normalizedComment;
+      publicKey: snapshot.communityPublicKey,
+      parentCid: snapshot.parentCid,
+    })("commentsStore comment update", { commentCid, updatedAt: snapshot.updatedAt });
   };
 
   const clearCommentUpdateFollowup = (commentCid: string) => {
@@ -229,10 +244,10 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
     });
   };
 
-  const stopLiveComment = async (commentCid: string, comment?: Comment) => {
+  const stopLiveComment = async (commentCid: string, comment?: Comment, replacing = false) => {
     clearCommentUpdateFollowup(commentCid);
     // a stopped comment gets no further update from this cycle
-    endOpeningUpdate(commentCid);
+    if (!replacing) endOpeningUpdate(commentCid);
     const liveComment = comment || liveComments[commentCid];
     if (typeof liveComment?.stop !== "function") {
       return;
@@ -335,7 +350,11 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
     Boolean(oneShotUpdateConsumersLeft[commentCid]) &&
     !hasOneShotUpdateConsumers(commentCid);
 
-  const initializeComment = (commentCid: string, comment: Comment, account: Account) => {
+  const initializeComment = (commentCid: string, comment: Comment, client: Account["pkc"]) => {
+    if (!trackedListeners.has(comment)) {
+      trackedListeners.add(comment);
+      listeners.push(comment);
+    }
     if (initializedComments.has(comment as object)) {
       liveComments[commentCid] = comment;
       return;
@@ -344,19 +363,25 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
     liveComments[commentCid] = comment;
 
     comment?.on?.("update", async (updatedComment: Comment) => {
+      // A released one-shot comment can be updated again by another caller. Keep its
+      // cache current without accepting an old client's data or settling a new loop.
+      const live = liveComments[commentCid];
+      const stored = getState().comments[commentCid];
+      if (isClientRetired(client) || (live && live !== comment)) return;
+      if (!live && (!stored || (updatedComment.updatedAt ?? 0) < (stored.updatedAt ?? 0))) return;
       updatedComment = normalizeCommentCommunityAddress(utils.clone(updatedComment)) as Comment;
       // A newer CommentUpdate ends the opening update, also for a reply whose cycle pkc-js never
       // ends. pkc-js emits "update" for other changes too, like a resolved author name.
-      const isNewerCommentUpdate =
-        (updatedComment.updatedAt ?? 0) > (getState().comments[commentCid]?.updatedAt ?? 0);
+      const isNewerCommentUpdate = (updatedComment.updatedAt ?? 0) > (stored?.updatedAt ?? 0);
       const persisted = persistComment(commentCid, updatedComment);
-      if (isNewerCommentUpdate) {
+      if (isNewerCommentUpdate && liveComments[commentCid] === comment) {
         endOpeningUpdate(commentCid);
       }
       await persisted;
     });
 
     comment?.on?.("updatingstatechange", (updatingState: string) => {
+      if (liveComments[commentCid] !== comment) return;
       setState((state: CommentsState) => ({
         comments: {
           ...state.comments,
@@ -404,6 +429,7 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
     });
 
     comment?.on?.("error", (error: Error) => {
+      if (liveComments[commentCid] !== comment) return;
       commentUpdateAttemptFailed[commentCid] = true;
       addCommentError(commentCid, error);
     });
@@ -412,6 +438,7 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
     utils.clientsOnStateChange(
       comment?.clients,
       (clientState: string, clientType: string, clientUrl: string, chainTicker?: string) => {
+        if (liveComments[commentCid] !== comment) return;
         setState((state: CommentsState) => {
           // make sure not undefined, sometimes happens in e2e tests
           if (!state.comments[commentCid]) {
@@ -441,26 +468,24 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
     // if comment.timestamp isn't defined, it means the next update will contain the timestamp and author
     // which is used in addCidToAccountComment
     if (!comment?.timestamp) {
-      comment?.once?.("update", () =>
-        accountsStore
-          .getState()
-          .accountsActionsInternal.addCidToAccountComment(comment)
-          .catch((error: any) =>
-            withLogTags(log, {
-              cid: comment?.cid,
-              parentCid: comment?.parentCid,
-              publicKey: comment?.communityPublicKey,
-            }).error("accountsActionsInternal.addCidToAccountComment error", {
-              commentCid: comment.cid,
-              errorCode: getLogErrorCode(error),
-            }),
-          ),
+      comment?.once?.(
+        "update",
+        () =>
+          liveComments[commentCid] === comment &&
+          accountsStore
+            .getState()
+            .accountsActionsInternal.addCidToAccountComment(comment)
+            .catch((error: any) =>
+              withLogTags(log, {
+                cid: comment?.cid,
+                parentCid: comment?.parentCid,
+                publicKey: comment?.communityPublicKey,
+              }).error("accountsActionsInternal.addCidToAccountComment error", {
+                commentCid: comment.cid,
+                errorCode: getLogErrorCode(error),
+              }),
+            ),
       );
-    }
-
-    if (!trackedListeners.has(comment as object)) {
-      trackedListeners.add(comment as object);
-      listeners.push(comment);
     }
   };
 
@@ -493,11 +518,59 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
       const cachedCommentData = options?.cacheChecked
         ? undefined
         : await readCachedComment(commentCid);
-      const liveComment = normalizeCommentCommunityAddress(
-        await createCommentSeededFromCache(commentCid, account, cachedCommentData, commentData),
-      ) as Comment;
-      initializeComment(commentCid, liveComment, account);
-      return liveComment;
+      // A settings change can replace the owner while createComment is awaiting the client.
+      // Do not start the old instance or leave future subscribers attached to it.
+      while (true) {
+        const owner = getCurrentAccount(account);
+        if (!owner) throw Error("comment client was retired");
+        const client = owner.pkc;
+        const release = retainClient(client);
+        let adopted = false;
+        try {
+          const comment = normalizeCommentCommunityAddress(
+            await createCommentSeededFromCache(commentCid, owner, cachedCommentData, commentData),
+          ) as Comment;
+          if (getCurrentAccount(owner)?.pkc !== client) continue;
+          initializeComment(commentCid, comment, client);
+          const unwatch = onClientRetired(client, (replacement) => {
+            if (liveComments[commentCid] !== comment) return;
+            // Prevent the old instance's stop events from settling the next cycle.
+            delete liveComments[commentCid];
+            const stopped =
+              liveCommentStops[commentCid] || stopLiveComment(commentCid, comment, true);
+            void stopped.then(() => {
+              comment.removeAllListeners?.();
+              initializedComments.delete(comment);
+              releaseLiveComment(commentCid, comment);
+            });
+            if (!replacement) {
+              endOpeningUpdate(commentCid);
+              return;
+            }
+            // refreshComment restarts its own waiter. A shared loop or pending opening
+            // update has to be explicitly restarted even if no hook re-renders.
+            if (
+              !hasCommentAutoUpdateSubscribers(commentCid) &&
+              !getState().openingUpdatesPending[commentCid]
+            )
+              return;
+            void restartComment(commentCid, replacement);
+          });
+          commentClients.set(comment, {
+            client,
+            release: () => {
+              unwatch();
+              release();
+            },
+          });
+          adopted = true;
+          return comment;
+        } catch (error) {
+          if (getCurrentAccount(owner)?.pkc === client) throw error;
+        } finally {
+          if (!adopted) release();
+        }
+      }
     })();
     liveCommentPromises[commentCid] = liveCommentPromise;
 
@@ -515,6 +588,7 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
     comment: Comment,
     options?: { stopAfterNextUpdate?: boolean },
   ) => {
+    if (liveComments[commentCid] !== comment) return;
     if (options?.stopAfterNextUpdate) {
       stopCommentAfterNextUpdate[commentCid] = true;
     } else {
@@ -522,9 +596,11 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
     }
 
     // Resolves whether update() started or attached to an update loop.
-    return comment?.update?.().then(
-      () => true,
+    if (typeof comment.update !== "function") return;
+    return withClient(commentClients.get(comment)?.client, () => comment.update()).then(
+      () => liveComments[commentCid] === comment,
       (error: unknown) => {
+        if (liveComments[commentCid] !== comment) return false;
         const updateError = handleCommentUpdateError(commentCid, comment, error);
         withLogTags(log, { cid: commentCid, publicKey: comment?.communityPublicKey }).trace(
           "comment.update error",
@@ -542,6 +618,35 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
     (comment.updatingState === "succeeded" ||
       isUnchangedUpdateCycleEnd(comment.updatingState, commentCid, comment)) &&
     !shouldWaitForSparseCommentFollowup(commentCid, comment);
+
+  const requestOpeningUpdate = (commentCid: string, comment: Comment) => {
+    void requestCommentUpdate(commentCid, comment, { stopAfterNextUpdate: true })?.then(
+      (updateStarted: boolean) => {
+        if (updateStarted && isJoinedUpdateCycleSettled(commentCid, comment)) {
+          maybeStopCommentAfterOneShotUpdate(commentCid, comment);
+          endOpeningUpdate(commentCid);
+        }
+      },
+    );
+  };
+
+  const restartComment = async (commentCid: string, replacement: Account) => {
+    try {
+      const comment = await ensureLiveComment(
+        commentCid,
+        replacement,
+        getState().comments[commentCid],
+      );
+      if (hasCommentAutoUpdateSubscribers(commentCid)) requestCommentUpdate(commentCid, comment);
+      else if (getState().openingUpdatesPending[commentCid])
+        requestOpeningUpdate(commentCid, comment);
+      else if (!pendingRefreshes[commentCid]) maybeReleaseStoppedLiveComment(commentCid, comment);
+    } catch (error) {
+      endOpeningUpdate(commentCid);
+      addCommentError(commentCid, toCommentUpdateError(error));
+      setLoadFailed(commentCid);
+    }
+  };
 
   // Waits for the update cycle that startUpdate() begins or joins. pkc-js runs one update loop
   // per CID: when another instance already updates this comment (for example the account's own
@@ -593,11 +698,23 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
         reject(error);
       };
 
+      let unwatch: (() => void) | undefined;
       const cleanup = () => {
+        unwatch?.();
         removeCommentListener(comment, "updatingstatechange", onUpdatingStateChange);
         removeCommentListener(comment, "error", onError);
       };
 
+      const binding = commentClients.get(comment);
+      if (!binding || liveComments[commentCid] !== comment) {
+        reject(retiredDuringRefresh);
+        return;
+      }
+      unwatch = onClientRetired(binding.client, () => {
+        settled = true;
+        cleanup();
+        reject(retiredDuringRefresh);
+      });
       comment?.on?.("updatingstatechange", onUpdatingStateChange);
       comment?.on?.("error", onError);
 
@@ -632,7 +749,11 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
 
       try {
         // try to find comment in database
-        comment = await getCommentFromDatabase(commentCid, account, commentData);
+        const owner = getCurrentAccount(account);
+        if (!owner) throw Error("comment client was retired");
+        comment = await withClient(owner.pkc, () =>
+          getCommentFromDatabase(commentCid, owner, commentData),
+        );
 
         if (!comment) {
           comment = await ensureLiveComment(commentCid, account, commentData, {
@@ -665,17 +786,12 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
           );
         }
 
-        if (comment) {
-          const liveComment = comment;
-          void requestCommentUpdate(commentCid, liveComment, { stopAfterNextUpdate: true })?.then(
-            (updateStarted: boolean) => {
-              if (updateStarted && isJoinedUpdateCycleSettled(commentCid, liveComment)) {
-                maybeStopCommentAfterOneShotUpdate(commentCid, liveComment);
-                endOpeningUpdate(commentCid);
-              }
-            },
-          );
+        // A handoff can occur after ensureLiveComment returns and before the store
+        // marks the opening update pending. In that case the old loop has already left.
+        if (comment && liveComments[commentCid] !== comment) {
+          comment = await ensureLiveComment(commentCid, account, getState().comments[commentCid]);
         }
+        if (comment) requestOpeningUpdate(commentCid, comment);
       } catch (e: any) {
         endOpeningUpdate(commentCid);
         addCommentError(commentCid, e);
@@ -780,27 +896,33 @@ const commentsStore = createStore<CommentsState>((setState: Function, getState: 
       // a new refresh wants its whole cycle, so earlier refreshes wait for the cycle end again too
       delete refreshesOutlivedSubscribers[commentCid];
       try {
-        const storedComment = getState().comments[commentCid];
-        const liveComment = await ensureLiveComment(
-          commentCid,
-          account,
-          mergeCommentData(commentCid, storedComment, commentData),
-        );
+        while (true) {
+          const storedComment = getState().comments[commentCid];
+          const liveComment = await ensureLiveComment(
+            commentCid,
+            account,
+            mergeCommentData(commentCid, storedComment, commentData),
+          );
 
-        if (
-          !hasCommentAutoUpdateSubscribers(commentCid) &&
-          liveComment?.updatingState !== "stopped"
-        ) {
-          await stopLiveComment(commentCid, liveComment);
+          if (
+            !hasCommentAutoUpdateSubscribers(commentCid) &&
+            liveComment?.updatingState !== "stopped"
+          ) {
+            await stopLiveComment(commentCid, liveComment);
+          }
+          // another stop may have begun meanwhile, e.g. when the update requested on open ended
+          await waitForLiveCommentStops(commentCid);
+
+          try {
+            return await waitForCommentUpdateCycle(commentCid, liveComment, () =>
+              requestCommentUpdate(commentCid, liveComment, {
+                stopAfterNextUpdate: !hasCommentAutoUpdateSubscribers(commentCid),
+              }),
+            );
+          } catch (error) {
+            if (error !== retiredDuringRefresh) throw error;
+          }
         }
-        // another stop may have begun meanwhile, e.g. when the update requested on open ended
-        await waitForLiveCommentStops(commentCid);
-
-        return await waitForCommentUpdateCycle(commentCid, liveComment, () =>
-          requestCommentUpdate(commentCid, liveComment, {
-            stopAfterNextUpdate: !hasCommentAutoUpdateSubscribers(commentCid),
-          }),
-        );
       } finally {
         const remainingRefreshes = (pendingRefreshes[commentCid] || 0) - 1;
         if (remainingRefreshes > 0) {
@@ -925,6 +1047,10 @@ export const resetCommentsStore = async () => {
           await listener.stop();
         }
       } catch {}
+      commentClients.get(listener)?.release();
+      commentClients.delete(listener);
+      initializedComments.delete(listener);
+      trackedListeners.delete(listener);
       listener?.removeAllListeners?.();
     }),
   );

@@ -2,6 +2,8 @@ import { authorIsBlocked } from "../../lib/author-identity";
 import assert from "../../lib/assert";
 import type {
   Account,
+  AccountComment,
+  AccountKarma,
   AccountsCommentsReplies,
   AccountCommentsReplies,
   AccountDeletedNotifications,
@@ -301,7 +303,7 @@ const useAccountCalculatedProperties = (
 };
 
 export const useAccountWithCalculatedProperties = (
-  account?: Accounts,
+  account?: Account,
   accountComments?: AccountComments,
   accountCommentsReplies?: AccountCommentsReplies,
   accountDeletedNotifications?: AccountDeletedNotifications,
@@ -356,7 +358,7 @@ export const useAccountsWithCalculatedProperties = (
         accountsComments[accountId],
         accountsNotifications[accountId],
       );
-      const account = { ...accounts[accountId], ...accountCalculatedProperties };
+      const account: Account = { ...accounts[accountId], ...accountCalculatedProperties };
       if (account.author) {
         const shortAddr = accountsShortAuthorAddresses[accountId];
         if (shortAddr !== undefined || !account.author.shortAddress) {
@@ -369,45 +371,48 @@ export const useAccountsWithCalculatedProperties = (
   }, [accounts, accountsComments, accountsNotifications, accountsShortAuthorAddresses]);
 };
 
+const emptyKarma = (): AccountKarma => ({
+  replyUpvoteCount: 0,
+  replyDownvoteCount: 0,
+  replyScore: 0,
+  postUpvoteCount: 0,
+  postDownvoteCount: 0,
+  postScore: 0,
+  upvoteCount: 0,
+  downvoteCount: 0,
+  score: 0,
+});
+
+const addCommentKarma = (karma: AccountKarma, comment: AccountComment) => {
+  const up = comment.upvoteCount || 0;
+  const down = comment.downvoteCount || 0;
+  if (comment.parentCid) {
+    karma.replyUpvoteCount += up;
+    karma.replyDownvoteCount += down;
+    karma.replyScore += up - down;
+  } else {
+    karma.postUpvoteCount += up;
+    karma.postDownvoteCount += down;
+    karma.postScore += up - down;
+  }
+  karma.upvoteCount += up;
+  karma.downvoteCount += down;
+  karma.score += up - down;
+};
+
 const getAccountCalculatedPropertiesNoCache = (
   accountComments?: AccountComments,
   notifications?: Notification[],
 ) => {
-  const accountCalculatedProperties: any = {};
-
-  // add karma
-  const karma = {
-    replyUpvoteCount: 0,
-    replyDownvoteCount: 0,
-    replyScore: 0,
-    postUpvoteCount: 0,
-    postDownvoteCount: 0,
-    postScore: 0,
-    upvoteCount: 0,
-    downvoteCount: 0,
-    score: 0,
-  };
-  const comments = accountComments ?? [];
-  for (const comment of comments) {
-    if (comment.parentCid && comment.upvoteCount) {
-      karma.replyUpvoteCount += comment.upvoteCount;
-    }
-    if (comment.parentCid && comment.downvoteCount) {
-      karma.replyDownvoteCount += comment.downvoteCount;
-    }
-    if (!comment.parentCid && comment.upvoteCount) {
-      karma.postUpvoteCount += comment.upvoteCount;
-    }
-    if (!comment.parentCid && comment.downvoteCount) {
-      karma.postDownvoteCount += comment.downvoteCount;
+  const karma = emptyKarma();
+  const karmaByCommunity: Record<string, AccountKarma> = Object.create(null);
+  for (const comment of accountComments ?? []) {
+    addCommentKarma(karma, comment);
+    const address = comment.communityAddress;
+    if (typeof address === "string" && address) {
+      addCommentKarma((karmaByCommunity[address] ??= emptyKarma()), comment);
     }
   }
-  karma.replyScore = karma.replyUpvoteCount - karma.replyDownvoteCount;
-  karma.postScore = karma.postUpvoteCount - karma.postDownvoteCount;
-  karma.upvoteCount = karma.replyUpvoteCount + karma.postUpvoteCount;
-  karma.downvoteCount = karma.replyDownvoteCount + karma.postDownvoteCount;
-  karma.score = karma.upvoteCount - karma.downvoteCount;
-  accountCalculatedProperties.karma = karma;
 
   // add unreadNotificationCount
   let unreadNotificationCount = 0;
@@ -417,9 +422,7 @@ const getAccountCalculatedPropertiesNoCache = (
       unreadNotificationCount++;
     }
   }
-  accountCalculatedProperties.unreadNotificationCount = unreadNotificationCount;
-
-  return accountCalculatedProperties;
+  return { karma, karmaByCommunity, unreadNotificationCount };
 };
 const getAccountCalculatedProperties = memoize(getAccountCalculatedPropertiesNoCache, { max: 100 });
 

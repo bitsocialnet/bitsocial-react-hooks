@@ -7,6 +7,7 @@ import {
   getSortTypeFromComment,
   getUpdatedFeeds,
 } from "./utils";
+import { getNotificationReplies } from "./notification-replies";
 import accountsStore from "../accounts";
 import { commentIsValid } from "../../lib/utils";
 
@@ -15,6 +16,45 @@ const mockAccountId = "mock-account";
 describe("replies utils", () => {
   describe("getFilteredSortedFeeds preloaded-page branches", () => {
     const mockAccountId = "mock-account";
+
+    test("flat feeds include only notification descendants of known parents and keep the page copy", () => {
+      const root = { cid: "thread", communityAddress: "sub", depth: 0 };
+      const child = {
+        cid: "child",
+        parentCid: root.cid,
+        postCid: root.cid,
+        communityAddress: root.communityAddress,
+        timestamp: 1,
+        depth: 1,
+      };
+      const nested = { ...child, cid: "nested", parentCid: child.cid, depth: 2, timestamp: 2 };
+      const inbox = new Map([
+        [
+          mockAccountId,
+          new Map([
+            [root.cid, [{ ...child, content: "duplicate" }]],
+            [child.cid, [nested]],
+            ["sibling", [{ ...nested, cid: "other", parentCid: "sibling" }]],
+          ]),
+        ],
+      ]);
+      const options = { accountId: mockAccountId, commentCid: root.cid, sortType: "new" };
+      const feeds = getFilteredSortedFeeds(
+        {
+          direct: options,
+          flat: { ...options, flat: true },
+          missing: { ...options, sortType: "unavailable" },
+        },
+        { thread: { ...root, replies: { pages: { new: { comments: [child] } } } } },
+        {},
+        {},
+        {},
+        inbox,
+      );
+      expect(feeds.direct).toEqual([child]);
+      expect(feeds.flat).toEqual([nested, child]);
+      expect(feeds.missing).toEqual([]);
+    });
 
     test("uses preloaded replies when comment.replies.pages[sortType].comments exists", () => {
       const feedName = "feed1";
@@ -1460,6 +1500,47 @@ describe("replies utils", () => {
   });
 
   describe("getUpdatedFeeds", () => {
+    test("dismissing a notification replaces it with the next reply on a full page", async () => {
+      const feeds = { feed: { accountId: mockAccountId, commentCid: "post", sortType: "new" } };
+      const accounts = { [mockAccountId]: { pkc: { validateComment: async () => true } } };
+      const first = { cid: "first", parentCid: "post", communityAddress: "sub", timestamp: 10 };
+      const second = { ...first, cid: "second", timestamp: 9 };
+      const notifications = await getNotificationReplies(feeds, {}, {
+        accounts,
+        accountsCommentsReplies: { [mockAccountId]: { first, second } },
+      } as any);
+      const [dismissed, next] = notifications.get(mockAccountId)!.get("post")!;
+      const result = await getUpdatedFeeds(
+        feeds,
+        { feed: [next] },
+        { feed: [dismissed] },
+        { feed: [next] },
+        accounts,
+      );
+      expect(result.feed).toEqual([next]);
+    });
+
+    test("dismissing another notification does not roll back an updated page reply", async () => {
+      const feeds = { feed: { accountId: mockAccountId, commentCid: "post", sortType: "new" } };
+      const accounts = { [mockAccountId]: { pkc: { validateComment: async () => true } } };
+      const inbox = { cid: "notice", parentCid: "post", communityAddress: "sub", timestamp: 10 };
+      const notifications = await getNotificationReplies(feeds, {}, {
+        accounts,
+        accountsCommentsReplies: { [mockAccountId]: { notice: inbox } },
+      } as any);
+      const notice = notifications.get(mockAccountId)!.get("post")![0];
+      const page = { ...inbox, cid: "page", updatedAt: 11 };
+      const updated = { ...page, updatedAt: 12 };
+      const result = await getUpdatedFeeds(
+        feeds,
+        { feed: [updated] },
+        { feed: [notice, updated] },
+        { feed: [page] },
+        accounts,
+      );
+      expect(result.feed).toEqual([updated]);
+    });
+
     test("sets newUpdatedFeeds when feed not in updatedFeeds but in loadedFeeds", async () => {
       const feedName = "new-feed";
       const feedsOptions = {

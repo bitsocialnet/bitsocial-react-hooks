@@ -116,20 +116,35 @@ useAccountVotes({filter?: AccountPublicationsFilter, vote?: number, commentCid?:
 useAccountVote({commentCid: string}): Vote // know if you already voted on some comment
 useAccountEdits({filer: AccountPublicationsFilter}):  {accountEdits: AccountEdit[]}
 useAccountCommunities(): {accountCommunities: {[communityAddress: string]: AccountCommunity}, onlyIfCached?: boolean}
-useAccounts(): Account[]
+useAccounts(): {accounts: Account[]}
 useNotifications(): {notifications: Notification[], markAsRead: (notification?: Notification | string) => Promise<void>, markAsUnread: (notification: Notification | string) => Promise<void>, deleteNotification: (notification: Notification | string) => Promise<void>, deleteAllNotifications: () => Promise<void>}
 ```
+
+For the active account or any entry in `useAccounts().accounts`, `account.karmaByCommunity?.[communityAddress]` has the same counts and scores as `account.karma`. Each `AccountKarma` includes `upvoteCount`, `downvoteCount`, and `score` (upvotes minus downvotes), plus the corresponding post and reply fields such as `postUpvoteCount` and `replyScore`.
+
+Both calculations use the latest local vote counts for each account comment, including replies identified by `parentCid`. Missing counts contribute zero. A comment without a recorded address contributes only to the total. Different recorded addresses stay separate even if they refer to the same community. Omit the derived breakdown from editable account settings. A missing entry means there is no local history for that address.
 
 #### Comments Hooks
 
 ```
 useComment({commentCid: string, community?: CommunityIdentifier, initialComment?: Comment, onlyIfCached?: boolean, autoUpdate?: boolean}): Comment & {refresh: Function}
 useCrosspost({crosspost: Crosspost, autoUpdate?: boolean}): Comment & {isCommunityVerified: boolean, refresh: Function}
-useReplies({comment: Comment, onlyIfCached?: boolean, sortType?: string, flat?: boolean, repliesPerPage?: number, filter?: CommentsFilter, accountComments?: {newerThan: number, append?: boolean, limit?: number}}): {replies: Comment[], hasMore: boolean, loadMore: function, reset: function, updatedReplies: Comment[], bufferedReplies: Comment[], sortTypeUnavailable: boolean}
+useReplies({comment: Comment, onlyIfCached?: boolean, streamPage?: boolean, sortType?: string, flat?: boolean, repliesPerPage?: number, filter?: CommentsFilter, accountComments?: {newerThan: number, append?: boolean, limit?: number}}): {replies: Comment[], hasMore: boolean, loadMore: function, reset: function, updatedReplies: Comment[], bufferedReplies: Comment[], sortTypeUnavailable: boolean}
 useComments({commentCids: string[], onlyIfCached?: boolean, autoUpdate?: boolean}): {comments: Comment[], refresh: Function}
-useEditedComment({comment: Comment}): {editedComment: Comment | undefined}
+useEditedComment({comment: Comment}): {state: string, editedComment: Comment | undefined}
+useCommentMedia({comment?: Comment}): CommentMedia
+getCommentMedia(comment?: Comment): CommentMedia
 useValidateComment({comment: Comment, validateReplies?: boolean}): {valid: boolean}
 ```
+
+Use `useCommentMedia({ comment })` in a component or `getCommentMedia(comment)` in a formatter. Both return `{ mediaType, mediaUrl, thumbnailUrl }` for the primary link. The hook reuses the result while the link, HTML tag hint and thumbnail are unchanged. Neither API fetches a URL or creates a provider thumbnail.
+
+- HTTP, HTTPS and IPFS links with a valid CID host for IPFS are supported. Missing, malformed or unsupported links leave both `mediaType` and `mediaUrl` undefined. A valid `thumbnailUrl` can still be present.
+- The tag hint and file path identify `image`, `gif`, `video` or `audio`. Other valid links, including SVG files, are classified as `webpage`. SVG thumbnails are omitted. Apply your own display and embed policies before loading any URL.
+
+`useReplies` includes validated replies known to the selected account through notifications, even before the community page arrives. When that page loads, its copy replaces the inbox copy by CID. Dismissing a notification removes the inbox copy. A page can still contain the reply. On a nested list, omitting `streamPage` allows the first replies to fill an empty list. Once replies are visible, show `bufferedReplies.length` and call `loadMore()` for later arrivals. Pass `false` to keep an initially empty nested list stable or `true` to keep filling the page. Top-level and flat lists keep streaming.
+
+`useEditedComment` combines pending property values across edits. `editedComment.edit` describes the latest applicable author publication, with the last submitted edit winning a timestamp tie. The optimistic metadata carries no signature. Moderation alone does not create an author edit. `editedComment.original` preserves the supplied original, falls back to the raw published comment, or snapshots the unedited fields. If an already edited comment lacks either source, the original stays unknown. An unconfirmed field stops overriding the comment 20 minutes after the edit timestamp, even if no update arrives. A later matching update can still confirm it.
 
 `useComment().state` is `failed` when the comment's last load failed and nothing loaded since: `pkc-js` reported `failed` for a non-retriable error such as an invalid signature, `comment.update()` rejected, or the comment could not be created, for example because `pkc.createComment` threw. It stays `failed` through the `stopped` that follows when the failed comment is stopped, and while `pkc-js` retries a failed CommentUpdate at the community's next update, until a load succeeds. A comment that already has a CommentUpdate (`updatedAt`) stays `succeeded` when a later update fails, and a comment published less than 5 minutes ago is `failed` instead of `succeeded` when its load failed. The account's own published comment, shown from the account (it has an `index`), never becomes `failed` from a failed load, because `failed` with an `index` means its publication failed. Retriable errors, such as a gateway timeout, keep the loading state and only add to `errors`. `useComments().state` is `failed` once none of its comments is still loading and at least one failed; `error` and `errors` then hold the errors of the comments that failed, and stay empty otherwise.
 
@@ -192,11 +207,13 @@ restarts only when one of these hooks mounts, and `useFeed().reset()` fetches a 
 #### Authors Hooks
 
 ```
-useAuthor({authorAddress: string, commentCid: string}): {author: Author | undefined}
+useAuthor({authorAddress: string, commentCid: string}): {author: Author | undefined, knownCommunityRoles: KnownCommunityRole[]}
 useAuthorAddress({comment: Comment}): {authorAddress: string | undefined, shortAuthorAddress: string | undefined, authorAddressChanged: boolean}
 useAuthorComments({authorAddress: string, commentCid: string, filter?: CommentsFilter}): {authorComments: Comment[], hasMore: boolean, loadMore: Promise<void>}
 useResolvedAuthorAddress({author?: Author, cache?: boolean}): {resolvedAddress: string | undefined, nameResolver: NameResolverInfo | undefined} // supports .bso names; use {cache: false} when checking the user's own author address
 ```
+
+`knownCommunityRoles` lists `{ communityAddress, communityPublicKey?, role }` for cached communities matching the verified author key or name. A role is `owner`, `admin` or `moderator`. The newest cached record for a community wins. The role lookup starts no requests. An empty list means no roles are known here. Never use this partial list to grant permissions.
 
 ##### Legacy NFT avatar APIs
 
@@ -254,6 +271,8 @@ useExportCommunity(options?: UseExportCommunityOptions): {
 ```
 
 Each `publishComment()`, `publishVote()`, `publishCommentEdit()`, `publishCommentModeration()` or `publishCommunityEdit()` call starts a new result: the previous publication's `challenge`, `challengeVerification`, `publishChallengeAnswers`, `state`, `error` and `errors` are cleared, and `state` becomes `"failed"` if the call rejects before anything is published, for example because the community's challenge settings don't load. When a failed challenge answer makes the publication publish again automatically, its new `challenge` clears the failed `challengeVerification`. If `usePublishComment` or `usePublishVote` publishes again before its previous publication finished, only the newest publication updates the result and `abandonPublish()` abandons the newest one; `usePublishComment` also passes `onChallenge` a third argument that abandons the publication the challenge belongs to, so code that spreads `onChallenge`'s arguments into an array and appends its own value now finds that value at index 3 instead of 2. `usePublishCommentEdit`, `usePublishCommentModeration` and `usePublishCommunityEdit` also update the result only from the newest publication; an earlier one that is still running keeps calling the app's `onChallenge`, `onChallengeVerification` and `onError` with its own publication, so a late failure of an earlier edit reaches `onError` but does not change the newer edit's `state`, `error` or `errors`. `abandonPublish()` resets `state` and the challenge fields and stops the publication if it is still in progress, deleting the pending comment or restoring the previous vote in the account that published it. It leaves a comment alone once its publication succeeded or failed, and a vote once it was verified (use `deleteComment` to remove the comment). While a comment publishes, `index` follows it when deleting an earlier comment of the account shifts it. `exportCommunity()` likewise clears the previous `communityExports` and errors, and only the latest call's result is shown.
+
+If a challenge has no verdict 20 minutes after it arrives, the hooks stop the exchange and report a final error. Account sync resumes after any optimistic vote or edit has rolled back. Stop or abandon a dismissed challenge promptly so the account need not wait for expiry.
 
 **Final and recoverable publish errors.** The publish hooks and the store's `accountsActions.publish*` actions call `onError(error, publication, info)`, where `info` is a `PublishErrorInfo`, `{final: boolean}`. `final` is `true` when the error ended the publish: pkc-js stopped the publication with it (for example the replay also timed out, every pubsub provider failed, or the RPC server failed the publish), `publish()` rejected (for example signing or the RPC publish call failed), or a hook's publish action rejected, for example while loading the community's challenge settings, in which case `publication` is `undefined` (the store actions reject instead of calling `onError` then). `final` is `false` for any other error: one pkc-js recovers from, for example a challenge it could not decrypt or parse, after which the publication keeps publishing and can still get a challenge and succeed, one a stopped publication emits while it is torn down, for example a failed pubsub unsubscribe before the error that ended the publish, or one emitted after the challenge verification arrived, which decided the outcome. At most one error per publication is final. Run terminal side effects, such as counting a failed post, forgetting a kept password, deleting a temporary account or showing a "failed" alert, only for a final error. A recoverable error is still added to the hook's `error` and `errors`, and to a pending account comment's `error` and `errors`, but leaves the comment `pending`, keeps a pending comment edit, moderation or community edit, and does not change the hook's `state`: pkc-js reports `publishingState` `"failed"` for it too, and the hook keeps its previous `state` until the publication ends. A final error sets the hook's `state` to `"failed"`, also when `publish()` rejected before pkc-js reported any publishing state, and a publishing state pkc-js reports after it, such as an RPC server's `"stopped"`, does not replace it. Each error is reported once, also when pkc-js both emits it and rejects `publish()` with it. A challenge answer that could not be published is not an `onError` call: `publishChallengeAnswers()` rejects, pkc-js keeps the publication waiting so the answers can be published again, and the hook's `state` stays on its last value. `onError(error)` and `onError(error, publication)` keep working. In TypeScript, the second and third parameters are declared optional so the publish options stay assignable to `Options`; annotate `info` as `PublishErrorInfo` or read `info?.final`.
 
@@ -389,22 +408,12 @@ const validComments = untrustedComments.filter((_, index) => results[index].vali
 ```
 
 `useIsAccountComment` and `isAccountComment` tell whether the account published a loaded comment.
-A comment counts as the account's when it is in the account's local history (pending comments
-included), when it is signed by the account's key, or when the community that aliased it on a
-pseudonymous board tagged it as the account's in `raw.commentUpdate.pseudonymityAuthorTag`.
-Communities on pkc-js 0.0.173 or later no longer publish that tag, so only boards that have not
-upgraded yet still produce tag matches. The last two need only the account key, so a second
-device with the same account recognizes posts published from the first one. Nothing is stored:
-the check runs on each loaded comment, deriving one key per account and community, so a post
-recognized this way doesn't appear in `useAccountComments` or `useNotifications`. The signature and
-the tag are read, not verified: pass comments loaded through the hooks, or check a comment from
-another source with `validateComment` first. A board can tag any post on itself as the account's,
-so a malicious board can produce a false "(You)" on that board only. Anyone holding the account's
-private key can recognize all of its tagged posts, so treat an exported account like a password.
-The tag check's code (about 40 KB) stays out of the startup bundle and loads the first time a
-comment needs it: until then, a comment recognized only by its tag reads as not the account's.
-`useIsAccountComment` rerenders once it has loaded; call `isAccountComment` again later, or on an
-earlier comment, e.g. when a thread opens, to start the load before you need the answer.
+The check matches local history, including pending comments, or the account’s signing public key.
+Use comments loaded through the hooks or validate them first. For older backups without a stored
+public key, the hook rerenders once the key has been derived. Community-supplied author tags are
+ignored, including on older boards. On pseudonymous boards, a second device needs the first device’s
+history through [account sync](#encrypted-account-sync) or a manual backup. A post lost before
+either operation cannot be recovered from the public feed by account key alone.
 
 ```js
 const isYou = useIsAccountComment({ comment: quotedReply });
@@ -493,7 +502,7 @@ await post.refresh();
 // post.replies are not validated, to show replies
 const { replies, hasMore, loadMore } = useReplies({ comment: post });
 
-// only use the comment's preloaded replies plus any reply pages already cached in memory
+// use preloaded and cached pages alongside locally known replies
 // won't fetch missing reply pages; hasMore only reflects cached replies still available to load
 const cachedReplies = useReplies({ comment: post, onlyIfCached: true });
 
@@ -1843,3 +1852,70 @@ function FeedPreloader() {
   return null;
 }
 ```
+
+## Built-in Ethereum wallets
+
+`getEthPrivateKeyFromPkcPrivateKey(seed)` and `getEthWalletFromPkcPrivateKey(seed)` always use the new derivation. Given the 32-byte base64 signer seed, the first returns a hex key and the second returns an address and BSIP-22 proof. For synchronous signing adapters, `deriveEthPrivateKey(seed)` from `@bitsocial/bitsocial-react-hooks/author-wallet-proof` returns the same new hex key. These helpers **change the address** for a seed used by older releases. The derivation uses [HKDF-SHA256](https://www.rfc-editor.org/rfc/rfc5869) with omitted salt, UTF-8 info `bitsocial-author-wallet-eth/v1` and 32 bytes of output. Invalid secp256k1 scalars retry with `/1`, `/2` and so on appended to the info.
+
+- Use `await getAccountEthWallet(account)` to restore the correct built-in proof after an external login. `await isAccountEthWallet(account)` checks whether the current wallet belongs to the signer. A name change leaves the signing key and proof intact.
+- Check `account.ethWalletDerivation` before signing a ballot. Only use the new private-key helper for `"hkdf-v1"`. Older accounts can retain a `"legacy"` wallet for a pass bound to that address. No helper exports its raw key. External logins with valid proofs stay connected.
+- After the user checks funds and pass expiry and explicitly chooses a new address, call `await rotateAccountEthWallet(account.name)` on a legacy built-in wallet. It returns the new wallet after saving it. It rejects an external wallet. Rotation does **not** transfer passes or funds.
+- Old account backups are marked `signerSeedExposed` even after a wallet change. The seed may have been used outside PKC. Preserve the marker and use fresh independent material for future identity upgrades. Never log a signer seed, private key or backup.
+
+
+## Encrypted account sync
+
+This experimental client needs a store chosen by the user. No endpoint is configured by default.
+Use the same signer on each device. Only accounts with a new, unexposed signer can use sync.
+Rotating an old Ethereum address cannot undo earlier exposure. Use a trusted manual backup for
+older accounts. Keep the endpoint, any secret in its path and every exported backup private.
+
+```js
+import { syncAccount, startAccountSync } from "@bitsocial/bitsocial-react-hooks";
+
+// Run once after a user request.
+await syncAccount({ syncUrl, accountName });
+
+// Or keep a session for the selected account until the user disconnects.
+let stop;
+try {
+  stop = startAccountSync({ syncUrl, accountName, onError: showSyncError });
+} catch (error) {
+  showSyncError(error);
+}
+// On disconnect or unmount
+stop?.();
+```
+
+Both actions default to the active account when called and accept an optional AbortSignal.
+A session runs immediately and then one minute after each completed exchange. Changing the
+active account leaves the session bound to its original account. Deleting that account stops it.
+`startAccountSync` throws synchronously if the account is missing or ineligible. No session or
+retry starts in that case. A publication overlapping the history read defers the exchange.
+`syncAccount` rejects on deferral or failure. A running session reports exchange errors to
+`onError` and retries at the next interval. Local changes merged before a failed upload are retained.
+
+The encrypted history contains comments, latest votes, edits, subscriptions and blocked addresses
+and CIDs. Account names, connection settings, wallet proofs for login, signer keys, challenge answers
+and the sync URL stay local. No public record points to the store. Unsubscribing and unblocking
+create per-entry removal records. The latest device timestamp wins, with removal winning ties.
+Clock skew can affect the result. Comment deletions win over copies in older snapshots. Removal
+records have no expiry. Disconnecting or deleting an account locally does not erase a remote copy.
+
+In browsers with Web Locks, tabs on the same origin coordinate publications and history reads.
+Without Web Locks, use one tab per account while syncing. If undoing a failed vote or edit
+hits a storage error, keep the tab open and retry sync or export after freeing storage. Recovery
+is held in memory until the write succeeds. Closing the tab can lose that recovery work.
+
+Each device syncs the last vote it kept after any local rollbacks. The later vote timestamp wins
+across devices. If two different votes have the same timestamp, the vote already in the store wins.
+For edits to the same target in the same second, sync preserves the store’s order and appends
+unseen local edits in submission order. The last edit to each field wins.
+
+### Experimental v1 store contract
+
+- Choose HTTPS or HTTP on loopback. A URL may contain a private path. Queries, fragments, embedded username/password and redirects are rejected. The client omits credentials and referrers. Cross-origin stores must handle OPTIONS preflights, allow GET and PUT, include `Content-Type`, `If-Match` and `If-None-Match` in `Access-Control-Allow-Headers`, and expose `ETag` to the browser.
+- `GET <syncUrl>/<storeId>` returns an opaque blob and a strong ETag, or 404 for an empty store. Use `PUT` with `If-Match` for updates and `If-None-Match: *` for creation. Store writes must compare and replace atomically. A 409 or 412 triggers a fresh read and merge, up to three attempts. Unchanged snapshots skip the write.
+- HKDF-SHA256 derives two independent 32-byte outputs from the 32-byte signing seed with empty salt. The UTF-8 info strings are `bitsocial-account-sync/store-id/v1` for the lowercase hex path and `bitsocial-account-sync/encryption/v1` for the AES-256-GCM key. The wire record is a version byte (1), random 12-byte nonce, ciphertext and 16-byte authentication tag. Associated data is the version byte followed by the raw 32-byte store ID.
+- UTF-8 JSON contains `version`, `metadata`, `accountComments`, `accountVotes` and `accountEdits`. Metadata holds `{value, updatedAt, removed}` entries per list, with milliseconds since epoch, and `deletedComments` keys by CID and a digest of the pending publication’s timestamp, community, parent, known signer and signed content fields. Space padding brings the entire record to a multiple of 64 KiB, capped at 16 MiB.
+- The host can observe timing, store ID and size bucket. The design does not prevent a host from withholding or replaying an old valid blob. Anyone with the signer seed and access to the store can read the history. Use a trusted store with access controls. This format is experimental and has no interoperability guarantee with a deployed daemon or other host.

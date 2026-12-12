@@ -19,6 +19,7 @@ import {
 } from "./hooks/accounts";
 
 // comments
+import { getCommentMedia, useCommentMedia } from "./hooks/comment-media";
 import {
   useComment,
   useComments,
@@ -68,11 +69,13 @@ import {
 } from "./hooks/actions";
 
 // actions that don't have their own hooks yet
+import { syncAccount, startAccountSync } from "./stores/accounts/account-sync";
 import {
   createAccount,
   deleteAccount,
   deleteComment,
   setAccount,
+  rotateAccountEthWallet,
   setActiveAccount,
   setAccountsOrder,
   importAccount,
@@ -90,6 +93,8 @@ import { usePkcRpcSettings } from "./hooks/pkc-rpc";
 import {
   getEthWalletFromPkcPrivateKey,
   getEthPrivateKeyFromPkcPrivateKey,
+  getAccountEthWallet,
+  isAccountEthWallet,
   validateEthWallet,
 } from "./lib/chain";
 
@@ -132,6 +137,8 @@ export {
   useNotifications,
   usePubsubSubscribe,
   // comments
+  getCommentMedia,
+  useCommentMedia,
   useComment,
   useComments,
   useCrosspost,
@@ -169,10 +176,13 @@ export {
   useCreateCommunity,
   useExportCommunity,
   // actions that don't have their own hooks yet
+  syncAccount,
+  startAccountSync,
   createAccount,
   deleteAccount,
   deleteComment,
   setAccount,
+  rotateAccountEthWallet,
   setActiveAccount,
   setAccountsOrder,
   importAccount,
@@ -186,6 +196,8 @@ export {
   // chain
   getEthWalletFromPkcPrivateKey,
   getEthPrivateKeyFromPkcPrivateKey,
+  getAccountEthWallet,
+  isAccountEthWallet,
   validateEthWallet,
   // utils
   setPkcJs,
@@ -224,6 +236,8 @@ const hooks = {
   useNotifications,
   usePubsubSubscribe,
   // comments
+  getCommentMedia,
+  useCommentMedia,
   useComment,
   useComments,
   useCrosspost,
@@ -263,10 +277,13 @@ const hooks = {
   useCreateCommunity,
   useExportCommunity,
   // actions that don't have their own hooks yet
+  syncAccount,
+  startAccountSync,
   createAccount,
   deleteAccount,
   deleteComment,
   setAccount,
+  rotateAccountEthWallet,
   setActiveAccount,
   setAccountsOrder,
   importAccount,
@@ -280,6 +297,8 @@ const hooks = {
   // chain
   getEthWalletFromPkcPrivateKey,
   getEthPrivateKeyFromPkcPrivateKey,
+  getAccountEthWallet,
+  isAccountEthWallet,
   validateEthWallet,
   // utils
   setPkcJs,

@@ -11,6 +11,7 @@ import useCommunitiesPagesStore, {
 import { CommunityPage } from "../../types";
 import communitiesStore from "../communities";
 import accountsStore from "../accounts";
+import { retireClient } from "../accounts/client-lifecycle";
 import localForageLru from "../../lib/localforage-lru";
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -449,6 +450,37 @@ describe("communities pages store", () => {
     } finally {
       communitiesStore.setState({ communities: previousCommunities });
     }
+  });
+
+  test("retiring a community page client releases listeners while the current read finishes", async () => {
+    const daemon = new EventEmitter();
+    const community = { address: "retire.bso", posts: { pageCids: { new: "retire-page" } } };
+    const events: string[] = [];
+    const pkc = {
+      destroy: () => events.push("destroy"),
+      createCommunity: async () => ({
+        posts: {
+          clients: { pkcRpcClients: { new: { daemon } } },
+          getPage: async () => {
+            events.push(`listeners: ${daemon.listenerCount("statechange")}`);
+            retireClient(pkc);
+            events.push(`listeners: ${daemon.listenerCount("statechange")}`);
+            await Promise.resolve();
+            events.push("read");
+            return { comments: [] };
+          },
+        },
+      }),
+    };
+    await act(async () => {
+      await rendered.result.current.addNextCommunityPageToStore(community, "new", {
+        id: "retire-account",
+        pkc,
+      });
+    });
+    expect(events).toEqual(["listeners: 1", "listeners: 0", "read", "destroy"]);
+    expect(daemon.listenerCount("statechange")).toBe(0);
+    expect(rendered.result.current.communitiesPages["retire-page"]).toEqual({ comments: [] });
   });
 
   test("replacing a page client clears only its own active sort states", async () => {
@@ -1412,9 +1444,12 @@ describe("communities pages store", () => {
       );
       await tlWaitFor(() => expect(logSpy).toHaveBeenCalled());
 
-      // setAccount gives the account a new pkc client on every edit, e.g. of its display name, and
-      // nothing requests the page again
+      // setAccount changed the protocol options and nothing requests the page again.
       storedAccount = { ...account, pkc: createWorkingPkc() };
+      account.pkc.destroy = vi.fn();
+      retireClient(account.pkc, storedAccount);
+      // A retry timer doesn't need to keep the retired client alive.
+      expect(account.pkc.destroy).toHaveBeenCalledTimes(1);
       await act(async () => {
         await fetching;
       });

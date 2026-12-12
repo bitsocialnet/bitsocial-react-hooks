@@ -10,6 +10,7 @@ import repliesCommentsStore from "./replies-comments-store";
 import repliesPagesStore from "../replies-pages";
 import EventEmitter from "events";
 import accountsStore from "../accounts";
+import { retireClient } from "../accounts/client-lifecycle";
 import { setPkcJs } from "../..";
 import PkcJsMock from "../../lib/pkc-js/pkc-js-mock";
 
@@ -531,6 +532,45 @@ describe("replies store", () => {
       replies: { pages: { new: { comments: replies } } },
     };
   };
+
+  test("a nested page retries on the current client when the old client retires without inbox replies", async () => {
+    const commentCid = "retired-nested-feed";
+    const feedOptions = { sortType: "new", commentCid, accountId: mockAccount.id };
+    const feedName = feedOptionsToFeedName(feedOptions);
+    const next = {
+      ...mockAccount,
+      pkc: { ...mockAccount.pkc, validateComment: vi.fn().mockResolvedValue(undefined) },
+    };
+    const first = {
+      ...mockAccount,
+      pkc: {
+        ...mockAccount.pkc,
+        validateComment: async () => {
+          account = next;
+          retireClient(first.pkc, next);
+        },
+      },
+    };
+    let account = first;
+    const snapshot = accountsStore.getState();
+    const getState = vi.spyOn(accountsStore, "getState").mockImplementation(() => ({
+      ...snapshot,
+      accounts: { [account.id]: account },
+    }));
+    try {
+      act(() => {
+        rendered.result.current.addFeedToStoreOrUpdateComment(
+          createCommentWithPreloadedReplies(commentCid, 1, 3),
+          feedOptions,
+        );
+      });
+      await waitFor(() => rendered.result.current.loadedFeeds[feedName]?.length === 3);
+      expect(rendered.result.current.loadedFeeds[feedName]).toHaveLength(3);
+      expect(next.pkc.validateComment).toHaveBeenCalled();
+    } finally {
+      getState.mockRestore();
+    }
+  });
 
   test("resetFeed loads the first page of a nested replies feed again", async () => {
     const commentCid = "nested-reset-feed-cid";

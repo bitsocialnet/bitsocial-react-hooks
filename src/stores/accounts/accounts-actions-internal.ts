@@ -2,8 +2,9 @@ import { getLogErrorCode } from "../../lib/log-tags";
 import { getStoredAuthorKey } from "../../lib/author-identity";
 // internal accounts actions that are not called by the user
 
-import accountsStore, { listeners } from "./accounts-store";
+import accountsStore from "./accounts-store";
 import accountsDatabase from "./accounts-database";
+import { retainClient, withClient } from "./client-lifecycle";
 import Logger from "@pkcprotocol/pkc-logger";
 import assert from "../../lib/assert";
 import isEqual from "../../lib/is-equal";
@@ -58,6 +59,7 @@ export const endDeletingAccountNotifications = (accountId: string) => {
 
 export const beginResettingAccountNotifications = () => {
   resettingAccountNotificationsCount++;
+  stopAccountCommentUpdates();
 };
 
 export const endResettingAccountNotifications = () => {
@@ -261,6 +263,32 @@ const clearModerationNotificationDeletions = (
     });
   });
 
+// A watcher belongs to one account even when two accounts share a client or a CID.
+// Register before createComment resolves so a replacement can cancel pending work too.
+const accountCommentUpdates = new Map<
+  string,
+  { accountId: string; cid: string; stop: () => void }
+>();
+
+export const stopAccountCommentUpdates = (accountId?: string, replacement?: Account) => {
+  for (const watcher of [...accountCommentUpdates.values()]) {
+    if (accountId !== undefined && watcher.accountId !== accountId) continue;
+    watcher.stop();
+    if (replacement?.id !== watcher.accountId) continue;
+    const index = getAccountCommentIndexByCid(watcher.accountId, watcher.cid);
+    if (index === undefined) continue;
+    const stored = accountsStore.getState().accountsComments[watcher.accountId]?.[index];
+    if (stored?.cid !== watcher.cid) continue;
+    startUpdatingAccountCommentOnCommentUpdateEvents(stored, replacement, index).catch((error) =>
+      log.error("restart account comment updates failed", {
+        accountId,
+        commentCid: watcher.cid,
+        errorCode: getLogErrorCode(error),
+      }),
+    );
+  }
+};
+
 // TODO: we currently subscribe to updates for every single comment
 // in the user's account history. This probably does not scale, we
 // need to eventually schedule and queue older comments to look
@@ -278,29 +306,73 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
     typeof account?.id === "string",
     `startUpdatingAccountCommentOnCommentUpdateEvents account '${account}' account.id '${account?.id}' not a string`,
   );
-  const commentArgument = comment;
-
   // comment doesn't have a cid yet, so can't receive updates
   if (!comment.cid) {
     return;
   }
+
+  // Publishing may finish after an account was edited or deleted.
+  const currentAccount = accountsStore.getState().accounts[account.id];
+  if (!currentAccount) return;
+  if (currentAccount.pkc !== account.pkc) {
+    account = currentAccount;
+    comment = sanitizeStoredAccountComment(utils.clone(comment));
+  }
+  const commentArgument = comment;
 
   // account comment already updating
   const updatingKey = getAccountCommentUpdatingKey(account.id, comment.cid);
   if (accountsStore.getState().accountsCommentsUpdating[updatingKey]) {
     return;
   }
+  const release = retainClient(account.pkc);
+  let stopped = false;
+  let liveComment: Comment | undefined;
+  const close = async (live: Comment) => {
+    try {
+      live.removeAllListeners?.();
+    } catch (error) {
+      log.trace("remove account comment listeners failed", { errorCode: getLogErrorCode(error) });
+    }
+    try {
+      await live.stop?.();
+    } catch (error) {
+      log.trace("stop account comment failed", { errorCode: getLogErrorCode(error) });
+    } finally {
+      release();
+    }
+  };
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    accountCommentUpdates.delete(updatingKey);
+    accountsStore.setState(({ accountsCommentsUpdating }) => {
+      const next = { ...accountsCommentsUpdating };
+      delete next[updatingKey];
+      return { accountsCommentsUpdating: next };
+    });
+    if (liveComment) void close(liveComment);
+  };
+  accountCommentUpdates.set(updatingKey, { accountId: account.id, cid: comment.cid, stop });
   accountsStore.setState(({ accountsCommentsUpdating }) => ({
     accountsCommentsUpdating: { ...accountsCommentsUpdating, [updatingKey]: true },
   }));
 
   // comment is not a `Comment` instance
   if (!comment.on) {
-    comment = backfillPublicationCommunityAddress(
-      await account.pkc.createComment(normalizePublicationOptionsForPkc(account.pkc, comment)),
-      comment,
-    );
+    try {
+      comment = backfillPublicationCommunityAddress(
+        await account.pkc.createComment(normalizePublicationOptionsForPkc(account.pkc, comment)),
+        comment,
+      );
+    } catch (error) {
+      stop();
+      release();
+      throw error;
+    }
   }
+  if (stopped) return close(comment);
+  liveComment = comment;
 
   const initialStoredComment =
     accountsStore.getState().accountsComments[account.id]?.[accountCommentIndex];
@@ -311,24 +383,12 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
       initialStoredComment?.communityAddress,
   );
 
-  comment.on("update", async (updatedComment: Comment) => {
+  const onUpdate = async (updatedComment: Comment) => {
+    if (stopped || deletingNotificationAccountIds.has(account.id)) return;
     const currentIndex = getAccountCommentIndexByCid(account.id, updatedComment.cid);
     // the account no longer has the comment, e.g. it was deleted
     if (currentIndex === undefined) {
-      accountsStore.setState(({ accountsCommentsUpdating }) => {
-        const next = { ...accountsCommentsUpdating };
-        delete next[updatingKey];
-        return { accountsCommentsUpdating: next };
-      });
-      try {
-        if (typeof comment.removeAllListeners === "function") comment.removeAllListeners();
-        if (typeof (comment as any).stop === "function") (comment as any).stop();
-      } catch (e) {
-        log.trace("startUpdatingAccountCommentOnCommentUpdateEvents stop/removeAllListeners", {
-          cid: updatedComment.cid,
-          error: e,
-        });
-      }
+      stop();
       return;
     }
 
@@ -357,7 +417,13 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
       normalizePublicationOptionsForStore(updatedComment) as Comment,
     ) as Comment;
     const storedUpdatedComment = sanitizeStoredAccountComment(normalizedUpdatedComment) as Comment;
-    await accountsDatabase.addAccountComment(account.id, storedUpdatedComment, currentIndex);
+    await accountsDatabase.addAccountComment(
+      account.id,
+      storedUpdatedComment,
+      currentIndex,
+      updatedComment.cid,
+    );
+    if (stopped) return;
     log("startUpdatingAccountCommentOnCommentUpdateEvents comment update", {
       commentCid: comment.cid,
       accountCommentIndex: currentIndex,
@@ -424,6 +490,7 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
         ? replyPageArray.map(getReplyCount).reduce((prev, curr) => prev + curr)
         : 0;
     const hasReplies = replyCount > 0;
+    if (stopped) return;
     const repliesAreValid = await utils.repliesAreValid(
       normalizedUpdatedComment,
       {
@@ -437,10 +504,11 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
       account.pkc,
     );
 
-    if (hasReplies && repliesAreValid) {
+    if (!stopped && hasReplies && repliesAreValid) {
       await queueAccountNotificationsMutation(
         account.id,
         async () => {
+          if (stopped) return;
           const { accountsCommentsReplies, accountsDeletedNotifications } =
             accountsStore.getState();
           // account no longer exists
@@ -572,14 +640,20 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
         { rejectIfBlocked: false },
       );
     }
-  });
-  listeners.push(comment);
-  comment.update().catch((error: unknown) =>
+  };
+  try {
+    comment.on("update", onUpdate);
+  } catch (error) {
+    stop();
+    throw error;
+  }
+  withClient(account.pkc, () => comment.update()).catch((error: unknown) => {
+    stop();
     log.trace("comment.update error", {
       commentCid: comment.cid,
       errorCode: getLogErrorCode(error),
-    }),
-  );
+    });
+  });
 };
 
 // internal accounts action: the comment CID is not known at the time of publishing, so every time
@@ -619,12 +693,14 @@ export const addCidToAccountComment = async (comment: Comment) => {
   });
   if (matches.length !== 1) return;
   const [accountComment] = matches;
+  if (deletingNotificationAccountIds.has(accountComment.accountId)) return;
   const commentWithCid = utils.merge(accountComment, comment);
   await accountsDatabase.addAccountComment(
     accountComment.accountId,
     commentWithCid,
     accountComment.index,
   );
+  if (!accountsStore.getState().accounts[accountComment.accountId]) return;
   log("accountsActions.addCidToAccountComment", {
     commentCid: comment.cid,
     accountCommentIndex: accountComment.index,
@@ -656,8 +732,10 @@ export const addCidToAccountComment = async (comment: Comment) => {
     },
   );
 
+  // The live comment can belong to the public comments store. Give account history
+  // its own instance so retiring its client never stops another store's updates.
   startUpdatingAccountCommentOnCommentUpdateEvents(
-    comment,
+    sanitizeStoredAccountComment(commentWithCid),
     accounts[accountComment.accountId],
     accountComment.index,
   ).catch((error: unknown) =>

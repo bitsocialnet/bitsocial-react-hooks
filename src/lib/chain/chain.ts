@@ -1,5 +1,5 @@
 import assert from "../assert";
-import { Nft, ChainProviders, Wallet } from "../../types";
+import { Account, Nft, ChainProviders, Wallet } from "../../types";
 import utils from "../utils";
 
 // ethers and viem are large and only needed once an author wallet, NFT avatar, or .bso record is
@@ -193,58 +193,55 @@ const nftAbi = [
   },
 ];
 
-const decodePkcPrivateKey = (privateKeyBase64: string) => {
-  const privateKeyBytes = Uint8Array.from(atob(privateKeyBase64), (c) => c.charCodeAt(0));
-  if (privateKeyBytes.length !== 32) {
-    throw Error("failed getting eth address from private key not 32 bytes");
-  }
-  return privateKeyBytes;
+// A wallet proof binds the signing key address (BSIP-22), independent of the author's name.
+const signBuiltInWallet = async (privateKeyBase64: string, legacy: boolean) => {
+  if (privateKeyBase64 === "private key") return; // mock signer
+  const { deriveEthPrivateKey, getKeyAddressFromPkcPrivateKey, getWalletMessageToSign } =
+    await loadAuthorWalletProof();
+  const authorPublicKey = getKeyAddressFromPkcPrivateKey(privateKeyBase64);
+  await loadEthers();
+  // Compatibility only: renew the proof for an existing, pass-bound wallet.
+  const wallet = new ethers.Wallet(
+    legacy ? ethers.utils.base64.decode(privateKeyBase64) : deriveEthPrivateKey(privateKeyBase64),
+  );
+  const timestamp = Math.floor(Date.now() / 1000);
+  const signature = await wallet.signMessage(
+    getWalletMessageToSign(authorPublicKey, wallet.address, timestamp),
+  );
+  return { address: wallet.address, timestamp, signature: { signature, type: "eip191" } };
 };
 
-/**
- * The author wallet derived from the author's PKC private key, with a BSIP-22 proof. The proof
- * binds the key address of that private key, so it stays valid when author.address changes to a
- * name. The second argument is ignored: it used to be author.address, which BSIP-22 forbids.
- */
+/** Generate a new built-in wallet. The former author address argument is ignored. */
 export const getEthWalletFromPkcPrivateKey = async (
   privateKeyBase64: string,
   _authorAddress?: string,
-) => {
-  // ignore private key used in pkc-js signer mock so tests run faster, also make sure nobody uses it
-  if (privateKeyBase64 === "private key") {
-    return;
-  }
-
-  const privateKeyBytes = decodePkcPrivateKey(privateKeyBase64);
-  const { getKeyAddressFromPkcPrivateKey, getWalletMessageToSign } = await loadAuthorWalletProof();
-  const authorPublicKey = getKeyAddressFromPkcPrivateKey(privateKeyBase64);
-  await loadEthers();
-  const publicKeyHex = ethers.utils.computePublicKey(privateKeyBytes, false);
-  const privateKeyHex = ethers.utils.hexlify(privateKeyBytes);
-  const ethAddress = ethers.utils.computeAddress(publicKeyHex);
-
-  // ethers signs as a wallet does: EIP-191 personal message, low s, v of 27 or 28
-  const timestamp = Math.floor(Date.now() / 1000);
-  const signature = await new ethers.Wallet(privateKeyHex).signMessage(
-    getWalletMessageToSign(authorPublicKey, ethAddress, timestamp),
-  );
-
-  return { address: ethAddress, timestamp, signature: { signature, type: "eip191" } };
-};
+) => signBuiltInWallet(privateKeyBase64, false);
 
 export const getEthPrivateKeyFromPkcPrivateKey = async (
   privateKeyBase64: string,
-  authorAddress?: string,
+  _authorAddress?: string,
 ) => {
-  // ignore private key used in pkc-js signer mock so tests run faster, also make sure nobody uses it
-  if (privateKeyBase64 === "private key") {
-    return;
-  }
+  if (privateKeyBase64 === "private key") return;
+  return (await loadAuthorWalletProof()).deriveEthPrivateKey(privateKeyBase64);
+};
 
-  const privateKeyBytes = decodePkcPrivateKey(privateKeyBase64);
+/** Restore the account's built-in proof after an external login, respecting its wallet generation. */
+export const getAccountEthWallet = (account: Account) =>
+  signBuiltInWallet(
+    account.signer.privateKey,
+    account.ethWalletDerivation === "legacy" && account.signerSeedExposed === true,
+  );
+
+export const isAccountEthWallet = async (account: Account) => {
+  const address = account.author?.wallets?.eth?.address;
+  const key = account.signer?.privateKey;
+  if (typeof address !== "string" || !key || key === "private key") return false;
+  const { deriveEthPrivateKey, matchesLegacyEthAddress } = await loadAuthorWalletProof();
   await loadEthers();
-  const privateKeyHex = ethers.utils.hexlify(privateKeyBytes);
-  return privateKeyHex;
+  return (
+    ethers.utils.computeAddress(deriveEthPrivateKey(key)).toLowerCase() === address.toLowerCase() ||
+    (account.signerSeedExposed === true && matchesLegacyEthAddress(key, address))
+  );
 };
 
 /**
@@ -270,5 +267,7 @@ export default {
   resolveBsoPublicKey,
   getEthWalletFromPkcPrivateKey,
   getEthPrivateKeyFromPkcPrivateKey,
+  getAccountEthWallet,
+  isAccountEthWallet,
   validateEthWallet,
 };

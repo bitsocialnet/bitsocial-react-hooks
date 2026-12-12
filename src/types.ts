@@ -34,8 +34,32 @@ export type CommunityIdentifier =
     };
 
 // useAccount(options): result
+export type AccountSyncOptions = {
+  syncUrl: string;
+  accountName?: string;
+  signal?: AbortSignal;
+};
+
 export interface UseAccountOptions extends Options {}
-export interface UseAccountResult extends Result, Account {}
+export interface AccountKarma {
+  replyUpvoteCount: number;
+  replyDownvoteCount: number;
+  replyScore: number;
+  postUpvoteCount: number;
+  postDownvoteCount: number;
+  postScore: number;
+  upvoteCount: number;
+  downvoteCount: number;
+  score: number;
+}
+export interface UseAccountResult extends Result, Account {
+  /** Calculated from locally known account comments, keyed by their communityAddress. */
+  karmaByCommunity?: Record<string, AccountKarma>;
+  /** Built-in wallet generation. An external login may temporarily replace author.wallets.eth. */
+  ethWalletDerivation?: "legacy" | "hkdf-v1";
+  /** True if this signer may have been used directly as a legacy wallet key. Rotation never clears it. */
+  signerSeedExposed?: boolean;
+}
 
 // useAccounts(options): result
 export interface UseAccountsOptions extends Options {}
@@ -215,7 +239,8 @@ export interface UseRepliesOptions extends Options {
   accountComments?: FeedOptionsAccountComments;
   filter?: CommentsFilter;
   validateOptimistically?: boolean; // assume replies are valid to first render immediately, then validate, then remove invalid replies, generally safe because validation takes less than 100ms
-  streamPage?: boolean; // by default, replies with depth > 1 won't continuously fill the page until repliesPerPage is reached, to not displace the UI
+  /** Empty nested lists accept their first replies by default, then remain stable. */
+  streamPage?: boolean;
 }
 export interface UseRepliesResult extends Result {
   replies: Comment[];
@@ -353,7 +378,13 @@ export interface UseAuthorOptions extends Options {
   // the last known comment cid of this author (required, can't fetch author from author address alone)
   commentCid?: string;
 }
+export interface KnownCommunityRole extends Role {
+  communityAddress: string;
+  communityPublicKey?: string;
+}
 export interface UseAuthorResult extends Result {
+  /** Matches from cached communities only. An empty list means no known roles. */
+  knownCommunityRoles: KnownCommunityRole[];
   author: Author | undefined;
 }
 
@@ -814,6 +845,14 @@ export interface PublishChallengeAnswers {
 export type CreateCommentOptions = { [key: string]: any };
 export type CreateCommunityOptions = { [key: string]: any };
 export type CreateVoteOptions = { [key: string]: any };
+export interface CommentMedia {
+  mediaType: "image" | "gif" | "video" | "audio" | "webpage" | undefined;
+  mediaUrl: string | undefined;
+  thumbnailUrl: string | undefined;
+}
+export interface UseCommentMediaOptions {
+  comment?: Comment;
+}
 // Keep this open shape assignable to consumers selecting arbitrary optional comment fields.
 // Adding a named optional field triggers TypeScript weak-target checks (see types.compat.test.ts).
 export type Comment = { [key: string]: any };
@@ -904,6 +943,8 @@ export type AccountVote = {
 export type AccountsEdits = { [accountId: string]: AccountEdits };
 export type AccountEdits = { [commentCidOrCommunityAddress: string]: AccountEdit[] };
 export type AccountEditPropertySummary = {
+  /** The author publication that supplied this field, absent for moderation. */
+  authorEdit?: AccountEdit;
   timestamp: number;
   value: any;
 };
@@ -976,7 +1017,8 @@ export type RepliesFeedOptions = {
   flat?: boolean;
   accountComments?: FeedOptionsAccountComments;
   filter?: CommentsFilter;
-  streamPage?: boolean; // by default, replies with depth > 1 won't continuously fill the page until repliesPerPage is reached, to not displace the UI
+  /** Empty nested lists accept their first replies by default, then remain stable. */
+  streamPage?: boolean;
 };
 export type RepliesFeedsOptions = { [feedName: string]: RepliesFeedOptions };
 export type RepliesPage = CommunityPage;

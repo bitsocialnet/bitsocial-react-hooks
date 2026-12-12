@@ -7,6 +7,7 @@ import {
   useAccountComments,
   useNotifications,
   useComment,
+  useEditedComment,
   useReplies,
   useAccountCommunities,
   useCommunity,
@@ -1114,6 +1115,43 @@ for (const pkcOptionsType in pkcOptionsTypes) {
           await waitFor(() => getReplyNotifications().length > 0);
           expect(getReplyNotifications().length).to.equal(1);
           console.log("after useNotifications");
+        });
+
+        it(`tracks an author edit through challenge and comment update (${pkcOptionsType})`, async () => {
+          const observed = renderHook(() => {
+            const comment = useComment({ commentCid: publishedCid });
+            return { comment, ...useEditedComment({ comment }) };
+          });
+          const waitForEdit = testUtils.createWaitFor(observed, { timeout });
+          await waitForEdit(() => typeof observed.result.current.comment.updatedAt === "number");
+          const original = observed.result.current.comment;
+          const content = `edited ${Math.random()}`;
+          let publication, verification;
+          await act(async () => {
+            await accountsActions.publishCommentEdit({
+              communityAddress,
+              commentCid: publishedCid,
+              content,
+              onChallenge: (_, edit) => {
+                publication = edit;
+              },
+              onChallengeVerification: (result) => {
+                verification = result;
+              },
+            });
+          });
+          await waitForEdit(() => publication && observed.result.current.state === "pending");
+          expect(observed.result.current.editedComment.edit.content).to.equal(content);
+          expect(observed.result.current.editedComment.original.content).to.equal(original.content);
+          await publication.publishChallengeAnswers({ 0: "2" });
+          await waitForEdit(() => verification);
+          expect(verification.challengeSuccess).to.equal(true);
+          await waitForEdit(() => observed.result.current.comment.content === content);
+          const { comment, state, succeededEdits } = observed.result.current;
+          expect(comment.updatedAt).to.be.at.least(original.updatedAt);
+          expect(comment.edit.content).to.equal(content);
+          expect(state).to.equal("succeeded");
+          expect(succeededEdits.content).to.equal(content);
         });
       });
     });

@@ -12,6 +12,27 @@ const createPerAccountDatabase = (databaseName: string, accountId: string) =>
     name: accountsDatabase.getPerAccountDatabaseName(databaseName, accountId),
   });
 
+// Capture the database instance used by the store so only this account's next
+// summary write fails. A fresh localForage instance shares data, not methods.
+const failNextEditSummary = async (accountId: string) => {
+  const edits = createPerAccountDatabase("accountEdits", accountId);
+  const create = vi.spyOn(localForage, "createInstance").mockReturnValueOnce(edits);
+  try {
+    await accountsDatabase.getAccountEditsSummary(accountId);
+  } finally {
+    create.mockRestore();
+  }
+  const write = edits.setItem.bind(edits);
+  const spy = vi.spyOn(edits, "setItem").mockImplementation(async (key, value) => {
+    if (key === "__summary") {
+      spy.mockRestore();
+      throw Error("summary write failed");
+    }
+    return write(key, value);
+  });
+  return edits;
+};
+
 describe("accounts-database", () => {
   beforeAll(() => setPkcJs(PkcJsMock));
   afterAll(() => restorePkcJs());
@@ -128,11 +149,22 @@ describe("accounts-database", () => {
         type: "eip191",
       },
     };
-    // the current version, so loading writes the account only to save a repair
-    const makeCurrentAccount = (id: string, overrides: any) =>
-      makeAccount({ id, name: id, signer, version: accountsDatabase.accountVersion, ...overrides });
+    const hkdfAddress = "0x0968619CAB79E712Fc6536f3335d8aa4C01Bd96D";
+    // Most repair cases use an already migrated legacy account, so only a repair writes to disk.
+    const makeWalletAccount = (
+      id: string,
+      { version = accountsDatabase.accountVersion, ...overrides }: any,
+    ) =>
+      makeAccount({
+        id,
+        name: id,
+        signer,
+        version,
+        ...(version >= 8 && { ethWalletDerivation: "legacy", signerSeedExposed: true }),
+        ...overrides,
+      });
     const storeAccount = (id: string, overrides: any) =>
-      accountsDatabase.accountsDatabase.setItem(id, makeCurrentAccount(id, overrides));
+      accountsDatabase.accountsDatabase.setItem(id, makeWalletAccount(id, overrides));
     // the repair is saved in the background, after getAccounts resolves
     const waitForStoredEthWallet = (id: string, wallet: unknown) =>
       vi.waitFor(async () =>
@@ -157,11 +189,17 @@ describe("accounts-database", () => {
 
     afterEach(() => vi.restoreAllMocks());
 
-    test("re-signs an old built-in proof over the key address and saves it", async () => {
+    test("migrates a v7 built-in wallet without rotating it and repairs its obsolete proof", async () => {
       await storeAccount("built-in", {
+        version: 7,
         author: { address: "name.bso", wallets: { eth: oldBuiltInWallet } },
       });
       const accounts = await accountsDatabase.getAccounts(["built-in"]);
+      expect(accounts["built-in"]).toMatchObject({
+        version: 8,
+        ethWalletDerivation: "legacy",
+        signerSeedExposed: true,
+      });
       const repairedWallet = accounts["built-in"].author.wallets.eth;
       expect(repairedWallet.address).toBe(oldBuiltInWallet.address);
       // bound to the key address even though author.address is a name
@@ -172,15 +210,18 @@ describe("accounts-database", () => {
       // a valid proof is left as it is on the next load
       const reloaded = await accountsDatabase.getAccounts(["built-in"]);
       expect(reloaded["built-in"].author.wallets.eth).toEqual(repairedWallet);
+      expect(reloaded["built-in"].ethWalletDerivation).toBe("legacy");
+      expect(reloaded["built-in"].signerSeedExposed).toBe(true);
     });
 
-    test("replaces an external wallet with an invalid proof by the built-in one", async () => {
+    test("uses HKDF when an invalid v7 external wallet needs a built-in replacement", async () => {
       // e.g. a 5chan Pass login signed in the old format: the account is logged out of it
       const externalWallet = {
         ...oldBuiltInWallet,
         address: "0x5050A4F4b3f9338C3472dcC01A87C76A144b3c9c",
       };
       await storeAccount("external", {
+        version: 7,
         author: {
           address: signer.address,
           wallets: { eth: externalWallet, sol: { address: "sol" } },
@@ -188,11 +229,29 @@ describe("accounts-database", () => {
       });
       const accounts = await accountsDatabase.getAccounts(["external"]);
       const { eth, sol } = accounts["external"].author.wallets;
-      expect(eth.address).toBe(oldBuiltInWallet.address);
+      expect(accounts.external.ethWalletDerivation).toBe("hkdf-v1");
+      expect(accounts.external.signerSeedExposed).toBe(true);
+      expect(eth.address).toBe(hkdfAddress);
       expect(verifyAuthorWallet(eth, signer.address).outcome).toBe("valid");
       // other chains are left as they are
       expect(sol).toEqual({ address: "sol" });
       await waitForStoredEthWallet("external", eth);
+    });
+
+    test("repairs a v8 HKDF proof without falling back to the legacy signing key", async () => {
+      await storeAccount("hkdf", {
+        ethWalletDerivation: "hkdf-v1",
+        signerSeedExposed: false,
+        author: {
+          address: signer.address,
+          wallets: { eth: { ...oldBuiltInWallet, address: hkdfAddress } },
+        },
+      });
+      const account = await accountsDatabase.getAccount("hkdf");
+      expect(account.signerSeedExposed).toBe(false);
+      expect(account.author.wallets.eth.address).toBe(hkdfAddress);
+      expect(verifyAuthorWallet(account.author.wallets.eth, signer.address).outcome).toBe("valid");
+      await waitForStoredEthWallet("hkdf", account.author.wallets.eth);
     });
 
     test("keeps an external wallet with a valid proof and one of an unknown type", async () => {
@@ -202,6 +261,7 @@ describe("accounts-database", () => {
         signature: { signature: "x", type: "future" },
       };
       await storeAccount("valid-external", {
+        version: 7,
         author: { address: signer.address, wallets: { eth: validExternalWallet } },
       });
       await storeAccount("unknown-type", {
@@ -209,6 +269,7 @@ describe("accounts-database", () => {
       });
       const accounts = await accountsDatabase.getAccounts(["valid-external", "unknown-type"]);
       expect(accounts["valid-external"].author.wallets.eth).toEqual(validExternalWallet);
+      expect(accounts["valid-external"].signerSeedExposed).toBe(true);
       expect(accounts["unknown-type"].author.wallets.eth).toEqual(unknownTypeWallet);
     });
 
@@ -216,7 +277,7 @@ describe("accounts-database", () => {
       await storeAccount("retry", {
         author: { address: signer.address, wallets: { eth: oldBuiltInWallet } },
       });
-      vi.spyOn(chain, "getEthWalletFromPkcPrivateKey").mockRejectedValueOnce(
+      vi.spyOn(chain, "getAccountEthWallet").mockRejectedValueOnce(
         Error("failed to fetch dynamically imported module"),
       );
       const failed = await accountsDatabase.getAccounts(["retry"]);
@@ -308,15 +369,15 @@ describe("accounts-database", () => {
           version,
           author: { address: signer.address, wallets: { eth: oldBuiltInWallet } },
         });
-        const getEthWalletFromPkcPrivateKey = chain.getEthWalletFromPkcPrivateKey;
-        vi.spyOn(chain, "getEthWalletFromPkcPrivateKey").mockImplementationOnce(async (...args) => {
+        const getAccountEthWallet = chain.getAccountEthWallet;
+        vi.spyOn(chain, "getAccountEthWallet").mockImplementationOnce(async (account) => {
           await accountsDatabase.addAccount(
-            makeCurrentAccount("raced", {
+            makeWalletAccount("raced", {
               author: { address: signer.address, wallets: { eth: oldBuiltInWallet } },
               subscriptions: ["newer"],
             }) as any,
           );
-          return getEthWalletFromPkcPrivateKey(...args);
+          return getAccountEthWallet(account);
         });
         const accounts = await accountsDatabase.getAccounts(["raced"]);
         await waitForStoredEthWallet("raced", accounts["raced"].author.wallets.eth);
@@ -330,19 +391,19 @@ describe("accounts-database", () => {
         author: { address: signer.address, wallets: { eth: oldBuiltInWallet } },
       });
       const newerWallet = await signExternalWallet(Math.floor(Date.now() / 1000));
-      const getEthWalletFromPkcPrivateKey = chain.getEthWalletFromPkcPrivateKey;
-      vi.spyOn(chain, "getEthWalletFromPkcPrivateKey").mockImplementationOnce(async (...args) => {
+      const getAccountEthWallet = chain.getAccountEthWallet;
+      vi.spyOn(chain, "getAccountEthWallet").mockImplementationOnce(async (account) => {
         await accountsDatabase.addAccount(
-          makeCurrentAccount("replaced", {
+          makeWalletAccount("replaced", {
             author: { address: signer.address, wallets: { eth: newerWallet } },
           }) as any,
         );
-        return getEthWalletFromPkcPrivateKey(...args);
+        return getAccountEthWallet(account);
       });
       await accountsDatabase.getAccounts(["replaced"]);
       // a later queued write runs after the repair's save
       await accountsDatabase.addAccount(
-        makeCurrentAccount("other", { author: { address: signer.address, wallets: {} } }) as any,
+        makeWalletAccount("other", { author: { address: signer.address, wallets: {} } }) as any,
       );
       expect(
         (await accountsDatabase.accountsDatabase.getItem<any>("replaced")).author.wallets.eth,
@@ -354,20 +415,20 @@ describe("accounts-database", () => {
         author: { address: signer.address, wallets: { eth: oldBuiltInWallet } },
       });
       const newSigner = { ...signer, privateKey: "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=" };
-      const getEthWalletFromPkcPrivateKey = chain.getEthWalletFromPkcPrivateKey;
-      vi.spyOn(chain, "getEthWalletFromPkcPrivateKey").mockImplementationOnce(async (...args) => {
+      const getAccountEthWallet = chain.getAccountEthWallet;
+      vi.spyOn(chain, "getAccountEthWallet").mockImplementationOnce(async (account) => {
         await accountsDatabase.addAccount(
-          makeCurrentAccount("new-signer", {
+          makeWalletAccount("new-signer", {
             signer: newSigner,
             author: { address: signer.address, wallets: { eth: oldBuiltInWallet } },
           }) as any,
         );
-        return getEthWalletFromPkcPrivateKey(...args);
+        return getAccountEthWallet(account);
       });
       await accountsDatabase.getAccounts(["new-signer"]);
       // a later queued write runs after the repair's save
       await accountsDatabase.addAccount(
-        makeCurrentAccount("other", { author: { address: signer.address, wallets: {} } }) as any,
+        makeWalletAccount("other", { author: { address: signer.address, wallets: {} } }) as any,
       );
       const stored = await accountsDatabase.accountsDatabase.getItem<any>("new-signer");
       // the proof signed for the old key isn't saved beside the new one; the next load repairs it
@@ -665,6 +726,15 @@ describe("accounts-database", () => {
   });
 
   describe("addAccount", () => {
+    test("does not persist calculated community karma when saving a hook result", async () => {
+      const account = makeAccount({ id: "karma", name: "Karma", karmaByCommunity: {} });
+      await accountsDatabase.addAccount(account);
+      expect(await accountsDatabase.accountsDatabase.getItem(account.id)).not.toHaveProperty(
+        "karmaByCommunity",
+      );
+      expect(account.karmaByCommunity).toEqual({});
+    });
+
     test("sets activeAccountId when adding first account", async () => {
       const acc = makeAccount({ id: "first-acc", name: "First" });
       await accountsDatabase.addAccount(acc);
@@ -1036,13 +1106,50 @@ describe("accounts-database", () => {
       const acc = makeAccount({ id: "ge-missing-index", name: "GEMissingIndex" });
       await accountsDatabase.addAccount(acc);
       const editsDb = createPerAccountDatabase("accountEdits", acc.id);
-      await editsDb.setItem("__storageVersion", 1);
+      await editsDb.setItem("__storageVersion", 2);
 
       const edits = await accountsDatabase.getAccountEdits(acc.id);
       const summary = await accountsDatabase.getAccountEditsSummary(acc.id);
 
       expect(edits).toEqual({});
       expect(summary).toEqual({});
+    });
+
+    test("rebuilds v1 edit summaries with author metadata and keeps same-second write order", async () => {
+      const editsDb = createPerAccountDatabase("accountEdits", "v1-summary");
+      const base = { commentCid: "cid", timestamp: 42 };
+      const edits = [
+        { ...base, content: "first" },
+        { ...base, nsfw: true },
+        { ...base, content: "last" },
+      ];
+      await Promise.all([
+        ...edits.map((edit, index) => editsDb.setItem(String(index), edit)),
+        editsDb.setItem("length", edits.length),
+        editsDb.setItem("__summary", { cid: { content: { timestamp: 42, value: "last" } } }),
+        editsDb.setItem("__storageVersion", 1),
+      ]);
+      const summary = await accountsDatabase.getAccountEditsSummary("v1-summary");
+      expect(await editsDb.getItem("__storageVersion")).toBe(2);
+      expect(Object.keys(summary.cid)).toEqual(["nsfw", "content"]);
+      expect(summary.cid.content.authorEdit).toEqual(edits[2]);
+      expect(await editsDb.getItem("__summary")).toEqual(summary);
+    });
+
+    test("retries v1 edit migration when its summary could not be written", async () => {
+      const id = "v1-summary-retry";
+      const db = await failNextEditSummary(id);
+      const edit = { commentCid: "cid", content: "updated", timestamp: 42 };
+      await db.setItem("0", edit);
+      await db.setItem("length", 1);
+      await db.setItem("__storageVersion", 1);
+      await expect(accountsDatabase.getAccountEditsSummary(id)).rejects.toThrow(
+        "summary write failed",
+      );
+      expect(await db.getItem("__storageVersion")).toBe(1);
+      const summary = await accountsDatabase.getAccountEditsSummary(id);
+      expect(summary.cid.content.authorEdit).toEqual(edit);
+      expect(await db.getItem("__storageVersion")).toBe(2);
     });
 
     test("addAccountVote with multiple votes hits getAccountVotes loop", async () => {
@@ -1304,6 +1411,7 @@ describe("accounts-database", () => {
       expect(imported.accountEditsSummary["edit-target"].content).toEqual({
         timestamp: 2,
         value: "second edit",
+        authorEdit: accountEdits[1],
       });
 
       const exported = JSON.parse(await accountsDatabase.getExportedAccountJson(acc.id));
@@ -1480,6 +1588,12 @@ describe("accounts-database", () => {
       expect(merged.changedAccountEditsSummary.published.content).toEqual({
         timestamp: 6,
         value: "second edit",
+        authorEdit: {
+          commentCid: "published",
+          communityAddress: "board.bso",
+          content: "second edit",
+          timestamp: 6,
+        },
       });
       expect((await accountsDatabase.getAccountEdits(acc.id)).published).toHaveLength(2);
       const exported = JSON.parse(await accountsDatabase.getExportedAccountJson(acc.id));
@@ -1492,6 +1606,27 @@ describe("accounts-database", () => {
         ["voted", 1],
       ]);
       expect(exported.accountEdits).toHaveLength(2);
+    });
+
+    test("a failed sync summary leaves no imported edits, then publishes them on retry", async () => {
+      const id = "sync-summary-retry";
+      const db = await failNextEditSummary(id);
+      const edits = { accountEdits: backup.accountEdits };
+      const onEditsSummaryChanged = vi.fn();
+      const options = { sync: true, onEditsSummaryChanged };
+      const first = await accountsDatabase.mergeAccountHistory(id, edits, options);
+      expect(first.error?.message).toBe("summary write failed");
+      expect(onEditsSummaryChanged).not.toHaveBeenCalled();
+      expect(await db.getItem("0")).toBeNull();
+      expect(await accountsDatabase.getAccountEdits(id)).toEqual({});
+      const second = await accountsDatabase.mergeAccountHistory(id, edits, options);
+      expect(second.error).toBeUndefined();
+      const summary = await accountsDatabase.getAccountEditsSummary(id);
+      expect(summary.published.content.authorEdit).toMatchObject({
+        content: "second edit",
+        timestamp: 6,
+      });
+      expect(onEditsSummaryChanged).toHaveBeenCalledExactlyOnceWith(summary);
     });
 
     test("merging the same backup again changes nothing", async () => {
@@ -2056,6 +2191,78 @@ describe("accounts-database", () => {
       expect(await commentsDb.getItem("__storageVersion")).toBe(2);
     });
 
+    test("retrying a stored comment does not fail after replacing the row", async () => {
+      const id = "retry-single-write";
+      const db = createPerAccountDatabase("accountComments", id);
+      const create = vi.spyOn(localForage, "createInstance").mockReturnValueOnce(db);
+      try {
+        await accountsDatabase.addAccountComment(id, { content: "old" } as any);
+      } finally {
+        create.mockRestore();
+      }
+      const write = db.setItem.bind(db);
+      const spy = vi.spyOn(db, "setItem").mockImplementation(async (key, value) => {
+        if (key === "__storageVersion") throw Error("redundant version write failed");
+        return write(key, value);
+      });
+      try {
+        await accountsDatabase.addAccountComment(id, { content: "retry" } as any, 0);
+        expect(await db.getItem("0")).toMatchObject({ content: "retry" });
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
+    test("sync compaction preserves an append from a different tab", async () => {
+      // Load a second copy of the module with independent queues and shared storage.
+      const { default: other } = await import("./accounts-database?second-tab");
+      expect(other).not.toBe(accountsDatabase);
+      const id = "concurrent-compaction";
+      const db = createPerAccountDatabase("accountComments", id);
+      const create = vi.spyOn(localForage, "createInstance").mockReturnValueOnce(db);
+      try {
+        await accountsDatabase.addAccountComment(id, { cid: "removed" } as any);
+      } finally {
+        create.mockRestore();
+      }
+      const reading = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const waiting = Promise.withResolvers<void>();
+      const locks = new Map<string, Promise<unknown>>();
+      const request = (name: string, run: () => Promise<unknown>) => {
+        const current = locks.get(name);
+        if (current) waiting.resolve();
+        const next = (current ?? Promise.resolve()).then(run);
+        locks.set(name, next);
+        return next;
+      };
+      const read = db.getItem.bind(db);
+      const spy = vi.spyOn(db, "getItem").mockImplementation(async (key) => {
+        const row = await read(key);
+        if (key === "0") {
+          reading.resolve();
+          await resume.promise;
+        }
+        return row;
+      });
+      vi.stubGlobal("navigator", { locks: { request } });
+      try {
+        const compact = accountsDatabase.applyCommentDeletions(id, new Set(["cid:removed"]));
+        await reading.promise;
+        const append = other.addAccountComment(id, { cid: "new" } as any);
+        await Promise.race([append, waiting.promise]);
+        resume.resolve();
+        await Promise.all([compact, append]);
+        expect((await accountsDatabase.getAccountComments(id)).map((row) => row.cid)).toEqual([
+          "new",
+        ]);
+      } finally {
+        resume.resolve();
+        spy.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    });
+
     test("addAccountComment asserts accountCommentIndex < length", async () => {
       const acc = makeAccount({ id: "edit-assert", name: "EditAssert" });
       await accountsDatabase.addAccount(acc);
@@ -2374,6 +2581,25 @@ describe("accounts-database", () => {
       const edits = await accountsDatabase.getAccountEdits(acc.id);
       expect(edits["same-cid"]).toHaveLength(1);
       expect(edits["same-cid"][0].content).toBe("edit2");
+    });
+
+    test("a failed edit deletion restores overwritten and removed rows on fallback storage", async () => {
+      const id = "edit-removal-retry";
+      const db = await failNextEditSummary(id);
+      const first = { commentCid: "cid", content: "earlier", timestamp: 1 };
+      const second = { commentCid: "cid", content: "later", timestamp: 2 };
+      await db.setItem("0", first);
+      await db.setItem("1", second);
+      await db.setItem("length", 2);
+      await db.setItem("__targetToIndices", { cid: [0, 1] });
+      await expect(accountsDatabase.deleteAccountEdit(id, first as any)).rejects.toThrow(
+        "summary write failed",
+      );
+      expect(await accountsDatabase.getAccountEdits(id)).toEqual({ cid: [first, second] });
+      expect(await db.getItem("length")).toBe(2);
+      await accountsDatabase.deleteAccountEdit(id, first as any);
+      expect(await accountsDatabase.getAccountEdits(id)).toEqual({ cid: [second] });
+      expect(await db.getItem("1")).toBeNull();
     });
 
     test("deleteAccountEdit matches identical optimistic edits by clientId", async () => {

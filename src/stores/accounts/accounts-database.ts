@@ -1,3 +1,12 @@
+import {
+  commentDeletionKeys,
+  getSyncMetadata,
+  mergeSyncMetadata,
+  trackListChanges,
+  wasDeleted,
+  type SyncMetadata,
+} from "./sync-metadata";
+import { isClientRetired, retireClient } from "./client-lifecycle";
 import { getLogErrorCode } from "../../lib/log-tags";
 import { getAccountAuthor } from "../../lib/author-identity";
 import PkcJs from "../../lib/pkc-js";
@@ -6,6 +15,7 @@ import chain from "../../lib/chain";
 import assert from "../../lib/assert";
 import localForage from "localforage";
 import { applyAccountChanges, updateStoredAccount } from "./account-record";
+import { retryFailedRollbacks, hasFailedRollbacks } from "./publication-rollbacks";
 import isEqual from "../../lib/is-equal";
 import localForageLru from "../../lib/localforage-lru";
 import {
@@ -57,7 +67,8 @@ const editsTargetToIndicesKey = "__targetToIndices";
 const editsSummaryKey = "__summary";
 const commentStorageVersion = 2;
 const voteStorageVersion = 1;
-const editStorageVersion = 1;
+// Version 2 keeps each winning property's author edit for lazy optimistic rendering.
+const editStorageVersion = 2;
 
 // TODO: remove this eventually after everyone has migrated
 // migrate to name with safe prefix
@@ -102,11 +113,18 @@ const migrate = async () => {
         const database = localForage.createInstance({
           name: getPerAccountDatabaseName(databaseName, accountId),
         });
-        for (const key of await previousDatabase.keys()) {
-          promises.push(
-            previousDatabase.getItem(key).then((value) => database.setItem(key, value)),
+        const copy = async () => {
+          await Promise.all(
+            (await previousDatabase.keys()).map(async (key) =>
+              database.setItem(key, await previousDatabase.getItem(key)),
+            ),
           );
-        }
+        };
+        promises.push(
+          databaseName === "accountComments"
+            ? queueAccountCommentsMutation(accountId, copy)
+            : copy(),
+        );
       }
     }
   }
@@ -138,7 +156,7 @@ const repairEthWallet = async (account: any): Promise<boolean> => {
     if (outcome !== "invalid") {
       return false;
     }
-    const builtInWallet = await chain.getEthWalletFromPkcPrivateKey(privateKey);
+    const builtInWallet = await chain.getAccountEthWallet(account);
     if (!builtInWallet) {
       return false;
     }
@@ -190,7 +208,12 @@ const saveRepairedEthWallet = (
   );
 };
 
-const getAccountsFromStoredAccounts = async (storedAccounts: Accounts) => {
+const sameClientOptions = (previous: Account, next: Account) =>
+  isEqual(previous.pkcOptions, next.pkcOptions) &&
+  isEqual(previous.chainProviders, next.chainProviders) &&
+  isEqual(previous.nameResolversChainProviders, next.nameResolversChainProviders);
+
+const getAccountsFromStoredAccounts = async (storedAccounts: Accounts, reuse?: Account) => {
   const accounts: Accounts = {};
   for (const [accountId, storedAccount] of Object.entries(storedAccounts)) {
     let sourceAccount = storedAccount;
@@ -231,9 +254,18 @@ const getAccountsFromStoredAccounts = async (storedAccounts: Accounts) => {
       accounts[accountId].pkcOptions = getDefaultPkcOptions();
     }
     const protocolOptions = {
-      ...(accounts[accountId].pkcOptions || accounts[accountId].pkcOptions),
+      ...accounts[accountId].pkcOptions,
       ...overwritePkcOptions,
     };
+    if (
+      reuse?.id === accountId &&
+      reuse.pkc &&
+      !isClientRetired(reuse.pkc) &&
+      sameClientOptions(getAccountSnapshot(reuse), serializeAccount(accounts[accountId]).record)
+    ) {
+      accounts[accountId] = withProtocolAliases(accounts[accountId], reuse.pkc, protocolOptions);
+      continue;
+    }
     const pkc = await PkcJs.PKC(await getPkcClientOptions(accounts[accountId], protocolOptions));
     // handle errors or error events are uncaught
     // no need to log them because pkc-js already logs them
@@ -247,7 +279,7 @@ const getAccountsFromStoredAccounts = async (storedAccounts: Accounts) => {
   return accounts;
 };
 
-const getAccounts = async (accountIds: string[]) => {
+const getAccounts = async (accountIds: string[], reuse?: Account) => {
   validator.validateAccountsDatabaseGetAccountsArguments(accountIds);
   const accountsArray: any = await Promise.all(
     accountIds.map((accountId) => accountsDatabase.getItem(accountId)),
@@ -257,14 +289,32 @@ const getAccounts = async (accountIds: string[]) => {
     assert(accountsArray[index], `accountId '${accountId}' not found in database`);
     storedAccounts[accountId] = accountsArray[index];
   }
-  return getAccountsFromStoredAccounts(storedAccounts);
+  return getAccountsFromStoredAccounts(storedAccounts, reuse);
 };
 
-const accountVersion = 7;
+const accountVersion = 8;
 const migrateAccount = async (account: any) => {
   account = normalizeAccountProtocolConfig(account);
 
   let version = account.version || 1;
+
+  // A pre-v8 account could already have exported the seed, even if a later
+  // external login replaced its wallet. Only preserve a matching legacy address.
+  if (version < 8 || !account.ethWalletDerivation) {
+    account.signerSeedExposed = true;
+    account.ethWalletDerivation = "hkdf-v1";
+    const key = account.signer?.privateKey;
+    const address = account.author?.wallets?.eth?.address;
+    if (address && key && key !== "private key") {
+      const { matchesLegacyEthAddress } = await import("../../lib/chain/author-wallet-proof");
+      try {
+        if (matchesLegacyEthAddress(key, address)) account.ethWalletDerivation = "legacy";
+      } catch {
+        // Malformed old keys must not prevent other accounts from loading.
+      }
+    }
+  }
+  if (account.ethWalletDerivation === "legacy") account.signerSeedExposed = true;
 
   // version 2
   if (version === 1) {
@@ -295,12 +345,9 @@ const migrateAccount = async (account: any) => {
 
   if (version === 3) {
     version++;
-    // in version 3, wallets had timestamps in ms, should be seconds
+    // In version 3 wallets had timestamps in ms, should be seconds.
     if (account.author?.wallets?.eth?.timestamp > 1e12) {
-      account.author.wallets.eth = await chain.getEthWalletFromPkcPrivateKey(
-        account.signer.privateKey,
-        account.address,
-      );
+      account.author.wallets.eth = await chain.getAccountEthWallet(account);
     }
   }
 
@@ -321,8 +368,8 @@ const migrateAccount = async (account: any) => {
   return account;
 };
 
-const getAccount = async (accountId: string) => {
-  const accounts = await getAccounts([accountId]);
+const getAccount = async (accountId: string, reuse?: Account) => {
+  const accounts = await getAccounts([accountId], reuse);
   return accounts[accountId];
 };
 
@@ -331,20 +378,20 @@ const getExportedAccountJson = async (accountId: string) => {
     accountId && typeof accountId === "string",
     `getAccountJson argument accountId '${accountId}' invalid`,
   );
+  await retryFailedRollbacks(accountId);
   // do not serialize or instantiate anything (unlike getAccount)
   const account = await accountsDatabase.getItem(accountId);
   if (!account) {
     throw Error(`getAccountJson no account in database with accountId '${accountId}'`);
   }
-  const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
   const accountVotesDatabase = getAccountVotesDatabase(accountId);
   const accountEditsDatabase = getAccountEditsDatabase(accountId);
-  await ensureAccountCommentsDatabaseLayout(accountId);
   const [accountComments, accountVotes, accountEdits] = await Promise.all([
-    getDatabaseAsArray(accountCommentsDatabase),
+    getStoredAccountComments(accountId),
     getDatabaseAsArray(accountVotesDatabase),
-    getDatabaseAsArray(accountEditsDatabase),
+    getOrderedEditRows(accountEditsDatabase),
   ]);
+  if (hasFailedRollbacks(accountId)) throw Error("Account history awaiting rollback");
   return JSON.stringify({ account, accountComments, accountVotes, accountEdits });
 };
 
@@ -359,6 +406,65 @@ const getDatabaseAsArray = async (database: any) => {
   }
   const items = await Promise.all(promises);
   return items;
+};
+
+// A sync retry can be a no-op as soon as the exported rows match the remote
+// history. Commit those rows and their derived state together, including length.
+const writeHistoryBatch = async (
+  database: LocalForage,
+  entries: [string, unknown][],
+  removals: string[] = [],
+) => {
+  await database.ready();
+  if (database.driver() !== localForage.INDEXEDDB) {
+    // The per-account mutation queue serializes writes on fallback drivers.
+    // Undo only completed operations, freeing space before restoring removals.
+    const undo: [string, unknown][] = [];
+    try {
+      for (const key of removals) {
+        const previous = await database.getItem(key);
+        await database.removeItem(key);
+        undo.push([key, previous]);
+      }
+      for (const [key, value] of entries) {
+        const previous = await database.getItem(key);
+        await database.setItem(key, value);
+        undo.push([key, previous]);
+      }
+    } catch (error) {
+      for (const [key, value] of undo.reverse()) {
+        if (value === null) await database.removeItem(key);
+        else await database.setItem(key, value);
+      }
+      throw error;
+    }
+    return;
+  }
+
+  const { name, storeName } = database.config();
+  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+    const opening = indexedDB.open(name!);
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => resolve(opening.result);
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = db.transaction(storeName!, "readwrite");
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error || Error("History write aborted"));
+      try {
+        const store = transaction.objectStore(storeName!);
+        for (const key of removals) store.delete(key);
+        for (const [key, value] of entries) store.put(value, key);
+      } catch (error) {
+        // Synchronous errors such as DataCloneError do not abort earlier requests.
+        transaction.abort();
+        reject(error);
+      }
+    });
+  } finally {
+    db.close();
+  }
 };
 
 const replaceDatabaseArray = async (database: any, items: any[], metadata: Record<string, any>) => {
@@ -442,7 +548,12 @@ const rebuildVotesLatestIndex = (votes: any[]) => {
   return latestIndexByCommentCid;
 };
 
-const rebuildEditsTargetIndexes = (edits: any[]) => {
+type EditIndexes = Record<string, number[]>;
+const rebuildEditsTargetIndexes = (
+  edits: any[],
+  previous?: EditIndexes,
+  remoteOrder?: Map<number, number>,
+) => {
   const targetToIndices: Record<string, number[]> = {};
   for (const [index, edit] of edits.entries()) {
     const editTarget = getAccountEditTarget(edit);
@@ -454,7 +565,51 @@ const rebuildEditsTargetIndexes = (edits: any[]) => {
     }
     targetToIndices[editTarget].push(index);
   }
+  // Preserve submission order for same-second edits. The store serializes competing
+  // uploads with ETags, so its established sequence precedes unseen local edits.
+  // Only reorder the target index, never swap durable rows across separate writes.
+  if (previous || remoteOrder) {
+    for (const [target, indices] of Object.entries(targetToIndices)) {
+      if (indices.length < 2) continue;
+      const localOrder = new Map(previous?.[target]?.map((index, rank) => [index, rank]));
+      const byTime = new Map<number, number[]>();
+      indices.forEach((index, slot) => {
+        const timestamp = edits[index].timestamp;
+        if (!byTime.has(timestamp)) byTime.set(timestamp, []);
+        byTime.get(timestamp)!.push(slot);
+      });
+      for (const slots of byTime.values()) {
+        if (slots.length < 2) continue;
+        const ordered = slots
+          .map((slot) => indices[slot])
+          .sort(
+            (a, b) =>
+              (remoteOrder?.get(a) ?? Infinity) - (remoteOrder?.get(b) ?? Infinity) ||
+              (localOrder.get(a) ?? Infinity) - (localOrder.get(b) ?? Infinity),
+          );
+        slots.forEach((slot, rank) => {
+          indices[slot] = ordered[rank];
+        });
+      }
+    }
+  }
   return targetToIndices;
+};
+
+// Export and rollback consume the same tie order as the live summary, retaining
+// each target's original positions relative to unrelated history.
+const getOrderedEditRows = async (database: LocalForage) => {
+  const edits = await getDatabaseAsArray(database);
+  const previous = await database.getItem<EditIndexes>(editsTargetToIndicesKey);
+  if (!previous) return edits;
+  const ordered = [...edits];
+  for (const indices of Object.values(rebuildEditsTargetIndexes(edits, previous))) {
+    const slots = [...indices].sort((a, b) => a - b);
+    indices.forEach((index, i) => {
+      ordered[slots[i]] = edits[index];
+    });
+  }
+  return ordered;
 };
 
 // addAccount and removeAccount read the accountIds and accountNamesToAccountIds lists, await other
@@ -472,6 +627,8 @@ const serializeAccount = (account: Account) => {
     ...account,
     pkc: undefined,
   });
+  // Hooks derive this from local comments, which can change independently of account settings.
+  delete accountToPutInDatabase.karmaByCommunity;
   const protocolOptions = accountToPutInDatabase.pkcOptions;
   // don't save default protocol options in database in case they change
   if (JSON.stringify(protocolOptions) === JSON.stringify(getDefaultPkcOptions())) {
@@ -499,7 +656,11 @@ const rememberAccountSnapshot = (account: Account) => {
 };
 const getAccountSnapshot = (account: Account) => accountSnapshots.get(account) || account;
 
-type AddAccountOptions = { returnHydratedAccount?: boolean; previousAccount?: Account };
+type AddAccountOptions = {
+  returnHydratedAccount?: boolean;
+  previousAccount?: Account;
+  rotationSource?: Account;
+};
 
 const addAccountUnqueued = async (account: Account, options?: AddAccountOptions) => {
   validator.validateAccountsDatabaseAddAccountArguments(account);
@@ -533,6 +694,14 @@ const addAccountUnqueued = async (account: Account, options?: AddAccountOptions)
   const { record: accountToPutInDatabase, protocolOptions } = serializeAccount(
     await migrateAccount({ ...account, pkc: undefined }),
   );
+  const previousAccount =
+    options?.previousAccount && serializeAccount(options.previousAccount).record;
+  // Resolve the lazy wallet helper before opening a synchronous IndexedDB transaction.
+  const ethAddress = accountToPutInDatabase.author?.wallets?.eth?.address;
+  const walletProof =
+    previousAccount && ethAddress && ethAddress !== previousAccount.author?.wallets?.eth?.address
+      ? await import("../../lib/chain/author-wallet-proof")
+      : undefined;
   // make sure accountToPutInDatabase protocol options are valid
   let hydratedAccount: Account | undefined;
   if (options?.returnHydratedAccount) {
@@ -541,42 +710,85 @@ const addAccountUnqueued = async (account: Account, options?: AddAccountOptions)
         [accountToPutInDatabase.id]: accountToPutInDatabase,
       })
     )[accountToPutInDatabase.id];
-  } else if (protocolOptions) {
+  } else if (
+    protocolOptions &&
+    (!previousAccount || !sameClientOptions(previousAccount, accountToPutInDatabase))
+  ) {
     const pkc = await PkcJs.PKC(await getPkcClientOptions(accountToPutInDatabase, protocolOptions));
     pkc.on("error", () => {});
-    void pkc.destroy?.(); // gc; errors intentionally unhandled to avoid uncounted callback
+    if (pkc !== account.pkc) retireClient(pkc);
   }
-  const previousAccount =
-    options?.previousAccount && serializeAccount(options.previousAccount).record;
-  const savedAccount = await updateStoredAccount(accountsDatabase, account.id, (storedAccount) => {
-    if (!previousAccount) return accountToPutInDatabase;
-    assert(storedAccount?.id, `account '${account.id}' was removed while setting the account`);
-    return applyAccountChanges(storedAccount!, previousAccount, accountToPutInDatabase);
-  });
+  try {
+    const savedAccount = await updateStoredAccount(
+      accountsDatabase,
+      account.id,
+      (storedAccount) => {
+        if (!previousAccount) return accountToPutInDatabase;
+        assert(storedAccount?.id, `account '${account.id}' was removed while setting the account`);
+        // Another tab can change the wallet while this tab is signing. Check the
+        // author in the same transaction that will replace that entire field.
+        const source = options?.rotationSource;
+        if (
+          source &&
+          (storedAccount!.ethWalletDerivation !== "legacy" ||
+            storedAccount!.signer?.privateKey !== source.signer?.privateKey ||
+            !isEqual(storedAccount!.author, source.author))
+        )
+          throw Error("Account changed during wallet rotation");
+        const result = applyAccountChanges(storedAccount!, previousAccount, accountToPutInDatabase);
+        if (storedAccount!.ethWalletDerivation === "hkdf-v1") {
+          // A profile editor can submit a pre-rotation account, or just its old author.
+          // External wallets remain editable from a current account snapshot.
+          const changedWallet = !isEqual(
+            result.author?.wallets?.eth,
+            storedAccount!.author?.wallets?.eth,
+          );
+          const key = storedAccount!.signer?.privateKey;
+          if (
+            result.ethWalletDerivation !== "hkdf-v1" ||
+            (changedWallet &&
+              (previousAccount.ethWalletDerivation === "legacy" ||
+                (key &&
+                  key !== "private key" &&
+                  walletProof?.matchesLegacyEthAddress(key, ethAddress))))
+          )
+            throw Error(
+              "Wallet changed since this profile was opened. Reload the account before saving.",
+            );
+        }
+        if (storedAccount!.signerSeedExposed) result.signerSeedExposed = true;
+        return trackListChanges(storedAccount!, result);
+      },
+    );
 
-  // handle updating accountNamesToAccountIds database
-  for (const [accountName, accountId] of Object.entries(accountNamesToAccountIds)) {
-    if (accountId === account.id && accountName !== savedAccount!.name) {
-      delete accountNamesToAccountIds[accountName];
+    // handle updating accountNamesToAccountIds database
+    for (const [accountName, accountId] of Object.entries(accountNamesToAccountIds)) {
+      if (accountId === account.id && accountName !== savedAccount!.name) {
+        delete accountNamesToAccountIds[accountName];
+      }
     }
-  }
-  accountNamesToAccountIds[savedAccount!.name] = account.id;
-  await accountsMetadataDatabase.setItem("accountNamesToAccountIds", accountNamesToAccountIds);
+    accountNamesToAccountIds[savedAccount!.name] = account.id;
+    await accountsMetadataDatabase.setItem("accountNamesToAccountIds", accountNamesToAccountIds);
 
-  // handle updating accountIds database
-  if (!accountIds) {
-    accountIds = [account.id];
-  }
-  if (!accountIds.includes(account.id)) {
-    accountIds.push(account.id);
-  }
-  await accountsMetadataDatabase.setItem("accountIds", accountIds);
+    // handle updating accountIds database
+    if (!accountIds) {
+      accountIds = [account.id];
+    }
+    if (!accountIds.includes(account.id)) {
+      accountIds.push(account.id);
+    }
+    await accountsMetadataDatabase.setItem("accountIds", accountIds);
 
-  // handle updating activeAccountId database
-  if (accountIds.length === 1) {
-    await accountsMetadataDatabase.setItem("activeAccountId", account.id);
+    // handle updating activeAccountId database
+    if (accountIds.length === 1) {
+      await accountsMetadataDatabase.setItem("activeAccountId", account.id);
+    }
+    return hydratedAccount;
+  } catch (error) {
+    if (hydratedAccount?.pkc && hydratedAccount.pkc !== account.pkc)
+      retireClient(hydratedAccount.pkc);
+    throw error;
   }
-  return hydratedAccount;
 };
 
 const addAccount = (account: Account, options?: AddAccountOptions) =>
@@ -587,7 +799,24 @@ const updateAccount = (accountId: string, update: (account: Account) => Account 
   queueAccountsMetadataMutation(() =>
     updateStoredAccount(accountsDatabase, accountId, (account) => {
       assert(account?.id, `account '${accountId}' was removed while updating the account`);
-      return update(account!);
+      const next = update(account!);
+      return next && trackListChanges(account!, next);
+    }),
+  );
+
+// Reconcile against the durable record so an edit made while GET was in flight wins
+// according to its original timestamp, including edits from another tab.
+const mergeSyncSettings = (accountId: string, seed: string, remote: SyncMetadata) =>
+  queueAccountsMetadataMutation(() =>
+    updateStoredAccount(accountsDatabase, accountId, (account) => {
+      if (
+        !account ||
+        account.signer.privateKey !== seed ||
+        account.signerSeedExposed !== false ||
+        account.ethWalletDerivation !== "hkdf-v1"
+      )
+        throw Error("Account unavailable for sync");
+      return mergeSyncMetadata(account, remote);
     }),
   );
 
@@ -631,7 +860,7 @@ const removeAccountUnqueued = async (account: Account) => {
   await accountCommentsDatabase.clear();
 
   const accountVotesDatabase = getAccountVotesDatabase(account.id);
-  await accountVotesDatabase.clear();
+  await queueAccountVotesMutation(account.id, () => accountVotesDatabase.clear());
 
   const accountCommentsRepliesDatabase = getAccountCommentsRepliesDatabase(account.id);
   await accountCommentsRepliesDatabase.clear();
@@ -640,11 +869,16 @@ const removeAccountUnqueued = async (account: Account) => {
   await accountDeletedNotificationsDatabase.clear();
 
   const accountEditsDatabase = getAccountEditsDatabase(account.id);
-  await accountEditsDatabase.clear();
+  // An edit accepted just before deletion can still be writing its summary.
+  await queueAccountEditsMutation(account.id, () => accountEditsDatabase.clear());
 };
 
+// Delete-comment operations hold the comment lock while writing their tombstones.
+// Acquire locks in the same order before clearing the entire account.
 const removeAccount = (account: Account) =>
-  queueAccountsMetadataMutation(() => removeAccountUnqueued(account));
+  queueAccountCommentsMutation(account?.id, () =>
+    queueAccountsMetadataMutation(() => removeAccountUnqueued(account)),
+  );
 
 // Returns the listed account ids after unlisting the ones without a record and dropping the names
 // of unlisted accounts. Earlier versions could leave a listed id without a record (a tab closed
@@ -696,7 +930,6 @@ const repairAccountsMetadata = () =>
   });
 
 const accountsCommentsDatabases: any = {};
-const accountCommentsLayoutMigrations: Record<string, Promise<void> | undefined> = {};
 const getAccountCommentsDatabase = (accountId: string) => {
   assert(
     accountId && typeof accountId === "string",
@@ -715,34 +948,18 @@ const ensureAccountCommentsDatabaseLayout = async (accountId: string) => {
   if ((await accountCommentsDatabase.getItem(storageVersionKey)) === commentStorageVersion) {
     return;
   }
-  if (!accountCommentsLayoutMigrations[accountId]) {
-    accountCommentsLayoutMigrations[accountId] = (async () => {
-      if ((await accountCommentsDatabase.getItem(storageVersionKey)) === commentStorageVersion) {
-        return;
-      }
-
-      const comments = await getDatabaseAsArray(accountCommentsDatabase);
-      const updatedComments = comments
-        .map((comment) => (comment ? sanitizeStoredAccountComment(comment) : undefined))
-        .filter((comment) => comment !== undefined);
-      const rewritePromises: Promise<void>[] = [];
-      for (const [index, updatedComment] of updatedComments.entries()) {
-        if (!isEqual(updatedComment, comments[index])) {
-          rewritePromises.push(accountCommentsDatabase.setItem(String(index), updatedComment));
-        }
-      }
-      for (let index = updatedComments.length; index < comments.length; index++) {
-        rewritePromises.push(accountCommentsDatabase.removeItem(String(index)));
-      }
-      rewritePromises.push(accountCommentsDatabase.setItem("length", updatedComments.length));
-      await Promise.all(rewritePromises);
-      await accountCommentsDatabase.setItem(storageVersionKey, commentStorageVersion);
-    })().finally(() => {
-      delete accountCommentsLayoutMigrations[accountId];
-    });
+  const comments = await getDatabaseAsArray(accountCommentsDatabase);
+  const updatedComments = comments
+    .map((comment) => (comment ? sanitizeStoredAccountComment(comment) : undefined))
+    .filter((comment) => comment !== undefined);
+  const writes: [string, unknown][] = [];
+  for (const [index, updatedComment] of updatedComments.entries()) {
+    if (!isEqual(updatedComment, comments[index])) writes.push([String(index), updatedComment]);
   }
-
-  await accountCommentsLayoutMigrations[accountId];
+  const removals = [];
+  for (let i = updatedComments.length; i < comments.length; i++) removals.push(String(i));
+  writes.push(["length", updatedComments.length], [storageVersionKey, commentStorageVersion]);
+  await writeHistoryBatch(accountCommentsDatabase, writes, removals);
 };
 
 const queueAccountMutation = <T>(
@@ -763,7 +980,25 @@ const queueAccountMutation = <T>(
 // call order matches the indexes the writes use.
 const accountCommentsMutations: Record<string, Promise<unknown> | undefined> = {};
 const queueAccountCommentsMutation = <T>(accountId: string, mutation: () => Promise<T>) =>
-  queueAccountMutation(accountCommentsMutations, accountId, mutation);
+  queueAccountMutation(accountCommentsMutations, accountId, () => {
+    // A transaction around only the writes cannot protect the length and rows
+    // used to compute them from an append in another tab.
+    if (typeof navigator !== "undefined" && navigator.locks?.request)
+      return navigator.locks.request(
+        getPerAccountDatabaseName("accountComments", accountId),
+        mutation,
+      );
+    return mutation();
+  });
+
+// Reads can migrate legacy rows. Keep that write and the snapshot under the
+// same lock, and never take the lock again from a queued mutation.
+const getStoredAccountComments = (accountId: string) =>
+  queueAccountCommentsMutation(accountId, async () => {
+    await ensureAccountCommentsDatabaseLayout(accountId);
+    return getDatabaseAsArray(getAccountCommentsDatabase(accountId));
+  });
+
 // a vote or an edit is appended at the length that was read and the indexes are rebuilt from the
 // rows that were read, so an account's vote writes, and its edit writes, also run one at a time
 const accountVotesMutations: Record<string, Promise<unknown> | undefined> = {};
@@ -773,16 +1008,62 @@ const accountEditsMutations: Record<string, Promise<unknown> | undefined> = {};
 const queueAccountEditsMutation = <T>(accountId: string, mutation: () => Promise<T>) =>
   queueAccountMutation(accountEditsMutations, accountId, mutation);
 
-const deleteAccountCommentUnqueued = async (accountId: string, accountCommentIndex: number) => {
+// A previous deletion may have removed the live row but failed to persist it.
+// Always match the durable rows, compact shifted slots once, and commit length last.
+const applyCommentDeletions = (accountId: string, deleted: Set<string>) =>
+  queueAccountCommentsMutation(accountId, async () => {
+    await ensureAccountCommentsDatabaseLayout(accountId);
+    const database = getAccountCommentsDatabase(accountId);
+    const rows = await getDatabaseAsArray(database);
+    const writes: [string, unknown][] = [];
+    let length = 0;
+    for (const [index, row] of rows.entries()) {
+      if (wasDeleted(deleted, row)) continue;
+      if (index !== length) writes.push([String(length), row]);
+      length++;
+    }
+    if (length === rows.length) return;
+    writes.push(["length", length]);
+    const removals = Array.from({ length: rows.length - length }, (_, i) => String(length + i));
+    await writeHistoryBatch(database, writes, removals);
+  });
+
+const deleteAccountCommentUnqueued = async (
+  accountId: string,
+  accountCommentIndex: number,
+  expected?: Comment,
+  pendingWrite?: Comment,
+) => {
   const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
   await ensureAccountCommentsDatabaseLayout(accountId);
   const length = (await accountCommentsDatabase.getItem("length")) || 0;
+  const items = await getDatabaseAsArray(accountCommentsDatabase);
+  // A different tab may already have deleted this row or shifted it to another index.
+  const matches = (item: Comment) =>
+    isSameAccountComment(item, expected) ||
+    (pendingWrite !== undefined && isSameAccountComment(item, pendingWrite));
+  if (expected && !matches(items[accountCommentIndex])) {
+    accountCommentIndex = items.findIndex(matches);
+    if (accountCommentIndex < 0) return;
+  }
   assert(
     accountCommentIndex >= 0 && accountCommentIndex < length,
     `deleteAccountComment accountCommentIndex '${accountCommentIndex}' out of range [0, ${length})`,
   );
-  const items = await getDatabaseAsArray(accountCommentsDatabase);
-  items.splice(accountCommentIndex, 1);
+  const [removed] = items.splice(accountCommentIndex, 1);
+  // Write the tombstone before dropping the row. A later sync can finish an interrupted deletion.
+  if (removed) {
+    await queueAccountsMetadataMutation(() =>
+      updateStoredAccount(accountsDatabase, accountId, (stored) => {
+        if (!stored) return;
+        const metadata = getSyncMetadata(stored);
+        const keys = commentDeletionKeys(removed);
+        if (keys.every((key) => metadata.deletedComments.includes(key))) return;
+        metadata.deletedComments = [...new Set([...metadata.deletedComments, ...keys])];
+        return { ...stored, syncMetadata: metadata };
+      }),
+    );
+  }
   const newLength = length - 1;
   const promises: Promise<void>[] = [];
   for (let i = 0; i < newLength; i++) {
@@ -793,21 +1074,32 @@ const deleteAccountCommentUnqueued = async (accountId: string, accountCommentInd
   await Promise.all(promises);
 };
 
-const deleteAccountComment = (accountId: string, accountCommentIndex: number) =>
+const deleteAccountComment = (
+  accountId: string,
+  accountCommentIndex: number,
+  expected?: Comment,
+  pendingWrite?: Comment,
+) =>
   queueAccountCommentsMutation(accountId, () =>
-    deleteAccountCommentUnqueued(accountId, accountCommentIndex),
+    deleteAccountCommentUnqueued(accountId, accountCommentIndex, expected, pendingWrite),
   );
 
 const addAccountCommentUnqueued = async (
   accountId: string,
   comment: CreateCommentOptions | Comment,
   accountCommentIndex?: number,
+  watchedCid?: string,
 ) => {
   const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
   await ensureAccountCommentsDatabaseLayout(accountId);
   const length = (await accountCommentsDatabase.getItem("length")) || 0;
   comment = sanitizeStoredAccountComment(comment);
   if (typeof accountCommentIndex === "number") {
+    if (
+      watchedCid &&
+      (await accountCommentsDatabase.getItem(String(accountCommentIndex)))?.cid !== watchedCid
+    )
+      return;
     assert(
       accountCommentIndex < length,
       `addAccountComment cannot edit comment no comment in database at accountCommentIndex '${accountCommentIndex}'`,
@@ -828,15 +1120,11 @@ const addAccountCommentUnqueued = async (
         },
       };
     }
-    await Promise.all([
-      accountCommentsDatabase.setItem(String(accountCommentIndex), comment),
-      accountCommentsDatabase.setItem(storageVersionKey, commentStorageVersion),
-    ]);
+    await accountCommentsDatabase.setItem(String(accountCommentIndex), comment);
   } else {
-    await Promise.all([
-      accountCommentsDatabase.setItem(String(length), comment),
-      accountCommentsDatabase.setItem(storageVersionKey, commentStorageVersion),
-      accountCommentsDatabase.setItem("length", length + 1),
+    await writeHistoryBatch(accountCommentsDatabase, [
+      [String(length), comment],
+      ["length", length + 1],
     ]);
   }
 };
@@ -845,9 +1133,10 @@ const addAccountComment = (
   accountId: string,
   comment: CreateCommentOptions | Comment,
   accountCommentIndex?: number,
+  watchedCid?: string,
 ) =>
   queueAccountCommentsMutation(accountId, () =>
-    addAccountCommentUnqueued(accountId, comment, accountCommentIndex),
+    addAccountCommentUnqueued(accountId, comment, accountCommentIndex, watchedCid),
   );
 
 // marking a moderation notification read or unread changes only the comment's
@@ -875,20 +1164,7 @@ const updateAccountCommentModerationNotifications = (
   });
 
 const getAccountComments = async (accountId: string) => {
-  // read after the comment writes already called, like a failed publish saved without awaiting
-  await accountCommentsMutations[accountId]?.catch(() => {});
-  const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
-  await ensureAccountCommentsDatabaseLayout(accountId);
-  const length = (await accountCommentsDatabase.getItem("length")) || 0;
-  if (length === 0) {
-    return [];
-  }
-  let promises = [];
-  let i = 0;
-  while (i < length) {
-    promises.push(accountCommentsDatabase.getItem(String(i++)));
-  }
-  const comments = await Promise.all(promises);
+  const comments = await getStoredAccountComments(accountId);
   // add index and account id to account comments for easier updating
   for (const i in comments) {
     comments[i] = sanitizeStoredAccountComment(comments[i]);
@@ -956,6 +1232,7 @@ const ensureAccountVotesDatabaseLayout = async (accountId: string) => {
 const addAccountVoteUnqueued = async (
   accountId: string,
   createVoteOptions: CreateCommentOptions,
+  expectedIndex?: number,
 ) => {
   assert(
     createVoteOptions?.commentCid && typeof createVoteOptions?.commentCid === "string",
@@ -966,20 +1243,34 @@ const addAccountVoteUnqueued = async (
   const length = (await accountVotesDatabase.getItem("length")) || 0;
   const vote = removeFunctionsAndSensitiveFields(createVoteOptions);
   const existingLatestIndexByCommentCid = await accountVotesDatabase.getItem(votesLatestIndexKey);
+  // A delayed rollback may no longer own this vote, even if a newer vote
+  // has the same timestamp and value. Check its append position inside the queue.
+  if (
+    expectedIndex !== undefined &&
+    existingLatestIndexByCommentCid?.[vote.commentCid] !== expectedIndex
+  )
+    return;
   const latestIndexByCommentCid = {
     ...existingLatestIndexByCommentCid,
     [vote.commentCid]: length,
   };
-  await Promise.all([
-    accountVotesDatabase.setItem(String(length), vote),
-    accountVotesDatabase.setItem(votesLatestIndexKey, latestIndexByCommentCid),
-    accountVotesDatabase.setItem(storageVersionKey, voteStorageVersion),
-    accountVotesDatabase.setItem("length", length + 1),
+  await writeHistoryBatch(accountVotesDatabase, [
+    [String(length), vote],
+    [votesLatestIndexKey, latestIndexByCommentCid],
+    [storageVersionKey, voteStorageVersion],
+    ["length", length + 1],
   ]);
+  return length;
 };
 
-const addAccountVote = (accountId: string, createVoteOptions: CreateCommentOptions) =>
-  queueAccountVotesMutation(accountId, () => addAccountVoteUnqueued(accountId, createVoteOptions));
+const addAccountVote = (
+  accountId: string,
+  createVoteOptions: CreateCommentOptions,
+  expectedIndex?: number,
+) =>
+  queueAccountVotesMutation(accountId, () =>
+    addAccountVoteUnqueued(accountId, createVoteOptions, expectedIndex),
+  );
 
 const getAccountVotes = async (accountId: string) => {
   const accountVotesDatabase = getAccountVotesDatabase(accountId);
@@ -1158,9 +1449,16 @@ const getAccountEditsDatabase = (accountId: string) => {
 const getAccountEditTarget = (edit: AccountEdit) =>
   edit?.commentCid || edit?.communityAddress || edit?.communityAddress;
 
-const persistAccountEditsIndexes = async (accountId: string, edits: AccountEdit[]) => {
+const persistAccountEdits = async (
+  accountId: string,
+  edits: AccountEdit[],
+  {
+    targetToIndices = rebuildEditsTargetIndexes(edits),
+    writeFrom,
+    removals,
+  }: { targetToIndices?: EditIndexes; writeFrom?: number; removals?: string[] } = {},
+) => {
   const accountEditsDatabase = getAccountEditsDatabase(accountId);
-  const targetToIndices = rebuildEditsTargetIndexes(edits);
   const summary = getAccountsEditsSummary(
     Object.fromEntries(
       Object.entries(targetToIndices).map(([target, indices]) => [
@@ -1169,11 +1467,14 @@ const persistAccountEditsIndexes = async (accountId: string, edits: AccountEdit[
       ]),
     ),
   );
-  await Promise.all([
-    accountEditsDatabase.setItem(editsTargetToIndicesKey, targetToIndices),
-    accountEditsDatabase.setItem(editsSummaryKey, summary),
-    accountEditsDatabase.setItem(storageVersionKey, editStorageVersion),
-  ]);
+  const entries: [string, unknown][] = [];
+  if (writeFrom !== undefined) {
+    for (let i = writeFrom; i < edits.length; i++) entries.push([String(i), edits[i]]);
+  }
+  entries.push([editsSummaryKey, summary], [editsTargetToIndicesKey, targetToIndices]);
+  if (writeFrom !== undefined) entries.push(["length", edits.length]);
+  entries.push([storageVersionKey, editStorageVersion]);
+  await writeHistoryBatch(accountEditsDatabase, entries, removals);
   return { targetToIndices, summary };
 };
 
@@ -1194,10 +1495,7 @@ const ensureAccountEditsDatabaseLayout = async (accountId: string) => {
       key !== editsSummaryKey &&
       edits.some((edit) => getAccountEditTarget(edit as AccountEdit) === key),
   );
-  await Promise.all(
-    duplicateKeysToDelete.map((key: string) => accountEditsDatabase.removeItem(key)),
-  );
-  await persistAccountEditsIndexes(accountId, edits as AccountEdit[]);
+  await persistAccountEdits(accountId, edits as AccountEdit[], { removals: duplicateKeysToDelete });
 };
 
 const addAccountEditUnqueued = async (
@@ -1208,16 +1506,19 @@ const addAccountEditUnqueued = async (
   assert(typeof editTarget === "string", `addAccountEdit target '${editTarget}' not a string`);
   const accountEditsDatabase = getAccountEditsDatabase(accountId);
   await ensureAccountEditsDatabaseLayout(accountId);
-  const length = (await accountEditsDatabase.getItem("length")) || 0;
   const edit = removeFunctionsAndSensitiveFields(createEditOptions);
   const existingEdits = await getDatabaseAsArray(accountEditsDatabase);
-  existingEdits[length] = edit;
-  await Promise.all([
-    accountEditsDatabase.setItem(String(length), edit),
-    accountEditsDatabase.setItem(storageVersionKey, editStorageVersion),
-    accountEditsDatabase.setItem("length", length + 1),
-  ]);
-  await persistAccountEditsIndexes(accountId, existingEdits as AccountEdit[]);
+  existingEdits.push(edit);
+  const { targetToIndices } = await persistAccountEdits(accountId, existingEdits as AccountEdit[], {
+    writeFrom: existingEdits.length - 1,
+    targetToIndices: rebuildEditsTargetIndexes(
+      existingEdits,
+      await accountEditsDatabase.getItem(editsTargetToIndicesKey),
+    ),
+  });
+  // An edit can fail before lazy history loads. Retain just this target's rows so
+  // rollback can recover the previous edit without fetching the entire account.
+  return targetToIndices[editTarget].map((index) => existingEdits[index]);
 };
 
 const addAccountEdit = (accountId: string, createEditOptions: CreateCommentOptions) =>
@@ -1233,8 +1534,7 @@ const deleteAccountEditUnqueued = async (accountId: string, editToDelete: Create
   assert(typeof editTarget === "string", `deleteAccountEdit target '${editTarget}' not a string`);
   const accountEditsDatabase = getAccountEditsDatabase(accountId);
   await ensureAccountEditsDatabaseLayout(accountId);
-  const length = (await accountEditsDatabase.getItem("length")) || 0;
-  const items = await getDatabaseAsArray(accountEditsDatabase);
+  const items = await getOrderedEditRows(accountEditsDatabase);
 
   let deletedEdit = false;
   const nextItems = items.filter((item) => {
@@ -1245,18 +1545,12 @@ const deleteAccountEditUnqueued = async (accountId: string, editToDelete: Create
     return true;
   });
 
-  const newLength = nextItems.length;
-  const promises: Promise<void>[] = [];
-  for (let i = 0; i < newLength; i++) {
-    promises.push(accountEditsDatabase.setItem(String(i), nextItems[i]));
-  }
-  if (length > newLength) {
-    promises.push(accountEditsDatabase.removeItem(String(length - 1)));
-    promises.push(accountEditsDatabase.setItem("length", newLength));
-  }
-  await Promise.all(promises);
-  await persistAccountEditsIndexes(accountId, nextItems as AccountEdit[]);
-  return deletedEdit;
+  if (!deletedEdit) return false;
+  await persistAccountEdits(accountId, nextItems as AccountEdit[], {
+    writeFrom: 0,
+    removals: [String(nextItems.length)],
+  });
+  return true;
 };
 
 const deleteAccountEdit = (accountId: string, editToDelete: CreateCommentOptions) =>
@@ -1348,7 +1642,15 @@ const getStoredAccountHistory = ({
  * Replaces all comments, votes, and edits for an account. If any store replacement fails,
  * every history store is restored to its exact pre-call state before the error is rethrown.
  */
-const importAccountHistory = async (accountId: string, accountHistory: ImportedAccountHistory) => {
+const importAccountHistory = (accountId: string, accountHistory: ImportedAccountHistory) =>
+  queueAccountCommentsMutation(accountId, () =>
+    importAccountHistoryUnqueued(accountId, accountHistory),
+  );
+
+const importAccountHistoryUnqueued = async (
+  accountId: string,
+  accountHistory: ImportedAccountHistory,
+) => {
   const { storedComments, storedVotes, storedEdits } = getStoredAccountHistory(accountHistory);
 
   const latestVoteIndexByCommentCid = rebuildVotesLatestIndex(storedVotes);
@@ -1502,7 +1804,7 @@ const getAccountVoteMatchKey = (vote: any) =>
 // stored one only if this device does not have it yet and it is newer, and a comment's latest vote
 // is appended again when a vote from the backup lands after it. Returns the votes that are now the
 // latest on their comment, with the ones they replace.
-const mergeAccountVotes = (accountId: string, importedVotes: any[]) =>
+const mergeAccountVotes = (accountId: string, importedVotes: any[], sync: boolean) =>
   queueAccountVotesMutation(accountId, async () => {
     const accountVotesDatabase = getAccountVotesDatabase(accountId);
     await ensureAccountVotesDatabaseLayout(accountId);
@@ -1518,11 +1820,24 @@ const mergeAccountVotes = (accountId: string, importedVotes: any[]) =>
     const indexesByMatchKey = createIndexesByKey(getAccountVoteMatchKey);
     votes.forEach(indexesByMatchKey.add);
 
+    // A sync snapshot holds one effective vote per comment after local rollbacks.
+    // The first committed snapshot breaks equal-second ties across devices, even
+    // if its winning vote already appears earlier in this device's history.
+    if (sync) {
+      importedVotes = importedVotes.filter((vote) => {
+        const current = votes[storedLatestIndexByCommentCid[vote.commentCid]];
+        return (
+          !current ||
+          vote.timestamp > current.timestamp ||
+          (vote.timestamp === current.timestamp && vote.vote !== current.vote)
+        );
+      });
+    }
     const mergedIndexes = importedVotes.map((importedVote) => {
       const index = indexesByMatchKey
         .get(importedVote)
         .find((index) => isEqual(votes[index], importedVote));
-      if (index !== undefined) {
+      if (!sync && index !== undefined) {
         return index;
       }
       indexesByMatchKey.add(importedVote, votes.length);
@@ -1544,7 +1859,8 @@ const mergeAccountVotes = (accountId: string, importedVotes: any[]) =>
       const storedIndex = latestIndexByCommentCid[commentCid];
       if (
         index >= storedLength &&
-        (storedIndex === undefined ||
+        (sync ||
+          storedIndex === undefined ||
           (votes[index]?.timestamp || 0) > (votes[storedIndex]?.timestamp || 0))
       ) {
         latestIndexByCommentCid[commentCid] = index;
@@ -1579,7 +1895,11 @@ const getAccountEditMatchKey = (edit: any) =>
 
 // Appends the backup's edits this device does not have. Returns the edits summary of the targets
 // that got new edits.
-const mergeAccountEditsUnqueued = async (accountId: string, importedEdits: any[]) => {
+const mergeAccountEditsUnqueued = async (
+  accountId: string,
+  importedEdits: any[],
+  sync: boolean,
+) => {
   const accountEditsDatabase = getAccountEditsDatabase(accountId);
   await ensureAccountEditsDatabaseLayout(accountId);
   const edits = await getDatabaseAsArray(accountEditsDatabase);
@@ -1588,34 +1908,30 @@ const mergeAccountEditsUnqueued = async (accountId: string, importedEdits: any[]
   edits.forEach(indexesByMatchKey.add);
 
   const changedTargets = new Set<string>();
+  const remoteOrder = sync ? new Map<number, number>() : undefined;
   for (const importedEdit of importedEdits) {
-    if (
-      indexesByMatchKey
-        .get(importedEdit)
-        .some((index) => doesStoredAccountEditMatch(edits[index], importedEdit))
-    ) {
-      continue;
+    let index = indexesByMatchKey
+      .get(importedEdit)
+      .find((index) => doesStoredAccountEditMatch(edits[index], importedEdit));
+    if (index === undefined) {
+      index = edits.length;
+      indexesByMatchKey.add(importedEdit, index);
+      edits.push(importedEdit);
+      changedTargets.add(getAccountEditTarget(importedEdit as AccountEdit));
     }
-    indexesByMatchKey.add(importedEdit, edits.length);
-    edits.push(importedEdit);
-    changedTargets.add(getAccountEditTarget(importedEdit as AccountEdit));
-  }
-  if (changedTargets.size === 0) {
-    // repair indexes an interrupted write left out of date
-    const storedTargetToIndices = await accountEditsDatabase.getItem(editsTargetToIndicesKey);
-    if (isEqual(storedTargetToIndices, rebuildEditsTargetIndexes(edits))) {
-      return {};
-    }
-    return (await persistAccountEditsIndexes(accountId, edits as AccountEdit[])).summary;
+    remoteOrder?.set(index, remoteOrder.size);
   }
 
-  await writeMergedDatabaseRows(
-    accountEditsDatabase,
-    edits,
-    getIndexesFrom(storedLength, edits.length),
-    {},
-  );
-  const { summary } = await persistAccountEditsIndexes(accountId, edits as AccountEdit[]);
+  const previous = await accountEditsDatabase.getItem(editsTargetToIndicesKey);
+  const indices = rebuildEditsTargetIndexes(edits, previous, remoteOrder);
+  if (isEqual(previous, indices) && edits.length === storedLength) return {};
+  for (const [target, order] of Object.entries(indices)) {
+    if (!isEqual(previous?.[target], order)) changedTargets.add(target);
+  }
+  const { summary } = await persistAccountEdits(accountId, edits as AccountEdit[], {
+    writeFrom: storedLength,
+    targetToIndices: indices,
+  });
   return Object.fromEntries(
     [...changedTargets]
       .filter((target) => summary[target])
@@ -1628,10 +1944,15 @@ const mergeAccountEditsUnqueued = async (accountId: string, importedEdits: any[]
 const mergeAccountEdits = (
   accountId: string,
   importedEdits: any[],
+  sync: boolean,
   onEditsSummaryChanged?: (changedAccountEditsSummary: Record<string, any>) => void,
 ) =>
   queueAccountEditsMutation(accountId, async () => {
-    const changedAccountEditsSummary = await mergeAccountEditsUnqueued(accountId, importedEdits);
+    const changedAccountEditsSummary = await mergeAccountEditsUnqueued(
+      accountId,
+      importedEdits,
+      sync,
+    );
     if (Object.keys(changedAccountEditsSummary).length > 0) {
       onEditsSummaryChanged?.(changedAccountEditsSummary);
     }
@@ -1649,14 +1970,15 @@ const mergeAccountHistory = async (
   accountId: string,
   accountHistory: ImportedAccountHistory,
   {
+    sync = false,
     onEditsSummaryChanged,
-  }: { onEditsSummaryChanged?: (summary: Record<string, any>) => void } = {},
+  }: { sync?: boolean; onEditsSummaryChanged?: (summary: Record<string, any>) => void } = {},
 ) => {
   const { storedComments, storedVotes, storedEdits } = getStoredAccountHistory(accountHistory);
   const [comments, votes, edits] = await Promise.allSettled([
     mergeAccountComments(accountId, storedComments),
-    mergeAccountVotes(accountId, storedVotes),
-    mergeAccountEdits(accountId, storedEdits, onEditsSummaryChanged),
+    mergeAccountVotes(accountId, storedVotes, sync),
+    mergeAccountEdits(accountId, storedEdits, sync, onEditsSummaryChanged),
   ]);
   const failure = [comments, votes, edits].find(
     (result): result is PromiseRejectedResult => result.status === "rejected",
@@ -1683,6 +2005,7 @@ const database = {
   addAccountComment,
   updateAccountCommentModerationNotifications,
   deleteAccountComment,
+  applyCommentDeletions,
   addAccount,
   rememberAccountSnapshot,
   getAccountSnapshot,
@@ -1709,6 +2032,7 @@ const database = {
   deleteAccountEdit,
   importAccountHistory,
   mergeAccountHistory,
+  mergeSyncSettings,
   accountVersion,
   migrate,
   getAccountsDatabaseName,
