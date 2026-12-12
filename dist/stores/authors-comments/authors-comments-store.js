@@ -18,6 +18,7 @@ import commentsStore from "../comments/index.js";
 import QuickLru from "quick-lru";
 import { getUpdatedLoadedAndBufferedComments, getNextCommentCidToFetchNotFetched, } from "./utils.js";
 import accountsStore from "../accounts/index.js";
+import { withClient } from "../accounts/client-lifecycle.js";
 // reddit loads approximately 25 posts per page while infinite scrolling
 export const commentsPerPage = 25;
 // keep large buffer because fetching cids is slow
@@ -46,7 +47,7 @@ const subscribeToProfileName = (client, name, candidateKey) => {
     const subscribers = new Map(existing === null || existing === void 0 ? void 0 : existing.subscribers);
     const reusable = !(existing === null || existing === void 0 ? void 0 : existing.result) || subscribers.has(candidateKey) ? existing : undefined;
     subscribers.set(candidateKey, ((_a = subscribers.get(candidateKey)) !== null && _a !== void 0 ? _a : 0) + 1);
-    const request = (_b = reusable === null || reusable === void 0 ? void 0 : reusable.request) !== null && _b !== void 0 ? _b : resolveAuthorNameWithProtocol(client, { name });
+    const request = (_b = reusable === null || reusable === void 0 ? void 0 : reusable.request) !== null && _b !== void 0 ? _b : withClient(client, () => resolveAuthorNameWithProtocol(client, { name }));
     update({ request, subscribers, result: reusable === null || reusable === void 0 ? void 0 : reusable.result });
     if (!reusable) {
         const finish = (result) => {

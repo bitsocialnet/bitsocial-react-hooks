@@ -13,6 +13,7 @@ import { getLogErrorCode, withLogTags } from "../../lib/log-tags.js";
 // include replies pages store with feeds for debugging
 export const log = Logger({ namespace: "bitsocial-react-hooks:replies:stores" });
 import accountsStore from "../accounts/index.js";
+import { isClientRetired, onClientRetired, withClient } from "../accounts/client-lifecycle.js";
 import commentsStore from "../comments/index.js";
 import { addChildrenRepliesFeedsToAddToStore } from "./utils.js";
 import localForageLru from "../../lib/localforage-lru/index.js";
@@ -23,8 +24,6 @@ const repliesPagesDatabase = localForageLru.createInstance({
     name: "bitsocialReactHooks-repliesPages",
     size: 500,
 });
-// reset all event listeners in between tests
-const listeners = [];
 const repliesPagesStore = createStore((setState, getState) => ({
     // TODO: eventually clear old pages and comments from memory
     repliesPages: {},
@@ -179,25 +178,76 @@ const repliesPagesStore = createStore((setState, getState) => ({
     },
 }));
 // set clients states on comments store so the frontend can display it, dont persist in db because a reload cancels updating
-const onCommentRepliesClientsStateChange = (commentCid) => (clientState, clientType, sortType, clientUrl) => {
-    commentsStore.setState((state) => {
-        // make sure not undefined, sometimes happens in e2e tests
-        if (!state.comments[commentCid]) {
-            return {};
-        }
+const onCommentRepliesClientsStateChange = (commentCid) => {
+    const project = (clientState, clientType, sortType, clientUrl, retiring) => {
         const client = { state: clientState };
-        const comment = Object.assign({}, state.comments[commentCid]);
-        comment.replies = Object.assign({}, comment.replies);
-        comment.replies.clients = Object.assign({}, comment.replies.clients);
-        comment.replies.clients[clientType] = Object.assign({}, comment.replies.clients[clientType]);
-        comment.replies.clients[clientType][sortType] = Object.assign({}, comment.replies.clients[clientType][sortType]);
-        comment.replies.clients[clientType][sortType][clientUrl] = client;
-        return { comments: Object.assign(Object.assign({}, state.comments), { [commentCid]: comment }) };
-    });
+        commentsStore.setState((state) => {
+            var _a, _b, _c, _d;
+            // make sure not undefined, sometimes happens in e2e tests
+            if (!state.comments[commentCid]) {
+                return {};
+            }
+            const comment = Object.assign({}, state.comments[commentCid]);
+            // Another account may now own the same projection.
+            if (retiring && ((_d = (_c = (_b = (_a = comment.replies) === null || _a === void 0 ? void 0 : _a.clients) === null || _b === void 0 ? void 0 : _b[clientType]) === null || _c === void 0 ? void 0 : _c[sortType]) === null || _d === void 0 ? void 0 : _d[clientUrl]) !== retiring)
+                return state;
+            comment.replies = Object.assign({}, comment.replies);
+            comment.replies.clients = Object.assign({}, comment.replies.clients);
+            comment.replies.clients[clientType] = Object.assign({}, comment.replies.clients[clientType]);
+            comment.replies.clients[clientType][sortType] = Object.assign({}, comment.replies.clients[clientType][sortType]);
+            comment.replies.clients[clientType][sortType][clientUrl] = client;
+            return { comments: Object.assign(Object.assign({}, state.comments), { [commentCid]: comment }) };
+        });
+        if (clientState !== "stopped") {
+            return () => project("stopped", clientType, sortType, clientUrl, client);
+        }
+    };
+    return project;
 };
-// cache pkc.createComment per account because sometimes it's slow, recreated when the account's pkc
-// client changes, so page fetches don't keep using a replaced client
-const fetchPageComments = {};
+const fetchPageComments = new Map();
+const clearPageComments = (accountId) => {
+    const cache = fetchPageComments.get(accountId);
+    if (!cache)
+        return;
+    fetchPageComments.delete(accountId);
+    cache.off();
+    for (const { subscriptions } of cache.comments.values()) {
+        for (const unsubscribe of subscriptions.values())
+            unsubscribe();
+    }
+};
+const getPageFetchComment = (comment, account) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a;
+    let cache = fetchPageComments.get(account.id);
+    if (!cache || cache.pkc !== account.pkc) {
+        clearPageComments(account.id);
+        cache = {
+            pkc: account.pkc,
+            comments: new Map(),
+            off: onClientRetired(account.pkc, () => clearPageComments(account.id)),
+        };
+        fetchPageComments.set(account.id, cache);
+    }
+    const cached = cache.comments.get(comment.cid);
+    if (cached)
+        return cached.instance;
+    const instance = yield account.pkc.createComment({
+        cid: comment.cid,
+        postCid: comment.postCid,
+        communityAddress: comment.communityAddress,
+        depth: comment.depth,
+    });
+    // A concurrent page read may have populated or retired the cache during createComment.
+    if (fetchPageComments.get(account.id) === cache) {
+        const stored = cache.comments.get(comment.cid);
+        if (stored)
+            return stored.instance;
+        const subscriptions = new Map();
+        cache.comments.set(comment.cid, { instance, subscriptions });
+        utils.pageClientsOnStateChange((_a = instance.replies) === null || _a === void 0 ? void 0 : _a.clients, onCommentRepliesClientsStateChange(comment.cid), subscriptions);
+    }
+    return instance;
+});
 let fetchPagePending = {};
 const pageFetchIsPending = (key, pkc) => { var _a; return Boolean((_a = fetchPagePending[key]) === null || _a === void 0 ? void 0 : _a.some((fetch) => fetch.pkc === pkc || !fetch.failed)); };
 // a page fetch stops retrying with its pkc client once its account was deleted, or setAccount gave
@@ -208,13 +258,14 @@ const getShouldRetryPageFetch = (account) => {
     const accountWasStored = Boolean((_a = accountsStore.getState().accounts) === null || _a === void 0 ? void 0 : _a[account.id]);
     return () => {
         var _a;
+        if (isClientRetired(account.pkc))
+            return false;
         const storedAccount = (_a = accountsStore.getState().accounts) === null || _a === void 0 ? void 0 : _a[account.id];
         return storedAccount ? storedAccount.pkc === account.pkc : !accountWasStored;
     };
 };
-// setAccount gives the account a new pkc client on every edit, so a fetch that stopped retrying
-// with the replaced client continues with the account's new one, unless another fetch of the page
-// already uses it
+// When setAccount changes the protocol options, continue with the same account's new client
+// unless another fetch of the page already uses it.
 const getAccountWithNewPkc = (account, pendingKey, pendingFetch) => {
     var _a, _b;
     const storedAccount = (_a = accountsStore.getState().accounts) === null || _a === void 0 ? void 0 : _a[account.id];
@@ -226,27 +277,11 @@ const getAccountWithNewPkc = (account, pendingKey, pendingFetch) => {
     return storedAccount;
 };
 const fetchPage = (pageCid, comment, account, pendingFetch) => __awaiter(void 0, void 0, void 0, function* () {
-    var _a;
     const shouldRetry = getShouldRetryPageFetch(account);
     // replies page is cached
     const cachedRepliesPage = yield repliesPagesDatabase.getItem(pageCid);
     if (cachedRepliesPage) {
         return cachedRepliesPage;
-    }
-    if (!fetchPageComments[account.id] || fetchPageComments[account.id].pkc !== account.pkc) {
-        fetchPageComments[account.id] = { pkc: account.pkc, comments: {} };
-    }
-    const accountComments = fetchPageComments[account.id].comments;
-    if (!accountComments[comment.cid]) {
-        accountComments[comment.cid] = yield account.pkc.createComment({
-            cid: comment.cid,
-            postCid: comment.postCid,
-            communityAddress: comment.communityAddress,
-            depth: comment.depth,
-        });
-        listeners.push(accountComments[comment.cid]);
-        // set clients states on communities store so the frontend can display it
-        utils.pageClientsOnStateChange((_a = accountComments[comment.cid].replies) === null || _a === void 0 ? void 0 : _a.clients, onCommentRepliesClientsStateChange(comment.cid));
     }
     const onError = (error) => {
         if (pendingFetch) {
@@ -256,7 +291,12 @@ const fetchPage = (pageCid, comment, account, pendingFetch) => __awaiter(void 0,
     };
     let fetchedRepliesPage;
     try {
-        fetchedRepliesPage = yield utils.retryInfinity(() => accountComments[comment.cid].replies.getPage({ cid: pageCid }), { onError, shouldRetry });
+        if (isClientRetired(account.pkc))
+            throw Error("Replies page client retired");
+        const instance = yield withClient(account.pkc, () => getPageFetchComment(comment, account));
+        if (isClientRetired(account.pkc))
+            throw Error("Replies page client retired");
+        fetchedRepliesPage = yield utils.retryInfinity(() => withClient(account.pkc, () => instance.replies.getPage({ cid: pageCid })), { onError, shouldRetry });
     }
     catch (error) {
         const accountWithNewPkc = getAccountWithNewPkc(account, account.id + pageCid, pendingFetch);
@@ -325,8 +365,8 @@ const originalState = repliesPagesStore.getState();
 // async function because some stores have async init
 export const resetRepliesPagesStore = () => __awaiter(void 0, void 0, void 0, function* () {
     fetchPagePending = {};
-    // remove all event listeners
-    listeners.forEach((listener) => listener.removeAllListeners());
+    for (const accountId of fetchPageComments.keys())
+        clearPageComments(accountId);
     // destroy all component subscriptions to the store
     repliesPagesStore.destroy();
     // restore original state

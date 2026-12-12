@@ -13,6 +13,7 @@ import Logger from "@pkcprotocol/pkc-logger";
 import { doesReplyMatchParentCommunity } from "../community-ref.js";
 import { getCommentCommunityAddress, normalizePublicationOptionsForStore } from "../pkc-compat.js";
 import { getPageRpcClients } from "../pkc-compat.js";
+import { isClientRetired, withClient } from "../../stores/accounts/client-lifecycle.js";
 const log = Logger({ namespace: "bitsocial-react-hooks:utils" });
 const merge = (...args) => {
     // @ts-ignore
@@ -275,13 +276,15 @@ export const commentIsValid = (comment_1, ...args_1) => __awaiter(void 0, [comme
     }
     // without a pkc client, e.g. for a feed whose account was deleted, the comment can't be validated,
     // which says nothing about its community, so don't block it
-    if (typeof (pkc === null || pkc === void 0 ? void 0 : pkc.validateComment) !== "function") {
+    if (typeof (pkc === null || pkc === void 0 ? void 0 : pkc.validateComment) !== "function" || isClientRetired(pkc)) {
         return false;
     }
     try {
-        yield pkc.validateComment(comment, { validateReplies });
+        yield withClient(pkc, () => pkc.validateComment(comment, { validateReplies }));
     }
     catch (e) {
+        if (isClientRetired(pkc))
+            return false;
         if (blockCommunity && comment.communityAddress) {
             communitiesWithInvalidComments[comment.communityAddress] = true;
         }

@@ -7,6 +7,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
         step((generator = generator.apply(thisArg, _arguments || [])).next());
     });
 };
+import { resetPublications } from "./publish-with-recovery.js";
 import { getLogErrorCode } from "../../lib/log-tags.js";
 import assert from "../../lib/assert.js";
 import Logger from "@pkcprotocol/pkc-logger";
@@ -19,8 +20,6 @@ import * as accountsActions from "./accounts-actions.js";
 import * as accountsActionsInternal from "./accounts-actions-internal.js";
 import localForage from "localforage";
 import { getAccountsCommentsIndexes, getCommentCidsToAccountsComments, getInitAccountCommentsToUpdate, } from "./utils.js";
-// reset all event listeners in between tests
-export const listeners = [];
 const accountsStore = createStore((setState, getState) => ({
     accounts: {},
     accountIds: [],
@@ -173,7 +172,7 @@ export const resetAccountsStore = () => __awaiter(void 0, void 0, void 0, functi
     (_a = accountsActionsInternal.beginResettingAccountNotifications) === null || _a === void 0 ? void 0 : _a.call(accountsActionsInternal);
     try {
         // remove all event listeners
-        listeners.forEach((listener) => listener.removeAllListeners());
+        resetPublications();
         yield ((_b = accountsActionsInternal.waitForAccountNotificationsMutations) === null || _b === void 0 ? void 0 : _b.call(accountsActionsInternal));
         (_c = accountsActionsInternal.resetLazyAccountHistoryLoaders) === null || _c === void 0 ? void 0 : _c.call(accountsActionsInternal);
         // destroy all component subscriptions to the store

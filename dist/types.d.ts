@@ -24,9 +24,31 @@ export type CommunityIdentifier = {
     name?: string;
     publicKey: string;
 };
+export type AccountSyncOptions = {
+    syncUrl: string;
+    accountName?: string;
+    signal?: AbortSignal;
+};
 export interface UseAccountOptions extends Options {
 }
+export interface AccountKarma {
+    replyUpvoteCount: number;
+    replyDownvoteCount: number;
+    replyScore: number;
+    postUpvoteCount: number;
+    postDownvoteCount: number;
+    postScore: number;
+    upvoteCount: number;
+    downvoteCount: number;
+    score: number;
+}
 export interface UseAccountResult extends Result, Account {
+    /** Calculated from locally known account comments, keyed by their communityAddress. */
+    karmaByCommunity?: Record<string, AccountKarma>;
+    /** Built-in wallet generation. An external login may temporarily replace author.wallets.eth. */
+    ethWalletDerivation?: "legacy" | "hkdf-v1";
+    /** True if this signer may have been used directly as a legacy wallet key. Rotation never clears it. */
+    signerSeedExposed?: boolean;
 }
 export interface UseAccountsOptions extends Options {
 }
@@ -177,6 +199,7 @@ export interface UseRepliesOptions extends Options {
     accountComments?: FeedOptionsAccountComments;
     filter?: CommentsFilter;
     validateOptimistically?: boolean;
+    /** Empty nested lists accept their first replies by default, then remain stable. */
     streamPage?: boolean;
 }
 export interface UseRepliesResult extends Result {
@@ -290,7 +313,13 @@ export interface UseAuthorOptions extends Options {
     authorAddress?: string;
     commentCid?: string;
 }
+export interface KnownCommunityRole extends Role {
+    communityAddress: string;
+    communityPublicKey?: string;
+}
 export interface UseAuthorResult extends Result {
+    /** Matches from cached communities only. An empty list means no known roles. */
+    knownCommunityRoles: KnownCommunityRole[];
     author: Author | undefined;
 }
 export interface UseAuthorCommentsOptions extends Options {
@@ -619,6 +648,14 @@ export type CreateCommunityOptions = {
 export type CreateVoteOptions = {
     [key: string]: any;
 };
+export interface CommentMedia {
+    mediaType: "image" | "gif" | "video" | "audio" | "webpage" | undefined;
+    mediaUrl: string | undefined;
+    thumbnailUrl: string | undefined;
+}
+export interface UseCommentMediaOptions {
+    comment?: Comment;
+}
 export type Comment = {
     [key: string]: any;
 };
@@ -757,6 +794,8 @@ export type AccountEdits = {
     [commentCidOrCommunityAddress: string]: AccountEdit[];
 };
 export type AccountEditPropertySummary = {
+    /** The author publication that supplied this field, absent for moderation. */
+    authorEdit?: AccountEdit;
     timestamp: number;
     value: any;
 };
@@ -834,6 +873,7 @@ export type RepliesFeedOptions = {
     flat?: boolean;
     accountComments?: FeedOptionsAccountComments;
     filter?: CommentsFilter;
+    /** Empty nested lists accept their first replies by default, then remain stable. */
     streamPage?: boolean;
 };
 export type RepliesFeedsOptions = {

@@ -243,41 +243,45 @@ export const useAccountsWithCalculatedProperties = (accounts, accountsComments, 
         return accountsWithCalculatedProperties;
     }, [accounts, accountsComments, accountsNotifications, accountsShortAuthorAddresses]);
 };
+const emptyKarma = () => ({
+    replyUpvoteCount: 0,
+    replyDownvoteCount: 0,
+    replyScore: 0,
+    postUpvoteCount: 0,
+    postDownvoteCount: 0,
+    postScore: 0,
+    upvoteCount: 0,
+    downvoteCount: 0,
+    score: 0,
+});
+const addCommentKarma = (karma, comment) => {
+    const up = comment.upvoteCount || 0;
+    const down = comment.downvoteCount || 0;
+    if (comment.parentCid) {
+        karma.replyUpvoteCount += up;
+        karma.replyDownvoteCount += down;
+        karma.replyScore += up - down;
+    }
+    else {
+        karma.postUpvoteCount += up;
+        karma.postDownvoteCount += down;
+        karma.postScore += up - down;
+    }
+    karma.upvoteCount += up;
+    karma.downvoteCount += down;
+    karma.score += up - down;
+};
 const getAccountCalculatedPropertiesNoCache = (accountComments, notifications) => {
-    const accountCalculatedProperties = {};
-    // add karma
-    const karma = {
-        replyUpvoteCount: 0,
-        replyDownvoteCount: 0,
-        replyScore: 0,
-        postUpvoteCount: 0,
-        postDownvoteCount: 0,
-        postScore: 0,
-        upvoteCount: 0,
-        downvoteCount: 0,
-        score: 0,
-    };
-    const comments = accountComments !== null && accountComments !== void 0 ? accountComments : [];
-    for (const comment of comments) {
-        if (comment.parentCid && comment.upvoteCount) {
-            karma.replyUpvoteCount += comment.upvoteCount;
-        }
-        if (comment.parentCid && comment.downvoteCount) {
-            karma.replyDownvoteCount += comment.downvoteCount;
-        }
-        if (!comment.parentCid && comment.upvoteCount) {
-            karma.postUpvoteCount += comment.upvoteCount;
-        }
-        if (!comment.parentCid && comment.downvoteCount) {
-            karma.postDownvoteCount += comment.downvoteCount;
+    var _a;
+    const karma = emptyKarma();
+    const karmaByCommunity = Object.create(null);
+    for (const comment of accountComments !== null && accountComments !== void 0 ? accountComments : []) {
+        addCommentKarma(karma, comment);
+        const address = comment.communityAddress;
+        if (typeof address === "string" && address) {
+            addCommentKarma(((_a = karmaByCommunity[address]) !== null && _a !== void 0 ? _a : (karmaByCommunity[address] = emptyKarma())), comment);
         }
     }
-    karma.replyScore = karma.replyUpvoteCount - karma.replyDownvoteCount;
-    karma.postScore = karma.postUpvoteCount - karma.postDownvoteCount;
-    karma.upvoteCount = karma.replyUpvoteCount + karma.postUpvoteCount;
-    karma.downvoteCount = karma.replyDownvoteCount + karma.postDownvoteCount;
-    karma.score = karma.upvoteCount - karma.downvoteCount;
-    accountCalculatedProperties.karma = karma;
     // add unreadNotificationCount
     let unreadNotificationCount = 0;
     const notifs = notifications !== null && notifications !== void 0 ? notifications : [];
@@ -286,8 +290,7 @@ const getAccountCalculatedPropertiesNoCache = (accountComments, notifications) =
             unreadNotificationCount++;
         }
     }
-    accountCalculatedProperties.unreadNotificationCount = unreadNotificationCount;
-    return accountCalculatedProperties;
+    return { karma, karmaByCommunity, unreadNotificationCount };
 };
 const getAccountCalculatedProperties = memoize(getAccountCalculatedPropertiesNoCache, { max: 100 });
 const useAccountsAuthorShortAddresses = (accounts) => {

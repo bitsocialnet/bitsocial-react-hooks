@@ -2,12 +2,13 @@ import { Account, Communities, AccountComment, AccountsComments, AccountsComment
 export declare const resolveAccountRole: (account: Account, community: Communities[string]) => Promise<any>;
 export declare const getAccountCommunities: (account: Account, source: Communities | (() => Communities)) => Promise<any>;
 export declare const getCommentCidsToAccountsComments: (accountsComments: AccountsComments) => CommentCidsToAccountsComments;
+export declare const compactStoredOriginalComment: (originalComment: any) => any;
 export declare const sanitizeAccountCommentForState: (comment: Comment) => any;
 export declare const sanitizeStoredAccountComment: (comment: Comment) => any;
 export declare const getAccountCommentsIndex: (accountComments: AccountComment[] | undefined) => AccountCommentsIndex;
 export declare const getAccountsCommentsIndexes: (accountsComments: AccountsComments) => AccountsCommentsIndexes;
 export declare const COMMENT_MODERATION_AUTHOR_SUMMARY_KEY = "commentModeration.author";
-export declare const getAccountEditPropertySummary: (accountEdits: AccountEdit[] | undefined) => {
+export declare const getAccountEditPropertySummary: (accountEdits: AccountEdit[] | undefined, previous?: AccountEditsSummary[string]) => {
     [propertyName: string]: import("../../types.js").AccountEditPropertySummary;
 };
 export declare const getAccountsEditsSummary: (accountEdits: {
@@ -19,6 +20,7 @@ interface CommentLinkDimensions {
     linkHtmlTagName?: "img" | "video" | "audio";
 }
 export declare const fetchCommentLinkDimensions: (link: string) => Promise<CommentLinkDimensions>;
+export declare const signedCommentIdentity: (comment: any) => string;
 export declare const isSameAccountComment: (comment: any, otherComment: any) => boolean;
 export declare const getInitAccountCommentsToUpdate: (accountsComments: AccountsComments) => {
     accountComment: AccountComment;
@@ -39,7 +41,7 @@ declare const utils: {
     getAccountsCommentsIndexes: (accountsComments: AccountsComments) => AccountsCommentsIndexes;
     sanitizeAccountCommentForState: (comment: Comment) => any;
     sanitizeStoredAccountComment: (comment: Comment) => any;
-    getAccountEditPropertySummary: (accountEdits: AccountEdit[] | undefined) => {
+    getAccountEditPropertySummary: (accountEdits: AccountEdit[] | undefined, previous?: AccountEditsSummary[string]) => {
         [propertyName: string]: import("../../types.js").AccountEditPropertySummary;
     };
     getAccountsEditsSummary: (accountEdits: {

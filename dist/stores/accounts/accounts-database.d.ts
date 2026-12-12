@@ -1,3 +1,4 @@
+import { type SyncMetadata } from "./sync-metadata.js";
 import { Accounts, CreateCommentOptions, Account, Comment, AccountsComments, AccountCommentModerationNotifications, AccountCommentReply, AccountsCommentsReplies, AccountDeletedNotifications, AccountsDeletedNotifications, AccountEditsSummary } from "../../types.js";
 export declare const replaceDatabaseArraysWithRollback: (replacements: {
     database: any;
@@ -7,6 +8,7 @@ export declare const replaceDatabaseArraysWithRollback: (replacements: {
 type AddAccountOptions = {
     returnHydratedAccount?: boolean;
     previousAccount?: Account;
+    rotationSource?: Account;
 };
 type ImportedAccountHistory = {
     accountComments?: Comment[];
@@ -18,12 +20,13 @@ declare const database: {
     accountsMetadataDatabase: LocalForage;
     getAccountsVotes: (accountIds: string[]) => Promise<any>;
     getAccountVotes: (accountId: string) => Promise<any>;
-    addAccountVote: (accountId: string, createVoteOptions: CreateCommentOptions) => Promise<void>;
+    addAccountVote: (accountId: string, createVoteOptions: CreateCommentOptions, expectedIndex?: number) => Promise<any>;
     getAccountsComments: (accountIds: string[]) => Promise<AccountsComments>;
     getAccountComments: (accountId: string) => Promise<any[]>;
-    addAccountComment: (accountId: string, comment: CreateCommentOptions | Comment, accountCommentIndex?: number) => Promise<void>;
+    addAccountComment: (accountId: string, comment: CreateCommentOptions | Comment, accountCommentIndex?: number, watchedCid?: string) => Promise<void>;
     updateAccountCommentModerationNotifications: (accountId: string, accountCommentIndex: number, commentCid: string, updateModerationNotifications: (moderationNotifications: AccountCommentModerationNotifications) => AccountCommentModerationNotifications) => Promise<void>;
-    deleteAccountComment: (accountId: string, accountCommentIndex: number) => Promise<void>;
+    deleteAccountComment: (accountId: string, accountCommentIndex: number, expected?: Comment, pendingWrite?: Comment) => Promise<void>;
+    applyCommentDeletions: (accountId: string, deleted: Set<string>) => Promise<void>;
     addAccount: (account: Account, options?: AddAccountOptions) => Promise<Account | undefined>;
     rememberAccountSnapshot: (account: Account) => void;
     getAccountSnapshot: (account: Account) => Account;
@@ -31,8 +34,8 @@ declare const database: {
     removeAccount: (account: Account) => Promise<void>;
     repairAccountsMetadata: () => Promise<string[]>;
     getExportedAccountJson: (accountId: string) => Promise<string>;
-    getAccounts: (accountIds: string[]) => Promise<Accounts>;
-    getAccount: (accountId: string) => Promise<Account>;
+    getAccounts: (accountIds: string[], reuse?: Account) => Promise<Accounts>;
+    getAccount: (accountId: string, reuse?: Account) => Promise<Account>;
     addAccountCommentReply: (accountId: string, reply: AccountCommentReply) => Promise<void>;
     removeAccountCommentReply: (accountId: string, replyCid: string) => Promise<void>;
     getAccountCommentsReplies: (accountId: string) => Promise<{}>;
@@ -48,7 +51,7 @@ declare const database: {
         [k: string]: AccountEditsSummary;
     }>;
     getAccountEditsSummary: (accountId: string) => Promise<AccountEditsSummary>;
-    addAccountEdit: (accountId: string, createEditOptions: CreateCommentOptions) => Promise<void>;
+    addAccountEdit: (accountId: string, createEditOptions: CreateCommentOptions) => Promise<any[]>;
     deleteAccountEdit: (accountId: string, editToDelete: CreateCommentOptions) => Promise<boolean>;
     importAccountHistory: (accountId: string, accountHistory: ImportedAccountHistory) => Promise<{
         accountComments: any[];
@@ -57,7 +60,8 @@ declare const database: {
         };
         accountEditsSummary: AccountEditsSummary;
     }>;
-    mergeAccountHistory: (accountId: string, accountHistory: ImportedAccountHistory, { onEditsSummaryChanged, }?: {
+    mergeAccountHistory: (accountId: string, accountHistory: ImportedAccountHistory, { sync, onEditsSummaryChanged, }?: {
+        sync?: boolean;
         onEditsSummaryChanged?: (summary: Record<string, any>) => void;
     }) => Promise<{
         replacedAccountComments: any[];
@@ -66,9 +70,14 @@ declare const database: {
             vote: any;
             previousVote: any;
         }>;
-        changedAccountEditsSummary: AccountEditsSummary;
+        changedAccountEditsSummary: {
+            [k: string]: {
+                [propertyName: string]: import("../../types.js").AccountEditPropertySummary;
+            };
+        };
         error: any;
     }>;
+    mergeSyncSettings: (accountId: string, seed: string, remote: SyncMetadata) => Promise<Account | null>;
     accountVersion: number;
     migrate: () => Promise<void>;
     getAccountsDatabaseName: (databaseName: string) => string;

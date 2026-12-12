@@ -18,6 +18,9 @@ var __rest = (this && this.__rest) || function (s, e) {
         }
     return t;
 };
+import { stringify } from "safe-stable-stringify";
+import { getStoredAuthorKey } from "../../lib/author-identity.js";
+import { withClient } from "./client-lifecycle.js";
 import { resolveAuthorNameWithProtocol } from "../../lib/pkc-compat.js";
 import assert from "../../lib/assert.js";
 import Logger from "@pkcprotocol/pkc-logger";
@@ -56,10 +59,10 @@ export const resolveAccountRole = (account, community) => __awaiter(void 0, void
 });
 const verifyAccountRoleName = (account) => __awaiter(void 0, void 0, void 0, function* () {
     try {
-        const resolved = yield resolveAuthorNameWithProtocol(account.pkc, {
+        const resolved = yield withClient(account.pkc, () => resolveAuthorNameWithProtocol(account.pkc, {
             name: account.author.name,
             cache: { maxAge: 0 },
-        });
+        }));
         return resolved === account.author.publicKey;
     }
     catch (error) {
@@ -147,7 +150,7 @@ const compactStoredCommentAuthor = (author) => {
     });
     return compactAuthor && Object.keys(compactAuthor).length > 0 ? compactAuthor : undefined;
 };
-const compactStoredOriginalComment = (originalComment) => {
+export const compactStoredOriginalComment = (originalComment) => {
     if (!originalComment || typeof originalComment !== "object") {
         return undefined;
     }
@@ -161,6 +164,7 @@ const compactStoredOriginalComment = (originalComment) => {
         linkHtmlTagName: originalComment.linkHtmlTagName,
         thumbnailUrl: originalComment.thumbnailUrl,
         media: originalComment.media,
+        flairs: originalComment.flairs,
         spoiler: originalComment.spoiler,
         nsfw: originalComment.nsfw,
         deleted: originalComment.deleted,
@@ -249,7 +253,12 @@ const accountEditNonPropertyNames = new Set([
     "clientId",
     "commentCid",
     "communityAddress",
-    "communityAddress",
+    "communityName",
+    "communityPublicKey",
+    "challengeRequest",
+    "challengeAnswers",
+    "signature",
+    "protocolVersion",
     "timestamp",
 ]);
 export const COMMENT_MODERATION_AUTHOR_SUMMARY_KEY = "commentModeration.author";
@@ -273,11 +282,34 @@ const normalizeAccountEditForSummary = (accountEdit) => {
     delete normalizedAccountEdit.communityEdit;
     return normalizedAccountEdit;
 };
-export const getAccountEditPropertySummary = (accountEdits) => {
+// Keep only the public author-edit options. A moderation can set some of the same
+// properties, but it isn't the author's edit. Never borrow an older edit's signature.
+const getAuthorEdit = (edit) => {
+    if (!(edit === null || edit === void 0 ? void 0 : edit.commentCid) || edit.commentModeration || edit.communityEdit)
+        return;
+    const authorEdit = { commentCid: edit.commentCid, timestamp: edit.timestamp };
+    for (const field of [
+        "communityAddress",
+        "communityName",
+        "communityPublicKey",
+        "content",
+        "deleted",
+        "flairs",
+        "spoiler",
+        "nsfw",
+        "reason",
+    ]) {
+        if (edit[field] !== undefined)
+            authorEdit[field] = edit[field];
+    }
+    return authorEdit;
+};
+export const getAccountEditPropertySummary = (accountEdits, previous) => {
     var _a;
-    const accountEditPropertySummary = {};
+    const accountEditPropertySummary = Object.assign({}, previous);
     for (const accountEdit of accountEdits || []) {
         const normalizedAccountEdit = normalizeAccountEditForSummary(accountEdit);
+        const authorEdit = getAuthorEdit(accountEdit);
         for (const propertyName in normalizedAccountEdit) {
             if ((normalizedAccountEdit[propertyName] === undefined &&
                 propertyName !== COMMENT_MODERATION_AUTHOR_SUMMARY_KEY) ||
@@ -286,10 +318,9 @@ export const getAccountEditPropertySummary = (accountEdits) => {
             }
             const previousTimestamp = ((_a = accountEditPropertySummary[propertyName]) === null || _a === void 0 ? void 0 : _a.timestamp) || 0;
             if ((normalizedAccountEdit.timestamp || 0) >= previousTimestamp) {
-                accountEditPropertySummary[propertyName] = {
-                    timestamp: normalizedAccountEdit.timestamp,
-                    value: normalizedAccountEdit[propertyName],
-                };
+                // Keep insertion order aligned with publication order for same-second edits.
+                delete accountEditPropertySummary[propertyName];
+                accountEditPropertySummary[propertyName] = Object.assign({ timestamp: normalizedAccountEdit.timestamp, value: normalizedAccountEdit[propertyName] }, ((authorEdit === null || authorEdit === void 0 ? void 0 : authorEdit[propertyName]) !== undefined && { authorEdit }));
             }
         }
     }
@@ -422,16 +453,29 @@ export const fetchCommentLinkDimensions = (link) => __awaiter(void 0, void 0, vo
 // and still pending or failed on the other. Without a cid on both sides, it is the comment published
 // at the same time and place with the same signed fields; an edit changes the content and keeps the
 // signed one in original, which leaves out a field the comment was signed without.
-const getSignedCommentField = (comment, field) => (comment === null || comment === void 0 ? void 0 : comment.original) ? comment.original[field] : comment === null || comment === void 0 ? void 0 : comment[field];
+export const signedCommentIdentity = (comment) => {
+    var _a, _b, _c, _d, _e;
+    const original = (_a = comment === null || comment === void 0 ? void 0 : comment.original) !== null && _a !== void 0 ? _a : comment;
+    // Use the same stable payload for import and sync. JSON key order in galleries
+    // and embedded crossposts can differ between a pending and a confirmed copy.
+    // Moderation can replace flairs and flags, and link metadata can arrive after
+    // the pending row. Neither identifies a different publication.
+    return stringify([
+        comment === null || comment === void 0 ? void 0 : comment.timestamp,
+        comment === null || comment === void 0 ? void 0 : comment.communityAddress,
+        comment === null || comment === void 0 ? void 0 : comment.parentCid,
+        (_b = getStoredAuthorKey(comment === null || comment === void 0 ? void 0 : comment.author)) !== null && _b !== void 0 ? _b : getStoredAuthorKey(original === null || original === void 0 ? void 0 : original.author),
+        original === null || original === void 0 ? void 0 : original.content,
+        original === null || original === void 0 ? void 0 : original.title,
+        original === null || original === void 0 ? void 0 : original.link,
+        (_c = original === null || original === void 0 ? void 0 : original.gallery) !== null && _c !== void 0 ? _c : comment === null || comment === void 0 ? void 0 : comment.gallery,
+        (_d = original === null || original === void 0 ? void 0 : original.crosspost) !== null && _d !== void 0 ? _d : comment === null || comment === void 0 ? void 0 : comment.crosspost,
+        (_e = original === null || original === void 0 ? void 0 : original.quotedCids) !== null && _e !== void 0 ? _e : comment === null || comment === void 0 ? void 0 : comment.quotedCids,
+    ]);
+};
 export const isSameAccountComment = (comment, otherComment) => (comment === null || comment === void 0 ? void 0 : comment.cid) && (otherComment === null || otherComment === void 0 ? void 0 : otherComment.cid)
     ? comment.cid === otherComment.cid
-    : (comment === null || comment === void 0 ? void 0 : comment.timestamp) === (otherComment === null || otherComment === void 0 ? void 0 : otherComment.timestamp) &&
-        (comment === null || comment === void 0 ? void 0 : comment.communityAddress) === (otherComment === null || otherComment === void 0 ? void 0 : otherComment.communityAddress) &&
-        (comment === null || comment === void 0 ? void 0 : comment.parentCid) === (otherComment === null || otherComment === void 0 ? void 0 : otherComment.parentCid) &&
-        getSignedCommentField(comment, "content") ===
-            getSignedCommentField(otherComment, "content") &&
-        getSignedCommentField(comment, "title") === getSignedCommentField(otherComment, "title") &&
-        getSignedCommentField(comment, "link") === getSignedCommentField(otherComment, "link");
+    : signedCommentIdentity(comment) === signedCommentIdentity(otherComment);
 export const getInitAccountCommentsToUpdate = (accountsComments) => {
     const accountCommentsToUpdate = [];
     for (const accountId in accountsComments) {

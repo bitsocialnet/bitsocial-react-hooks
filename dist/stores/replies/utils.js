@@ -11,15 +11,17 @@ import { getRepliesPages, getRepliesFirstPageCid } from "../replies-pages/index.
 import repliesSorter from "../feeds/feed-sorter.js";
 import { getNewestAccountComments } from "../feeds/utils.js";
 import accountsStore from "../accounts/index.js";
-import { flattenCommentsPages, commentIsValid, removeInvalidComments } from "../../lib/utils/index.js";
+import { flattenCommentsPages, commentIsValid } from "../../lib/utils/index.js";
+import { isNotificationReply } from "./notification-replies.js";
 import { doesReplyMatchParentCommunity, findLoadedCommentCommunity, hasLegacyCommunityAddress, } from "../../lib/community-ref.js";
 import Logger from "@pkcprotocol/pkc-logger";
-import { getReplyPageSortType, isFlatSortType, isPinnedFirstReplySortType, resolveReplySortType, } from "../../lib/page-sorts.js";
+import { getReplyPageSortType, isFlatSortType, isPinnedFirstReplySortType, isReplySortTypeUnavailable, resolveReplySortType, } from "../../lib/page-sorts.js";
 const log = Logger({ namespace: "bitsocial-react-hooks:replies:stores" });
 /**
  * Calculate the feeds from all the loaded replies pages, filter and sort them
  */
-export const getFilteredSortedFeeds = (feedsOptions, comments, repliesPages, accounts, communities) => {
+export const getFilteredSortedFeeds = (feedsOptions, comments, repliesPages, accounts, communities, notifications) => {
+    var _a, _b, _c, _d, _e, _f, _g, _h;
     // calculate each feed
     let feeds = {};
     for (const feedName in feedsOptions) {
@@ -68,11 +70,38 @@ export const getFilteredSortedFeeds = (feedsOptions, comments, repliesPages, acc
         if (flat || (isFlatSortType(sortType) && pageSortType !== sortType)) {
             bufferedFeedReplies = flattenCommentsPages({ comments: bufferedFeedReplies });
         }
+        // A notification can precede even the first published reply page. An explicitly
+        // unavailable sort still stays empty. Never substitute an inbox copy for a page row.
+        const byParent = notifications === null || notifications === void 0 ? void 0 : notifications.get(accountId);
+        const includeDescendants = flat || isFlatSortType(sortType !== null && sortType !== void 0 ? sortType : requestedSortType);
+        if (comment &&
+            (byParent === null || byParent === void 0 ? void 0 : byParent.size) &&
+            (includeDescendants || byParent.has(comment.cid)) &&
+            !isReplySortTypeUnavailable(comment, requestedSortType)) {
+            const known = new Set(bufferedFeedReplies.map((reply) => reply.cid));
+            const parentKey = (_c = (_b = (_a = comment.raw) === null || _a === void 0 ? void 0 : _a.comment) === null || _b === void 0 ? void 0 : _b.communityPublicKey) !== null && _c !== void 0 ? _c : comment.communityPublicKey;
+            const parents = includeDescendants ? [comment, ...bufferedFeedReplies] : [comment];
+            for (const parent of parents) {
+                for (const reply of (_d = byParent.get(parent.cid)) !== null && _d !== void 0 ? _d : []) {
+                    const replyKey = (_g = (_f = (_e = reply.raw) === null || _e === void 0 ? void 0 : _e.comment) === null || _f === void 0 ? void 0 : _f.communityPublicKey) !== null && _g !== void 0 ? _g : reply.communityPublicKey;
+                    if (known.has(reply.cid) ||
+                        reply.depth !== parent.depth + 1 ||
+                        (reply.postCid && reply.postCid !== ((_h = comment.postCid) !== null && _h !== void 0 ? _h : comment.cid)) ||
+                        (parentKey && replyKey && parentKey !== replyKey) ||
+                        !replyMatchesCommunity(reply))
+                        continue;
+                    known.add(reply.cid);
+                    bufferedFeedReplies.push(reply);
+                    if (includeDescendants)
+                        parents.push(reply);
+                }
+            }
+        }
         // sort the feed before filtering to get more accurate results
         // pinned replies go first unless the community's record says this sort ranks them like any
         // other reply; without the community record the pkc-js default (pinned first) applies
-        const sortedBufferedFeedReplies = repliesSorter.sort(sortType, bufferedFeedReplies, {
-            pinnedFirst: isPinnedFirstReplySortType(community, comment, sortType),
+        const sortedBufferedFeedReplies = repliesSorter.sort(sortType !== null && sortType !== void 0 ? sortType : requestedSortType, bufferedFeedReplies, {
+            pinnedFirst: isPinnedFirstReplySortType(community, comment, sortType !== null && sortType !== void 0 ? sortType : requestedSortType),
         });
         // filter the feed
         const filteredSortedBufferedFeedReplies = [];
@@ -141,19 +170,25 @@ const canonicalFeedRefreshedAfterReply = (reply, feedUpdatedAt) => typeof feedUp
 const shouldHidePurgedAccountReply = (reply, hidePurgedAccountReplies, feedUpdatedAt) => hidePurgedAccountReplies &&
     isPurgedAccountReply(reply) &&
     canonicalFeedRefreshedAfterReply(reply, feedUpdatedAt);
+// Inbox replies were validated before they could enter the buffer.
+const validateReplies = (replies, pkc) => __awaiter(void 0, void 0, void 0, function* () {
+    const valid = yield Promise.all(replies.map((reply) => isNotificationReply(reply) || commentIsValid(reply, { validateReplies: false }, pkc)));
+    return replies.filter((_, index) => valid[index]);
+});
 export const getLoadedFeeds = (feedsOptions_1, loadedFeeds_1, bufferedFeeds_1, accounts_1, ...args_1) => __awaiter(void 0, [feedsOptions_1, loadedFeeds_1, bufferedFeeds_1, accounts_1, ...args_1], void 0, function* (feedsOptions, loadedFeeds, bufferedFeeds, accounts, options = {}) {
-    var _a;
+    var _a, _b;
     const loadedFeedsMissingReplies = {};
     for (const feedName in feedsOptions) {
         const { pageNumber, repliesPerPage, accountId, streamPage } = feedsOptions[feedName];
         // TODO: fix design issue, pageNumber shouldnt be increased when loadMore is called and repliesPerPage not reached
-        // if not always streaming replies, and page number didn't increase, skip updating
-        // so UI isn't displaced when new nested replies are added
+        // An empty nested list can take its first replies without moving any displayed children.
+        // Always record the page number so that later arrivals wait for loadMore.
         if (!alwaysStreamPage(feedsOptions[feedName]) &&
-            !pageNumberIncreased(feedName, pageNumber, loadedFeeds[feedName], bufferedFeeds[feedName])) {
+            !pageNumberIncreased(feedName, pageNumber, loadedFeeds[feedName], bufferedFeeds[feedName]) &&
+            (streamPage === false || ((_a = loadedFeeds[feedName]) === null || _a === void 0 ? void 0 : _a.length))) {
             continue;
         }
-        const pkc = (_a = accounts[accountId]) === null || _a === void 0 ? void 0 : _a.pkc;
+        const pkc = (_b = accounts[accountId]) === null || _b === void 0 ? void 0 : _b.pkc;
         // the feed's account was deleted, it can't validate replies, so leave the feed as it was
         if (!pkc) {
             continue;
@@ -171,12 +206,12 @@ export const getLoadedFeeds = (feedsOptions_1, loadedFeeds_1, bufferedFeeds_1, a
                 break;
             pendingReplies.push(reply);
             if (missingReplies.length + pendingReplies.length >= missingRepliesCount) {
-                missingReplies.push(...(yield removeInvalidComments(pendingReplies, { validateReplies: false }, pkc)));
+                missingReplies.push(...(yield validateReplies(pendingReplies, pkc)));
                 pendingReplies = [];
             }
         }
         if (pendingReplies.length) {
-            missingReplies.push(...(yield removeInvalidComments(pendingReplies, { validateReplies: false }, pkc)));
+            missingReplies.push(...(yield validateReplies(pendingReplies, pkc)));
         }
         // the current loaded feed already exist and doesn't need new replies
         if (missingReplies.length === 0 && loadedFeeds[feedName]) {
@@ -389,17 +424,26 @@ export const getUpdatedFeeds = (feedsOptions, filteredSortedFeeds, updatedFeeds,
         }
         for (let i = 0; i < updatedFeed.length; i++) {
             const loadedReply = updatedFeed[i];
+            const previousUpdatedReply = previousUpdatedFeed[i];
+            const sameCid = (previousUpdatedReply === null || previousUpdatedReply === void 0 ? void 0 : previousUpdatedReply.cid) === (loadedReply === null || loadedReply === void 0 ? void 0 : loadedReply.cid);
+            // Dismissing a notification can refill its slot without changing page length.
+            if (!sameCid)
+                updatedFeedChanged = true;
             if (!(loadedReply === null || loadedReply === void 0 ? void 0 : loadedReply.cid)) {
                 continue;
             }
-            const previousUpdatedReply = previousUpdatedFeed[i];
-            if ((previousUpdatedReply === null || previousUpdatedReply === void 0 ? void 0 : previousUpdatedReply.cid) === loadedReply.cid &&
-                (previousUpdatedReply.updatedAt || 0) > (loadedReply.updatedAt || 0)) {
+            if (sameCid &&
+                previousUpdatedReply !== loadedReply &&
+                (isNotificationReply(previousUpdatedReply) || isNotificationReply(loadedReply))) {
+                updatedFeedChanged = true;
+                continue;
+            }
+            if (sameCid && (previousUpdatedReply.updatedAt || 0) > (loadedReply.updatedAt || 0)) {
                 updatedFeed[i] = previousUpdatedReply;
                 updatedFeedChanged = true;
             }
             const candidateReply = filteredRepliesByCid.get(loadedReply.cid);
-            if (!candidateReply) {
+            if (!candidateReply || isNotificationReply(candidateReply)) {
                 continue;
             }
             if ((candidateReply.updatedAt || 0) <= (((_c = updatedFeed[i]) === null || _c === void 0 ? void 0 : _c.updatedAt) || 0)) {

@@ -1,3 +1,5 @@
+import { hkdf } from "@noble/hashes/hkdf.js";
+import { sha256 } from "@noble/hashes/sha2.js";
 import { ed25519 } from "@noble/curves/ed25519.js";
 import { secp256k1 } from "@noble/curves/secp256k1.js";
 import { keccak_256 } from "@noble/hashes/sha3.js";
@@ -108,11 +110,36 @@ export const verifyAuthorWallet = (wallet, authorPublicKey, options) => {
     return { outcome: "valid" };
 };
 /** The key address (12D3KooW...) of a PKC private key (base64 ed25519 seed), as pkc-js derives it. */
-export const getKeyAddressFromPkcPrivateKey = (privateKeyBase64) => {
-    const privateKeyBytes = Uint8Array.from(atob(privateKeyBase64), (c) => c.charCodeAt(0));
-    if (privateKeyBytes.length !== 32) {
+const decodeSeed = (privateKeyBase64) => {
+    const seed = Uint8Array.from(atob(privateKeyBase64), (c) => c.charCodeAt(0));
+    if (seed.length !== 32)
         throw Error("failed getting key address from private key not 32 bytes");
+    return seed;
+};
+/** Deterministic v1 built-in wallet. The Ed25519 seed itself is never exported as an ETH key. */
+export const deriveEthPrivateKey = (privateKeyBase64) => {
+    const seed = decodeSeed(privateKeyBase64);
+    const domain = "bitsocial-author-wallet-eth/v1";
+    for (let retry = 0;; retry++) {
+        const info = utf8ToBytes(retry ? `${domain}/${retry}` : domain);
+        const key = hkdf(sha256, seed, undefined, info, 32);
+        if (secp256k1.utils.isValidSecretKey(key))
+            return `0x${bytesToHex(key)}`;
     }
+};
+// Only used when classifying an existing wallet. A seed can be valid for Ed25519
+// without being in the secp256k1 scalar range.
+export const matchesLegacyEthAddress = (privateKeyBase64, address) => {
+    if (typeof address !== "string" || !/^0x[0-9a-f]{40}$/i.test(address))
+        return false;
+    const seed = decodeSeed(privateKeyBase64);
+    if (!secp256k1.utils.isValidSecretKey(seed))
+        return false;
+    const publicKey = secp256k1.getPublicKey(seed, false);
+    return address.toLowerCase() === `0x${bytesToHex(keccak_256(publicKey.slice(1)).slice(12))}`;
+};
+export const getKeyAddressFromPkcPrivateKey = (privateKeyBase64) => {
+    const privateKeyBytes = decodeSeed(privateKeyBase64);
     return getPkcAddressFromPublicKey(uint8ArrayToString(ed25519.getPublicKey(privateKeyBytes), "base64"));
 };
 //# sourceMappingURL=author-wallet-proof.js.map

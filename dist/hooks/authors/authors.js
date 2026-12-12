@@ -7,8 +7,10 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
         step((generator = generator.apply(thisArg, _arguments || [])).next());
     });
 };
+import { withClient } from "../../stores/accounts/client-lifecycle.js";
 import { getLogErrorCode } from "../../lib/log-tags.js";
 import { matchesAuthorIdentifier } from "../../lib/author-identity.js";
+import isEqual from "../../lib/is-equal.js";
 import { useEffect, useState, useMemo, useRef } from "react";
 import useInterval from "../utils/use-interval.js";
 import { useAccount } from "../accounts/index.js";
@@ -19,6 +21,7 @@ import { useNftMetadataUrl, useNftImageUrl, useVerifiedAuthorAvatarSignature, us
 import { useComment } from "../comments.js";
 import { useAuthorCommentsName, usePkcAddress } from "./utils.js";
 import useAuthorsCommentsStore from "../../stores/authors-comments/index.js";
+import useCommunitiesStore from "../../stores/communities/index.js";
 import PkcJs from "../../lib/pkc-js/index.js";
 import { getChainProviders, getMatchingNameResolvers, getProtocolClient, getProtocolNameResolverClients, resolveAuthorNameWithProtocol, } from "../../lib/pkc-compat.js";
 import QuickLRU from "quick-lru";
@@ -145,6 +148,46 @@ export function useAuthorComments(options) {
         errors,
     }), [authorComments, lastCommentCid, hasMore, errors, state]);
 }
+const roleRank = ["moderator", "admin", "owner"];
+function roleAt(community, identifier) {
+    const { roles } = community;
+    if (!identifier || !roles || !Object.prototype.hasOwnProperty.call(roles, identifier))
+        return;
+    const entry = roles[identifier];
+    if (!entry || !Object.prototype.hasOwnProperty.call(entry, "role"))
+        return;
+    const role = entry.role;
+    return roleRank.includes(role) ? role : undefined;
+}
+function getKnownCommunityRoles(communities, publicKey, verifiedName) {
+    var _a, _b;
+    if (!publicKey)
+        return [];
+    // A name and a key can cache the same community. Choose its newest record before
+    // checking roles so a stale alias cannot undo a revocation.
+    const latest = new Map();
+    for (const community of Object.values(communities)) {
+        const key = (community === null || community === void 0 ? void 0 : community.publicKey) || (community === null || community === void 0 ? void 0 : community.address);
+        if (typeof key !== "string" || !key)
+            continue;
+        const previous = latest.get(key);
+        if (!previous || ((_a = community.updatedAt) !== null && _a !== void 0 ? _a : 0) > ((_b = previous.updatedAt) !== null && _b !== void 0 ? _b : 0)) {
+            latest.set(key, community);
+        }
+    }
+    const known = [];
+    for (const key of [...latest.keys()].sort()) {
+        const community = latest.get(key);
+        const byKey = roleAt(community, publicKey);
+        const byName = roleAt(community, verifiedName);
+        const role = byName && (!byKey || roleRank.indexOf(byName) > roleRank.indexOf(byKey)) ? byName : byKey;
+        if (!role)
+            continue;
+        const address = community.nameResolved === true ? community.name : community.address;
+        known.push(Object.assign(Object.assign({ communityAddress: community.nameResolved !== false && typeof address === "string" && address ? address : key }, (community.publicKey ? { communityPublicKey: community.publicKey } : {})), { role }));
+    }
+    return known;
+}
 /**
  * @param authorAddress - The address of the author
  * @param commentCid - The last known comment cid of the author (not possible to get an author without providing at least 1 comment cid)
@@ -210,6 +253,21 @@ export function useAuthor(options) {
     if (!useAuthorError && !waitingForName) {
         author = comment === null || comment === void 0 ? void 0 : comment.author;
     }
+    // The display address alone proves neither a signer nor ownership of a name.
+    // Reuse the profile's existing verification, never initiate a lookup for a role.
+    const verifiedKey = author &&
+        authorAddress &&
+        (verifiedHere || matchesAuthorIdentifier(author, authorAddress)) &&
+        typeof author.publicKey === "string" &&
+        !author.publicKey.includes(".")
+        ? author.publicKey
+        : undefined;
+    const verifiedName = (verifiedHere || (author === null || author === void 0 ? void 0 : author.nameResolved) === true) &&
+        typeof (author === null || author === void 0 ? void 0 : author.name) === "string" &&
+        author.name.includes(".")
+        ? author.name
+        : undefined;
+    const knownCommunityRoles = useCommunitiesStore(({ communities }) => getKnownCommunityRoles(communities, verifiedKey, verifiedName), isEqual);
     // merge comment.errors with useAuthorError
     const errors = useMemo(() => {
         if (useAuthorError) {
@@ -231,10 +289,11 @@ export function useAuthor(options) {
     }
     return useMemo(() => ({
         author,
+        knownCommunityRoles,
         state,
         error: errors[errors.length - 1],
         errors,
-    }), [author, errors, state]);
+    }), [author, knownCommunityRoles, errors, state]);
 }
 /**
  * @deprecated Use suggested.avatarUrl from the verified BSIP-14 author community at the author's signer key.
@@ -334,7 +393,7 @@ export function useAuthorAddress(options) {
             if (existing)
                 return existing;
             log("useAuthorAddress protocol.resolveAuthorName", { name: addr });
-            return cacheResolveAuthorAddressPromise(addr, resolveAuthorNameWithProtocol(protocolClient, { name: addr }));
+            return cacheResolveAuthorAddressPromise(addr, withClient(protocolClient, () => resolveAuthorNameWithProtocol(protocolClient, { name: addr })));
         };
         const resolveAuthorAddress = () => __awaiter(this, void 0, void 0, function* () {
             const cached = resolvedAuthorAddressCache.get(addr);
@@ -458,9 +517,7 @@ export function useResolvedAuthorAddress(options) {
             return resolveAuthorAddressPromises[nameToResolve];
         }
         log("useResolvedAuthorAddress protocol.resolveAuthorName", { name: nameToResolve });
-        return cacheResolveAuthorAddressPromise(nameToResolve, resolveAuthorNameWithProtocol(protocolClient, {
-            name: nameToResolve,
-        }));
+        return cacheResolveAuthorAddressPromise(nameToResolve, withClient(protocolClient, () => resolveAuthorNameWithProtocol(protocolClient, { name: nameToResolve })));
     };
     const resolveAuthorAddress = () => __awaiter(this, void 0, void 0, function* () {
         const cached = resolvedAuthorAddressCache.get(nameToResolve);

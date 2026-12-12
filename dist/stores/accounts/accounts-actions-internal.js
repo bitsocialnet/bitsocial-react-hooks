@@ -10,8 +10,9 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
 import { getLogErrorCode } from "../../lib/log-tags.js";
 import { getStoredAuthorKey } from "../../lib/author-identity.js";
 // internal accounts actions that are not called by the user
-import accountsStore, { listeners } from "./accounts-store.js";
+import accountsStore from "./accounts-store.js";
 import accountsDatabase from "./accounts-database.js";
+import { retainClient, withClient } from "./client-lifecycle.js";
 import Logger from "@pkcprotocol/pkc-logger";
 import assert from "../../lib/assert.js";
 import isEqual from "../../lib/is-equal.js";
@@ -36,6 +37,7 @@ export const endDeletingAccountNotifications = (accountId) => {
 };
 export const beginResettingAccountNotifications = () => {
     resettingAccountNotificationsCount++;
+    stopAccountCommentUpdates();
 };
 export const endResettingAccountNotifications = () => {
     resettingAccountNotificationsCount = Math.max(0, resettingAccountNotificationsCount - 1);
@@ -188,6 +190,30 @@ const clearModerationNotificationDeletions = (accountId, commentCid, types) => q
         };
     });
 }));
+// A watcher belongs to one account even when two accounts share a client or a CID.
+// Register before createComment resolves so a replacement can cancel pending work too.
+const accountCommentUpdates = new Map();
+export const stopAccountCommentUpdates = (accountId, replacement) => {
+    var _a;
+    for (const watcher of [...accountCommentUpdates.values()]) {
+        if (accountId !== undefined && watcher.accountId !== accountId)
+            continue;
+        watcher.stop();
+        if ((replacement === null || replacement === void 0 ? void 0 : replacement.id) !== watcher.accountId)
+            continue;
+        const index = getAccountCommentIndexByCid(watcher.accountId, watcher.cid);
+        if (index === undefined)
+            continue;
+        const stored = (_a = accountsStore.getState().accountsComments[watcher.accountId]) === null || _a === void 0 ? void 0 : _a[index];
+        if ((stored === null || stored === void 0 ? void 0 : stored.cid) !== watcher.cid)
+            continue;
+        startUpdatingAccountCommentOnCommentUpdateEvents(stored, replacement, index).catch((error) => log.error("restart account comment updates failed", {
+            accountId,
+            commentCid: watcher.cid,
+            errorCode: getLogErrorCode(error),
+        }));
+    }
+};
 // TODO: we currently subscribe to updates for every single comment
 // in the user's account history. This probably does not scale, we
 // need to eventually schedule and queue older comments to look
@@ -196,49 +222,88 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = (comment, accoun
     var _a;
     assert(typeof accountCommentIndex === "number", `startUpdatingAccountCommentOnCommentUpdateEvents accountCommentIndex '${accountCommentIndex}' not a number`);
     assert(typeof (account === null || account === void 0 ? void 0 : account.id) === "string", `startUpdatingAccountCommentOnCommentUpdateEvents account '${account}' account.id '${account === null || account === void 0 ? void 0 : account.id}' not a string`);
-    const commentArgument = comment;
     // comment doesn't have a cid yet, so can't receive updates
     if (!comment.cid) {
         return;
     }
+    // Publishing may finish after an account was edited or deleted.
+    const currentAccount = accountsStore.getState().accounts[account.id];
+    if (!currentAccount)
+        return;
+    if (currentAccount.pkc !== account.pkc) {
+        account = currentAccount;
+        comment = sanitizeStoredAccountComment(utils.clone(comment));
+    }
+    const commentArgument = comment;
     // account comment already updating
     const updatingKey = getAccountCommentUpdatingKey(account.id, comment.cid);
     if (accountsStore.getState().accountsCommentsUpdating[updatingKey]) {
         return;
     }
+    const release = retainClient(account.pkc);
+    let stopped = false;
+    let liveComment;
+    const close = (live) => __awaiter(void 0, void 0, void 0, function* () {
+        var _a, _b;
+        try {
+            (_a = live.removeAllListeners) === null || _a === void 0 ? void 0 : _a.call(live);
+        }
+        catch (error) {
+            log.trace("remove account comment listeners failed", { errorCode: getLogErrorCode(error) });
+        }
+        try {
+            yield ((_b = live.stop) === null || _b === void 0 ? void 0 : _b.call(live));
+        }
+        catch (error) {
+            log.trace("stop account comment failed", { errorCode: getLogErrorCode(error) });
+        }
+        finally {
+            release();
+        }
+    });
+    const stop = () => {
+        if (stopped)
+            return;
+        stopped = true;
+        accountCommentUpdates.delete(updatingKey);
+        accountsStore.setState(({ accountsCommentsUpdating }) => {
+            const next = Object.assign({}, accountsCommentsUpdating);
+            delete next[updatingKey];
+            return { accountsCommentsUpdating: next };
+        });
+        if (liveComment)
+            void close(liveComment);
+    };
+    accountCommentUpdates.set(updatingKey, { accountId: account.id, cid: comment.cid, stop });
     accountsStore.setState(({ accountsCommentsUpdating }) => ({
         accountsCommentsUpdating: Object.assign(Object.assign({}, accountsCommentsUpdating), { [updatingKey]: true }),
     }));
     // comment is not a `Comment` instance
     if (!comment.on) {
-        comment = backfillPublicationCommunityAddress(yield account.pkc.createComment(normalizePublicationOptionsForPkc(account.pkc, comment)), comment);
+        try {
+            comment = backfillPublicationCommunityAddress(yield account.pkc.createComment(normalizePublicationOptionsForPkc(account.pkc, comment)), comment);
+        }
+        catch (error) {
+            stop();
+            release();
+            throw error;
+        }
     }
+    if (stopped)
+        return close(comment);
+    liveComment = comment;
     const initialStoredComment = (_a = accountsStore.getState().accountsComments[account.id]) === null || _a === void 0 ? void 0 : _a[accountCommentIndex];
     backfillLiveCommentCommunityAddress(comment, getCommentCommunityAddress(commentArgument) ||
         (initialStoredComment === null || initialStoredComment === void 0 ? void 0 : initialStoredComment.communityAddress) ||
         (initialStoredComment === null || initialStoredComment === void 0 ? void 0 : initialStoredComment.communityAddress));
-    comment.on("update", (updatedComment) => __awaiter(void 0, void 0, void 0, function* () {
+    const onUpdate = (updatedComment) => __awaiter(void 0, void 0, void 0, function* () {
         var _a, _b;
+        if (stopped || deletingNotificationAccountIds.has(account.id))
+            return;
         const currentIndex = getAccountCommentIndexByCid(account.id, updatedComment.cid);
         // the account no longer has the comment, e.g. it was deleted
         if (currentIndex === undefined) {
-            accountsStore.setState(({ accountsCommentsUpdating }) => {
-                const next = Object.assign({}, accountsCommentsUpdating);
-                delete next[updatingKey];
-                return { accountsCommentsUpdating: next };
-            });
-            try {
-                if (typeof comment.removeAllListeners === "function")
-                    comment.removeAllListeners();
-                if (typeof comment.stop === "function")
-                    comment.stop();
-            }
-            catch (e) {
-                log.trace("startUpdatingAccountCommentOnCommentUpdateEvents stop/removeAllListeners", {
-                    cid: updatedComment.cid,
-                    error: e,
-                });
-            }
+            stop();
             return;
         }
         // merge should not be needed if pkc-js is implemented properly, but no harm in fixing potential errors
@@ -262,7 +327,9 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = (comment, accoun
         }
         const normalizedUpdatedComment = addShortAddressesToAccountComment(normalizePublicationOptionsForStore(updatedComment));
         const storedUpdatedComment = sanitizeStoredAccountComment(normalizedUpdatedComment);
-        yield accountsDatabase.addAccountComment(account.id, storedUpdatedComment, currentIndex);
+        yield accountsDatabase.addAccountComment(account.id, storedUpdatedComment, currentIndex, updatedComment.cid);
+        if (stopped)
+            return;
         log("startUpdatingAccountCommentOnCommentUpdateEvents comment update", {
             commentCid: comment.cid,
             accountCommentIndex: currentIndex,
@@ -304,14 +371,18 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = (comment, accoun
             ? replyPageArray.map(getReplyCount).reduce((prev, curr) => prev + curr)
             : 0;
         const hasReplies = replyCount > 0;
+        if (stopped)
+            return;
         const repliesAreValid = yield utils.repliesAreValid(normalizedUpdatedComment, {
             validateReplies: false,
             blockCommunity: true,
             community: findLoadedCommentCommunity(normalizedUpdatedComment, communitiesStore.getState().communities),
         }, account.pkc);
-        if (hasReplies && repliesAreValid) {
+        if (!stopped && hasReplies && repliesAreValid) {
             yield queueAccountNotificationsMutation(account.id, () => __awaiter(void 0, void 0, void 0, function* () {
                 var _a;
+                if (stopped)
+                    return;
                 const { accountsCommentsReplies, accountsDeletedNotifications } = accountsStore.getState();
                 // account no longer exists
                 if (!accountsCommentsReplies[account.id]) {
@@ -394,12 +465,21 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = (comment, accoun
                 });
             }), { rejectIfBlocked: false });
         }
-    }));
-    listeners.push(comment);
-    comment.update().catch((error) => log.trace("comment.update error", {
-        commentCid: comment.cid,
-        errorCode: getLogErrorCode(error),
-    }));
+    });
+    try {
+        comment.on("update", onUpdate);
+    }
+    catch (error) {
+        stop();
+        throw error;
+    }
+    withClient(account.pkc, () => comment.update()).catch((error) => {
+        stop();
+        log.trace("comment.update error", {
+            commentCid: comment.cid,
+            errorCode: getLogErrorCode(error),
+        });
+    });
 });
 // internal accounts action: the comment CID is not known at the time of publishing, so every time
 // we fetch a new comment, check if its our own, and attempt to add the CID
@@ -439,8 +519,12 @@ export const addCidToAccountComment = (comment) => __awaiter(void 0, void 0, voi
     if (matches.length !== 1)
         return;
     const [accountComment] = matches;
+    if (deletingNotificationAccountIds.has(accountComment.accountId))
+        return;
     const commentWithCid = utils.merge(accountComment, comment);
     yield accountsDatabase.addAccountComment(accountComment.accountId, commentWithCid, accountComment.index);
+    if (!accountsStore.getState().accounts[accountComment.accountId])
+        return;
     log("accountsActions.addCidToAccountComment", {
         commentCid: comment.cid,
         accountCommentIndex: accountComment.index,
@@ -460,7 +544,9 @@ export const addCidToAccountComment = (comment) => __awaiter(void 0, void 0, voi
                 } }),
         };
     });
-    startUpdatingAccountCommentOnCommentUpdateEvents(comment, accounts[accountComment.accountId], accountComment.index).catch((error) => log.error("accountsActions.addCidToAccountComment startUpdatingAccountCommentOnCommentUpdateEvents error", {
+    // The live comment can belong to the public comments store. Give account history
+    // its own instance so retiring its client never stops another store's updates.
+    startUpdatingAccountCommentOnCommentUpdateEvents(sanitizeStoredAccountComment(commentWithCid), accounts[accountComment.accountId], accountComment.index).catch((error) => log.error("accountsActions.addCidToAccountComment startUpdatingAccountCommentOnCommentUpdateEvents error", {
         commentCid: comment.cid,
         accountId: accountComment.accountId,
         accountCommentIndex: accountComment.index,

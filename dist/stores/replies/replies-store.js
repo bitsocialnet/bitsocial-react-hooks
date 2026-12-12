@@ -19,6 +19,7 @@ import repliesCommentsStore from "./replies-comments-store.js";
 import repliesPagesStore from "../replies-pages/index.js";
 import { serializeFeedKey } from "../../lib/serialize-feed-key.js";
 import { getReplyPageSortType } from "../../lib/page-sorts.js";
+import { getNotificationReplies, hasNotifications, notificationInputsChanged, notificationRepliesInvalidated, reconcileNotificationReplies, } from "./notification-replies.js";
 import { getFeedsCommentsFirstPageCids, getLoadedFeeds, getBufferedFeedsWithoutLoadedFeeds, getUpdatedFeeds, getFeedsReplyCounts, getFeedsHaveMore, feedsCommentsChanged, getFeedsComments, getFeedsCommentsLoadedCount, getFeedsCommentsRepliesPagesFirstUpdatedAts, getFilteredSortedFeeds, getSortTypeFromComment, addAccountsComments, resetPreviousPageNumber, } from "./utils.js";
 // reddit loads approximately 25 posts per page
 // while infinite scrolling
@@ -72,6 +73,7 @@ const getFeedsUpdatedAts = (feedsOptions, comments) => {
 // don't updateFeeds more than once per updateFeedsMinIntervalTime
 let updateFeedsPending = false;
 let updateFeedsAgain = false;
+let hadNotificationReplies = false;
 const updateFeedsMinIntervalTime = 100;
 const repliesStore = createStore((setState, getState) => ({
     feedsOptions: {},
@@ -135,7 +137,7 @@ const repliesStore = createStore((setState, getState) => ({
             const sortType = getSortTypeFromComment(comment, feedOptions);
             const addRepliesFeedsToStoreRecursively = (comment) => {
                 var _a, _b, _c;
-                // NOTE: even a comment with no replies needs a feed, to know it has 0 replies and not displace the UI when a new replies appears
+                // Empty nested feeds need to track the first arrival and explicit streamPage choices.
                 commentsToAddToStoreOrUpdate.push(comment);
                 feedsToAddToStore.push(Object.assign(Object.assign({}, feedOptions), { commentCid: comment === null || comment === void 0 ? void 0 : comment.cid, commentDepth: comment === null || comment === void 0 ? void 0 : comment.depth }));
                 // flat doesn't need nested feeds
@@ -224,11 +226,18 @@ const repliesStore = createStore((setState, getState) => ({
             const { feedsOptions, updateFeeds } = previousState;
             const { comments } = repliesCommentsStore.getState();
             const { repliesPages } = repliesPagesStore.getState();
-            const { accounts } = accountsStore.getState();
+            const accountState = accountsStore.getState();
+            const { accounts } = accountState;
+            const notifications = hasNotifications(accountState)
+                ? yield getNotificationReplies(feedsOptions, comments, accountState)
+                : undefined;
             // calculate new feeds
-            const filteredSortedFeeds = getFilteredSortedFeeds(feedsOptions, comments, repliesPages, accounts, communitiesStore.getState().communities);
-            const bufferedFeedsWithoutPreviousLoadedFeeds = getBufferedFeedsWithoutLoadedFeeds(filteredSortedFeeds, previousState.loadedFeeds);
-            const canonicalLoadedFeeds = yield getLoadedFeeds(feedsOptions, previousState.loadedFeeds, bufferedFeedsWithoutPreviousLoadedFeeds, accounts, { addAccountComments: false });
+            const filteredSortedFeeds = getFilteredSortedFeeds(feedsOptions, comments, repliesPages, accounts, communitiesStore.getState().communities, notifications);
+            const previousLoadedFeeds = hadNotificationReplies
+                ? yield reconcileNotificationReplies(feedsOptions, previousState.loadedFeeds, filteredSortedFeeds, accountState)
+                : previousState.loadedFeeds;
+            const bufferedFeedsWithoutPreviousLoadedFeeds = getBufferedFeedsWithoutLoadedFeeds(filteredSortedFeeds, previousLoadedFeeds);
+            const canonicalLoadedFeeds = yield getLoadedFeeds(feedsOptions, previousLoadedFeeds, bufferedFeedsWithoutPreviousLoadedFeeds, accounts, { addAccountComments: false });
             const canonicalBufferedFeeds = getBufferedFeedsWithoutLoadedFeeds(bufferedFeedsWithoutPreviousLoadedFeeds, canonicalLoadedFeeds);
             const canonicalFeedsHaveMore = getFeedsHaveMore(feedsOptions, canonicalBufferedFeeds, comments, repliesPages, accounts);
             const canonicalFeedsUpdatedAts = getFeedsUpdatedAts(feedsOptions, comments);
@@ -242,15 +251,20 @@ const repliesStore = createStore((setState, getState) => ({
             const bufferedFeedsReplyCounts = getFeedsReplyCounts(feedsOptions, bufferedFeeds);
             const feedsHaveMore = getFeedsHaveMore(feedsOptions, bufferedFeeds, comments, repliesPages, accounts);
             const updatedFeeds = yield getUpdatedFeeds(feedsOptions, filteredSortedFeeds, previousState.updatedFeeds, loadedFeeds, accounts);
-            // a feed reset while this pass awaited comment validation would get its old replies back,
-            // and loaded feeds never shrink, so drop this pass and calculate again from the reset feed
+            // Validation can outlive a reset, a notification deletion or a block. Discard stale results.
             const currentLoadedFeeds = getState().loadedFeeds;
-            if (currentLoadedFeeds !== previousState.loadedFeeds) {
+            const currentAccountState = accountsStore.getState();
+            const clientChanged = ({ accountId }) => { var _a, _b; return ((_a = currentAccountState.accounts[accountId]) === null || _a === void 0 ? void 0 : _a.pkc) !== ((_b = accounts[accountId]) === null || _b === void 0 ? void 0 : _b.pkc); };
+            if (currentLoadedFeeds !== previousState.loadedFeeds ||
+                (currentAccountState.accounts !== accounts &&
+                    Object.values(feedsOptions).some(clientChanged)) ||
+                notificationRepliesInvalidated(notifications, currentAccountState, accountState)) {
                 // this pass already remembered the page numbers of the feeds it loaded replies for, and
                 // the old page number of a feed reset before the pass reached it, forget them so the next
                 // pass loads those replies again
                 for (const feedName in feedsOptions) {
-                    if (canonicalLoadedFeeds[feedName] !== previousState.loadedFeeds[feedName] ||
+                    if (clientChanged(feedsOptions[feedName]) ||
+                        canonicalLoadedFeeds[feedName] !== previousLoadedFeeds[feedName] ||
                         currentLoadedFeeds[feedName] !== previousState.loadedFeeds[feedName]) {
                         resetPreviousPageNumber(feedName);
                     }
@@ -261,6 +275,7 @@ const repliesStore = createStore((setState, getState) => ({
                 return;
             }
             // set new feeds
+            hadNotificationReplies = !!(notifications === null || notifications === void 0 ? void 0 : notifications.size);
             setState((state) => ({
                 bufferedFeeds,
                 loadedFeeds,
@@ -407,7 +422,7 @@ const updateFeedsOnFeedsCommentsChange = (repliesCommentsStoreState) => {
 let previousAccountsCommentsCount = 0;
 let previousAccountsCommentsCids = "";
 let previousAccountsCommentsPurged = "";
-const updateFeedsOnAccountsCommentsChange = (accountsStoreState) => {
+const updateFeedsOnAccountsCommentsChange = (accountsStoreState, previous) => {
     const { accountsComments } = accountsStoreState;
     const accountCommentsArrays = Object.values(accountsComments);
     const accountsCommentsCount = accountCommentsArrays.reduce((count, accountComments) => count + accountComments.length, 0);
@@ -416,7 +431,8 @@ const updateFeedsOnAccountsCommentsChange = (accountsStoreState) => {
     // no changes, do nothing
     if (accountsCommentsCount === previousAccountsCommentsCount &&
         accountsCommentsCids === previousAccountsCommentsCids &&
-        accountsCommentsPurged === previousAccountsCommentsPurged) {
+        accountsCommentsPurged === previousAccountsCommentsPurged &&
+        !notificationInputsChanged(accountsStoreState, previous)) {
         return;
     }
     previousAccountsCommentsCount = accountsCommentsCount;
@@ -462,6 +478,7 @@ export const resetRepliesStore = () => __awaiter(void 0, void 0, void 0, functio
     previousAccountsCommentsCount = 0;
     previousAccountsCommentsCids = "";
     previousAccountsCommentsPurged = "";
+    hadNotificationReplies = false;
     updateFeedsPending = false;
     // destroy all component subscriptions to the store
     repliesStore.destroy();

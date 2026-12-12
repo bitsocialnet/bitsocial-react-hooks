@@ -1,0 +1,1 @@
+{"version":3,"file":"comment-media.d.ts","sourceRoot":"","sources":["../../src/hooks/comment-media.ts"],"names":[],"mappings":"AAGA,OAAO,KAAK,EAAE,OAAO,EAAE,YAAY,EAAE,sBAAsB,EAAE,MAAM,UAAU,CAAC;AAwC9E,sGAAsG;AACtG,wBAAgB,eAAe,CAAC,OAAO,CAAC,EAAE,OAAO,GAAG,YAAY,CAQ/D;AAED,iFAAiF;AACjF,wBAAgB,eAAe,CAAC,OAAO,CAAC,EAAE,sBAAsB,GAAG,YAAY,CAM9E"}

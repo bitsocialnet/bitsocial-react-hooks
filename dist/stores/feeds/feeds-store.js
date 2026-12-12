@@ -285,9 +285,12 @@ const feedsStore = createStore((setState, getState) => ({
             const feedsCommunityKeysWithUnavailableSort = getFeedsCommunityKeysWithUnavailableSort(feedsOptions, communities, previousState.feedsCommunityKeysWithUnavailableSort);
             const feedsCommunityKeysWithNewerPosts = getFeedsCommunityKeysWithNewerPosts(feedsOptions, filteredSortedFeeds, loadedFeeds, previousState.feedsCommunityKeysWithNewerPosts);
             const updatedFeeds = yield getUpdatedFeeds(feedsOptions, filteredSortedFeeds, previousState.updatedFeeds, loadedFeeds, accounts);
-            // a feed reset while this pass awaited comment validation would get its old posts back, and
-            // loaded feeds never shrink, so drop this pass and calculate again from the reset feed
-            if (getState().loadedFeeds !== previousState.loadedFeeds) {
+            // A reset must not restore old posts, and validation interrupted by client retirement
+            // must not prune valid posts from a moderation queue. Retry with the current inputs.
+            const currentAccounts = accountsStore.getState().accounts;
+            if (getState().loadedFeeds !== previousState.loadedFeeds ||
+                (currentAccounts !== accounts &&
+                    Object.values(feedsOptions).some(({ accountId }) => { var _a, _b; return ((_a = currentAccounts[accountId]) === null || _a === void 0 ? void 0 : _a.pkc) !== ((_b = accounts[accountId]) === null || _b === void 0 ? void 0 : _b.pkc); }))) {
                 updateFeedsPending = false;
                 updateFeedsAgain = false;
                 updateFeeds();

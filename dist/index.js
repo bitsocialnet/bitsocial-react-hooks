@@ -3,6 +3,7 @@ polyfill();
 // accounts
 import { useAccount, useAccounts, useAccountComment, useAccountComments, useIsAccountComment, isAccountComment, useAccountVotes, useAccountVote, useAccountEdits, useEditedComment, useNotifications, useAccountCommunities, usePubsubSubscribe, } from "./hooks/accounts/index.js";
 // comments
+import { getCommentMedia, useCommentMedia } from "./hooks/comment-media.js";
 import { useComment, useComments, useCrosspost, useValidateComment, validateComment, } from "./hooks/comments.js";
 // replies
 import { useReplies } from "./hooks/replies.js";
@@ -15,13 +16,14 @@ import { useAuthor, useAuthorComments, useAuthorAvatar, useResolvedAuthorAddress
 // actions
 import { useSubscribe, useBlock, useSaveComment, usePublishComment, usePublishVote, useCreateCommunity, usePublishCommentEdit, usePublishCommentModeration, usePublishCommunityEdit, useExportCommunity, } from "./hooks/actions/index.js";
 // actions that don't have their own hooks yet
-import { createAccount, deleteAccount, deleteComment, setAccount, setActiveAccount, setAccountsOrder, importAccount, exportAccount, deleteCommunity, } from "./stores/accounts/accounts-actions.js";
+import { syncAccount, startAccountSync } from "./stores/accounts/account-sync.js";
+import { createAccount, deleteAccount, deleteComment, setAccount, rotateAccountEthWallet, setActiveAccount, setAccountsOrder, importAccount, exportAccount, deleteCommunity, } from "./stores/accounts/accounts-actions.js";
 // states
 import { useClientsStates, useCommunitiesStates } from "./hooks/states.js";
 // pkc-rpc
 import { usePkcRpcSettings } from "./hooks/pkc-rpc.js";
 // chain
-import { getEthWalletFromPkcPrivateKey, getEthPrivateKeyFromPkcPrivateKey, validateEthWallet, } from "./lib/chain/index.js";
+import { getEthWalletFromPkcPrivateKey, getEthPrivateKeyFromPkcPrivateKey, getAccountEthWallet, isAccountEthWallet, validateEthWallet, } from "./lib/chain/index.js";
 // utils
 import { setPkcJs, restorePkcJs } from "./lib/pkc-js/index.js";
 import { setOnlineStatus } from "./lib/online-status.js";
@@ -35,7 +37,7 @@ export {
 // accounts
 useAccount, useAccounts, useAccountComment, useAccountComments, useIsAccountComment, isAccountComment, useAccountVotes, useAccountVote, useAccountEdits, useAccountCommunities, useNotifications, usePubsubSubscribe, 
 // comments
-useComment, useComments, useCrosspost, useEditedComment, useValidateComment, validateComment, 
+getCommentMedia, useCommentMedia, useComment, useComments, useCrosspost, useEditedComment, useValidateComment, validateComment, 
 // replies
 useReplies, 
 // communities
@@ -47,13 +49,13 @@ useFeed, useBufferedFeeds,
 // actions
 useSubscribe, useBlock, useSaveComment, usePublishComment, usePublishVote, usePublishCommentEdit, usePublishCommentModeration, usePublishCommunityEdit, useCreateCommunity, useExportCommunity, 
 // actions that don't have their own hooks yet
-createAccount, deleteAccount, deleteComment, setAccount, setActiveAccount, setAccountsOrder, importAccount, exportAccount, deleteCommunity, 
+syncAccount, startAccountSync, createAccount, deleteAccount, deleteComment, setAccount, rotateAccountEthWallet, setActiveAccount, setAccountsOrder, importAccount, exportAccount, deleteCommunity, 
 // states
 useClientsStates, useCommunitiesStates, 
 // pkc-rpc
 usePkcRpcSettings, 
 // chain
-getEthWalletFromPkcPrivateKey, getEthPrivateKeyFromPkcPrivateKey, validateEthWallet, 
+getEthWalletFromPkcPrivateKey, getEthPrivateKeyFromPkcPrivateKey, getAccountEthWallet, isAccountEthWallet, validateEthWallet, 
 // utils
 setPkcJs, setOnlineStatus, restorePkcJs, deleteDatabases, deleteCaches, createCrosspost, getAvailablePostSortTypes, getAvailableReplySortTypes, getPreloadedPostSortType, getPreloadedReplySortType, getPreloadedPostSortTypes, getPreloadedReplySortTypes, getPostPageSortType, getReplyPageSortType, getSortTimeframeSeconds, isFlatSortType, resolvePostSortType, resolveReplySortType, };
 // IMPORTANT: should be the same as 'export {}'
@@ -72,6 +74,8 @@ const hooks = {
     useNotifications,
     usePubsubSubscribe,
     // comments
+    getCommentMedia,
+    useCommentMedia,
     useComment,
     useComments,
     useCrosspost,
@@ -111,10 +115,13 @@ const hooks = {
     useCreateCommunity,
     useExportCommunity,
     // actions that don't have their own hooks yet
+    syncAccount,
+    startAccountSync,
     createAccount,
     deleteAccount,
     deleteComment,
     setAccount,
+    rotateAccountEthWallet,
     setActiveAccount,
     setAccountsOrder,
     importAccount,
@@ -128,6 +135,8 @@ const hooks = {
     // chain
     getEthWalletFromPkcPrivateKey,
     getEthPrivateKeyFromPkcPrivateKey,
+    getAccountEthWallet,
+    isAccountEthWallet,
     validateEthWallet,
     // utils
     setPkcJs,

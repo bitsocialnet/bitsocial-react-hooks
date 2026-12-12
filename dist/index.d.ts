@@ -1,21 +1,23 @@
 import { useAccount, useAccounts, useAccountComment, useAccountComments, useIsAccountComment, isAccountComment, useAccountVotes, useAccountVote, useAccountEdits, useEditedComment, useNotifications, useAccountCommunities, usePubsubSubscribe } from "./hooks/accounts/index.js";
+import { getCommentMedia, useCommentMedia } from "./hooks/comment-media.js";
 import { useComment, useComments, useCrosspost, useValidateComment, validateComment } from "./hooks/comments.js";
 import { useReplies } from "./hooks/replies.js";
 import { useCommunity, useCommunities, useCommunityStats, useListCommunities, useResolvedCommunityAddress } from "./hooks/communities.js";
 import { useFeed, useBufferedFeeds } from "./hooks/feeds/index.js";
 import { useAuthor, useAuthorComments, useAuthorAvatar, useResolvedAuthorAddress, useAuthorAddress, setAuthorAvatarsWhitelistedTokenAddresses, resetAuthorAddressCacheForTesting } from "./hooks/authors/index.js";
 import { useSubscribe, useBlock, useSaveComment, usePublishComment, usePublishVote, useCreateCommunity, usePublishCommentEdit, usePublishCommentModeration, usePublishCommunityEdit, useExportCommunity } from "./hooks/actions/index.js";
-import { createAccount, deleteAccount, deleteComment, setAccount, setActiveAccount, setAccountsOrder, importAccount, exportAccount, deleteCommunity } from "./stores/accounts/accounts-actions.js";
+import { syncAccount, startAccountSync } from "./stores/accounts/account-sync.js";
+import { createAccount, deleteAccount, deleteComment, setAccount, rotateAccountEthWallet, setActiveAccount, setAccountsOrder, importAccount, exportAccount, deleteCommunity } from "./stores/accounts/accounts-actions.js";
 import { useClientsStates, useCommunitiesStates } from "./hooks/states.js";
 import { usePkcRpcSettings } from "./hooks/pkc-rpc.js";
-import { getEthWalletFromPkcPrivateKey, getEthPrivateKeyFromPkcPrivateKey, validateEthWallet } from "./lib/chain/index.js";
+import { getEthWalletFromPkcPrivateKey, getEthPrivateKeyFromPkcPrivateKey, getAccountEthWallet, isAccountEthWallet, validateEthWallet } from "./lib/chain/index.js";
 import { setPkcJs, restorePkcJs } from "./lib/pkc-js/index.js";
 import { setOnlineStatus } from "./lib/online-status.js";
 import { deleteDatabases, deleteCaches } from "./lib/debug-utils.js";
 import { createCrosspost } from "./lib/crosspost.js";
 import { getAvailablePostSortTypes, getAvailableReplySortTypes, getPreloadedPostSortType, getPreloadedReplySortType, getPreloadedPostSortTypes, getPreloadedReplySortTypes, getPostPageSortType, getReplyPageSortType, getSortTimeframeSeconds, isFlatSortType, resolvePostSortType, resolveReplySortType } from "./lib/page-sorts.js";
 export * from "./types.js";
-export { useAccount, useAccounts, useAccountComment, useAccountComments, useIsAccountComment, isAccountComment, useAccountVotes, useAccountVote, useAccountEdits, useAccountCommunities, useNotifications, usePubsubSubscribe, useComment, useComments, useCrosspost, useEditedComment, useValidateComment, validateComment, useReplies, useCommunity, useCommunities, useCommunityStats, useListCommunities, useResolvedCommunityAddress, useAuthor, useAuthorComments, useAuthorAvatar, useResolvedAuthorAddress, useAuthorAddress, setAuthorAvatarsWhitelistedTokenAddresses, resetAuthorAddressCacheForTesting, useFeed, useBufferedFeeds, useSubscribe, useBlock, useSaveComment, usePublishComment, usePublishVote, usePublishCommentEdit, usePublishCommentModeration, usePublishCommunityEdit, useCreateCommunity, useExportCommunity, createAccount, deleteAccount, deleteComment, setAccount, setActiveAccount, setAccountsOrder, importAccount, exportAccount, deleteCommunity, useClientsStates, useCommunitiesStates, usePkcRpcSettings, getEthWalletFromPkcPrivateKey, getEthPrivateKeyFromPkcPrivateKey, validateEthWallet, setPkcJs, setOnlineStatus, restorePkcJs, deleteDatabases, deleteCaches, createCrosspost, getAvailablePostSortTypes, getAvailableReplySortTypes, getPreloadedPostSortType, getPreloadedReplySortType, getPreloadedPostSortTypes, getPreloadedReplySortTypes, getPostPageSortType, getReplyPageSortType, getSortTimeframeSeconds, isFlatSortType, resolvePostSortType, resolveReplySortType, };
+export { useAccount, useAccounts, useAccountComment, useAccountComments, useIsAccountComment, isAccountComment, useAccountVotes, useAccountVote, useAccountEdits, useAccountCommunities, useNotifications, usePubsubSubscribe, getCommentMedia, useCommentMedia, useComment, useComments, useCrosspost, useEditedComment, useValidateComment, validateComment, useReplies, useCommunity, useCommunities, useCommunityStats, useListCommunities, useResolvedCommunityAddress, useAuthor, useAuthorComments, useAuthorAvatar, useResolvedAuthorAddress, useAuthorAddress, setAuthorAvatarsWhitelistedTokenAddresses, resetAuthorAddressCacheForTesting, useFeed, useBufferedFeeds, useSubscribe, useBlock, useSaveComment, usePublishComment, usePublishVote, usePublishCommentEdit, usePublishCommentModeration, usePublishCommunityEdit, useCreateCommunity, useExportCommunity, syncAccount, startAccountSync, createAccount, deleteAccount, deleteComment, setAccount, rotateAccountEthWallet, setActiveAccount, setAccountsOrder, importAccount, exportAccount, deleteCommunity, useClientsStates, useCommunitiesStates, usePkcRpcSettings, getEthWalletFromPkcPrivateKey, getEthPrivateKeyFromPkcPrivateKey, getAccountEthWallet, isAccountEthWallet, validateEthWallet, setPkcJs, setOnlineStatus, restorePkcJs, deleteDatabases, deleteCaches, createCrosspost, getAvailablePostSortTypes, getAvailableReplySortTypes, getPreloadedPostSortType, getPreloadedReplySortType, getPreloadedPostSortTypes, getPreloadedReplySortTypes, getPostPageSortType, getReplyPageSortType, getSortTimeframeSeconds, isFlatSortType, resolvePostSortType, resolveReplySortType, };
 declare const hooks: {
     useAccount: typeof useAccount;
     useAccounts: typeof useAccounts;
@@ -29,6 +31,8 @@ declare const hooks: {
     useAccountCommunities: typeof useAccountCommunities;
     useNotifications: typeof useNotifications;
     usePubsubSubscribe: typeof usePubsubSubscribe;
+    getCommentMedia: typeof getCommentMedia;
+    useCommentMedia: typeof useCommentMedia;
     useComment: typeof useComment;
     useComments: typeof useComments;
     useCrosspost: typeof useCrosspost;
@@ -62,10 +66,20 @@ declare const hooks: {
     usePublishCommunityEdit: typeof usePublishCommunityEdit;
     useCreateCommunity: typeof useCreateCommunity;
     useExportCommunity: typeof useExportCommunity;
+    syncAccount: typeof syncAccount;
+    startAccountSync: typeof startAccountSync;
     createAccount: (accountName?: string) => Promise<void>;
     deleteAccount: (accountName?: string) => Promise<void>;
     deleteComment: (commentCidOrAccountCommentIndex: string | number, accountName?: string) => Promise<void>;
     setAccount: (account: import("./types.js").Account) => Promise<void>;
+    rotateAccountEthWallet: (accountName?: string) => Promise<{
+        address: string;
+        timestamp: number;
+        signature: {
+            signature: string;
+            type: string;
+        };
+    }>;
     setActiveAccount: (accountName: string) => Promise<void>;
     setAccountsOrder: (newOrderedAccountNames: string[]) => Promise<void>;
     importAccount: (serializedAccount: string) => Promise<import("./types.js").Account>;
@@ -82,7 +96,16 @@ declare const hooks: {
             type: string;
         };
     } | undefined>;
-    getEthPrivateKeyFromPkcPrivateKey: (privateKeyBase64: string, authorAddress?: string) => Promise<string | undefined>;
+    getEthPrivateKeyFromPkcPrivateKey: (privateKeyBase64: string, _authorAddress?: string) => Promise<`0x${string}` | undefined>;
+    getAccountEthWallet: (account: import("./types.js").Account) => Promise<{
+        address: string;
+        timestamp: number;
+        signature: {
+            signature: string;
+            type: string;
+        };
+    } | undefined>;
+    isAccountEthWallet: (account: import("./types.js").Account) => Promise<boolean>;
     validateEthWallet: (wallet: import("./types.js").Wallet, authorPublicKey: string) => Promise<void>;
     setPkcJs: typeof setPkcJs;
     setOnlineStatus: (online: boolean | undefined) => void;

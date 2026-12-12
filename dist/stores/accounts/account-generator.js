@@ -128,7 +128,7 @@ const generateDefaultAccount = () => __awaiter(void 0, void 0, void 0, function*
     const accountName = yield getNextAvailableDefaultAccountName(author.address);
     // communities where the account has a role, like moderator, admin, owner, etc.
     const communities = {};
-    const account = normalizeAccountProtocolConfig(withProtocolAliases(Object.assign(Object.assign({ id: uuid(), version: accountsDatabase.accountVersion, name: accountName, author,
+    const account = normalizeAccountProtocolConfig(withProtocolAliases(Object.assign(Object.assign({ id: uuid(), version: accountsDatabase.accountVersion, ethWalletDerivation: "hkdf-v1", signerSeedExposed: false, name: accountName, author,
         signer,
         chainProviders,
         pkcOptions }, getDefaultAccountFields()), { communities, 

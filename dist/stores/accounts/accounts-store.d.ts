@@ -1,5 +1,4 @@
 import { AccountNamesToAccountIds, Accounts, AccountsVotes, AccountsEdits, AccountsEditsSummaries, AccountsComments, AccountsCommentsIndexes, AccountsCommentsReplies, AccountsDeletedNotifications, CommentCidsToAccountsComments } from "../../types.js";
-export declare const listeners: any;
 type AccountsState = {
     accounts: Accounts;
     accountIds: string[];

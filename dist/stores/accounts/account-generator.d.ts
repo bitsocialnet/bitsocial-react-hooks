@@ -33,6 +33,8 @@ declare const accountGenerator: {
         mediaIpfsGatewayUrl: string;
         id: string;
         version: number;
+        ethWalletDerivation: "hkdf-v1";
+        signerSeedExposed: boolean;
         name: string;
         author: {
             publicKey: any;

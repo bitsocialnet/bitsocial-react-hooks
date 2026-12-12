@@ -40,17 +40,16 @@ export declare function useAccountComments(options?: UseAccountCommentsOptions):
  */
 export declare function useAccountComment(options?: UseAccountCommentOptions): UseAccountCommentResult;
 /**
- * Whether the account published a loaded comment: it is in the account's local history (pending
- * comments included), it is signed by the account's key, or the community that aliased it on a
- * pseudonymous board tagged it as the account's (`pseudonymityAuthorTag`). The last two work on any
- * device holding the account key. Defaults to the active account. Use it outside React, e.g. to
- * check every reply of a thread.
+ * A comment belongs to the account if it appears in its local history (including pending comments)
+ * or bears its signing key. A community that re-signs a comment under an alias replaces the
+ * account's signature, so recognizing that comment requires the account's history.
+ * Defaults to the active account. Use this outside React to check the replies in a thread.
  *
- * The signature and the tag are read, not verified: pass comments loaded through the hooks or
- * pkc-js, which verify them, or a comment from another source only after validateComment.
+ * Pass comments loaded through the hooks or pkc-js. Verify comments from other sources with
+ * validateComment first.
  *
- * The tag check loads the first time a comment needs it. Until then a comment recognized only by
- * its tag returns false; useIsAccountComment rerenders once it has loaded.
+ * Older backups missing signer.publicKey require a lazy Ed25519 lookup. A signature match returns
+ * false until the lookup loads. useIsAccountComment rerenders when it is ready.
  */
 export declare function isAccountComment(comment: Comment | undefined, options?: Pick<UseIsAccountCommentOptions, "accountName">): boolean;
 /**

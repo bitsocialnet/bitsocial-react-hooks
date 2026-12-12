@@ -23,6 +23,8 @@ export declare const getWalletMessageToSign: (authorPublicKey: string, walletAdd
 export declare const verifyAuthorWallet: (wallet: unknown, authorPublicKey: string, options?: {
     nowSeconds?: number;
 }) => AuthorWalletOutcome;
-/** The key address (12D3KooW...) of a PKC private key (base64 ed25519 seed), as pkc-js derives it. */
+/** Deterministic v1 built-in wallet. The Ed25519 seed itself is never exported as an ETH key. */
+export declare const deriveEthPrivateKey: (privateKeyBase64: string) => `0x${string}`;
+export declare const matchesLegacyEthAddress: (privateKeyBase64: string, address: unknown) => boolean;
 export declare const getKeyAddressFromPkcPrivateKey: (privateKeyBase64: string) => string;
 //# sourceMappingURL=author-wallet-proof.d.ts.map
