@@ -333,7 +333,7 @@ const repliesStore = createStore<RepliesState>((setState: Function, getState: Fu
     setTimeout(async () => {
       // get state from all stores
       const previousState = getState();
-      const { feedsOptions, updateFeeds } = previousState;
+      const { feedsOptions, updateFeeds }: RepliesState = previousState;
       const { comments } = repliesCommentsStore.getState();
       const { repliesPages } = repliesPagesStore.getState();
       const accountState = accountsStore.getState();
@@ -415,15 +415,21 @@ const repliesStore = createStore<RepliesState>((setState: Function, getState: Fu
 
       // Validation can outlive a reset, a notification deletion or a block. Discard stale results.
       const currentLoadedFeeds = getState().loadedFeeds;
+      const currentAccountState = accountsStore.getState();
+      const clientChanged = ({ accountId }: RepliesFeedsOptions[string]) =>
+        currentAccountState.accounts[accountId]?.pkc !== accounts[accountId]?.pkc;
       if (
         currentLoadedFeeds !== previousState.loadedFeeds ||
-        notificationRepliesInvalidated(notifications, accountsStore.getState(), accountState)
+        (currentAccountState.accounts !== accounts &&
+          Object.values(feedsOptions).some(clientChanged)) ||
+        notificationRepliesInvalidated(notifications, currentAccountState, accountState)
       ) {
         // this pass already remembered the page numbers of the feeds it loaded replies for, and
         // the old page number of a feed reset before the pass reached it, forget them so the next
         // pass loads those replies again
         for (const feedName in feedsOptions) {
           if (
+            clientChanged(feedsOptions[feedName]) ||
             canonicalLoadedFeeds[feedName] !== previousLoadedFeeds[feedName] ||
             currentLoadedFeeds[feedName] !== previousState.loadedFeeds[feedName]
           ) {
