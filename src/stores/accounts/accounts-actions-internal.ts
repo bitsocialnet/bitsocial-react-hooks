@@ -1298,7 +1298,12 @@ export const addCommunityRoleToAccountsCommunities = async (community: Community
   const roles = await Promise.all(
     Object.values(accounts).map(async (account) => ({
       account,
-      role: await getAccountRole(account, community, () => verifyAccountRoleName(account)),
+      role: await getAccountRole(
+        account,
+        community,
+        () => verifyAccountRoleName(account),
+        account.communities[address]?.role,
+      ),
     })),
   );
   if (pendingRoleUpdates.get(address) !== token) return;

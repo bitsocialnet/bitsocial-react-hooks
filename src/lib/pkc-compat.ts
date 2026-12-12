@@ -129,6 +129,11 @@ const normalizeResolvedAuthorName = (result: PkcResolveAuthorNameResult | string
     return result;
   }
 
+  if (result?.resolvedAuthorName === null) {
+    throw Object.assign(new Error("Author name has no record"), {
+      code: "ERR_AUTHOR_NAME_HAS_NO_RECORD",
+    });
+  }
   assert(
     typeof result?.resolvedAuthorName === "string",
     "protocol client resolveAuthorName returned invalid resolvedAuthorName",

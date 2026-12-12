@@ -1,3 +1,5 @@
+import { resolveAuthorNameWithProtocol } from "../../lib/pkc-compat";
+import type { PkcClient } from "../../lib/pkc-types";
 import { getLogErrorCode } from "../../lib/log-tags";
 import { matchesAuthorIdentifier } from "../../lib/author-identity";
 import Logger from "@pkcprotocol/pkc-logger";
@@ -25,7 +27,15 @@ export const commentsPerPage = 25;
 // keep large buffer because fetching cids is slow
 export const commentBufferSize = 50;
 
+type ProfileResolution = {
+  request: Promise<string>;
+  subscribers: number;
+  result?: { key?: string; error?: Error };
+};
+
 type AuthorsCommentsState = {
+  profileResolutions: Map<PkcClient, Map<string, ProfileResolution>>;
+  subscribeToProfileName: (client: PkcClient, name: string) => () => void;
   // authorCommentsName is a string used a key to represent authorAddress + filter + accountId
   options: { [authorCommentsName: string]: AuthorCommentsOptions };
   loadedComments: { [authorCommentsName: string]: Comment[] };
@@ -42,8 +52,44 @@ type AuthorsCommentsState = {
   setLastCommentCid: Function;
 };
 
+// Only share verification while a profile is open. A later visit must be able to retry
+// a failed lookup or discover a new owner of the name.
+const subscribeToProfileName = (client: PkcClient, name: string) => {
+  const current = () => authorsCommentsStore.getState().profileResolutions.get(client)?.get(name);
+  const update = (value?: ProfileResolution) => {
+    const profileResolutions = new Map(authorsCommentsStore.getState().profileResolutions);
+    const names = new Map(profileResolutions.get(client));
+    if (value) names.set(name, value);
+    else names.delete(name);
+    if (names.size) profileResolutions.set(client, names);
+    else profileResolutions.delete(client);
+    authorsCommentsStore.setState({ profileResolutions });
+  };
+
+  const existing = current();
+  const request = existing?.request ?? resolveAuthorNameWithProtocol(client, { name });
+  update({ ...existing, request, subscribers: (existing?.subscribers ?? 0) + 1 });
+  if (!existing) {
+    const finish = (result: { key: string } | { error: Error }) => {
+      const entry = current();
+      if (entry?.request === request) update({ ...entry, result });
+    };
+    void request.then(
+      (key) => finish({ key }),
+      (error) => finish({ error }),
+    );
+  }
+  return () => {
+    const entry = current();
+    if (entry?.request !== request) return;
+    update(entry.subscribers > 1 ? { ...entry, subscribers: entry.subscribers - 1 } : undefined);
+  };
+};
+
 const authorsCommentsStore = createStore<AuthorsCommentsState>(
   (setState: Function, getState: Function) => ({
+    profileResolutions: new Map(),
+    subscribeToProfileName,
     options: {},
     loadedComments: {},
     hasMoreBufferedComments: {},

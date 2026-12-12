@@ -30,17 +30,19 @@ const roleRank: Record<Role["role"], number> = { moderator: 1, admin: 2, owner: 
 export const getAccountRole = async (
   account: Account,
   community: Communities[string],
-  resolveName: () => Promise<boolean>,
+  resolveName: () => Promise<boolean | undefined>,
+  previousRole?: Role,
 ): Promise<Role | undefined> => {
   const { name, publicKey } = account.author;
   const keyRole: Role | undefined = publicKey ? community.roles?.[publicKey] : undefined;
   const nameRole: Role | undefined = name ? community.roles?.[name] : undefined;
-  if (
-    nameRole &&
-    (!keyRole || roleRank[nameRole.role] > roleRank[keyRole.role]) &&
-    (await resolveName())
-  )
-    return nameRole;
+  if (nameRole && (!keyRole || roleRank[nameRole.role] > roleRank[keyRole.role])) {
+    const verified = await resolveName();
+    if (verified) return nameRole;
+    // Only live updates to the same account identity can retain a listed role during
+    // an outage. Never grant a role from a backup or the account's previous name.
+    if (verified === undefined && previousRole?.role === nameRole.role) return previousRole;
+  }
   return keyRole;
 };
 
@@ -51,8 +53,16 @@ export const verifyAccountRoleName = async (account: Account) => {
       cache: { maxAge: 0 },
     });
     return resolved === account.author.publicKey;
-  } catch {
-    return false;
+  } catch (error) {
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    if (
+      code === "ERR_AUTHOR_NAME_HAS_NO_RECORD" ||
+      code === "ERR_RESOLVED_TEXT_RECORD_TO_NON_IPNS" ||
+      code === "ERR_AUTHOR_NAME_NOT_NORMALIZED" ||
+      code === "ERR_AUTHOR_ADDRESS_IS_NOT_A_DOMAIN_OR_B58"
+    )
+      return false;
+    return undefined;
   }
 };
 
@@ -66,7 +76,7 @@ export const getAccountCommunities = async (account: Account, communities: Commu
     `accountsStore utils getAccountCommunities invalid communities '${communities}'`,
   );
   const accountCommunities = { ...account.communities };
-  let verification: Promise<boolean> | undefined;
+  let verification: Promise<boolean | undefined> | undefined;
   for (const [address, community] of Object.entries(communities)) {
     if (!community) continue;
     const role = await getAccountRole(

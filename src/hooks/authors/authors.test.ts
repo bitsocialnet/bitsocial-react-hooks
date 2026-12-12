@@ -483,6 +483,38 @@ describe("authors", () => {
       );
     });
 
+    test("shares profile verification and retries after the last subscriber leaves", async () => {
+      const name = "shared.bso";
+      const options = { commentCid: "shared", authorAddress: name };
+      const failure = Error("name lookup failed");
+      const resolver = vi
+        .spyOn(PKC.prototype, "resolveAuthorName")
+        .mockRejectedValueOnce(failure)
+        .mockResolvedValue(resolvedAuthorNameResult("profile-key"));
+      const read = vi.spyOn(PKC.prototype, "commentToGet").mockImplementation((cid) => ({
+        cid,
+        author: { name, address: name, publicKey: "profile-key" },
+      }));
+      const profile = renderHook(() => useAuthor(options));
+      try {
+        rendered.rerender(options);
+        await waitFor(() => rendered.result.current.state === "failed");
+        expect(profile.result.current?.error).toBe(failure);
+        expect(rendered.result.current.error).toBe(failure);
+        expect(rendered.result.current.hasMore).toBe(false);
+        expect(resolver).toHaveBeenCalledTimes(1);
+
+        profile.unmount();
+        rendered.rerender({});
+        rendered.rerender(options);
+        await waitFor(() => rendered.result.current.state === "succeeded");
+        expect(resolver).toHaveBeenCalledTimes(2);
+      } finally {
+        resolver.mockRestore();
+        read.mockRestore();
+      }
+    });
+
     test.each([
       { publicKey: "other-key", nameResolved: undefined },
       { publicKey: "profile-key", nameResolved: false },

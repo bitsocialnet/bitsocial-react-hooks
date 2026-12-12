@@ -1968,6 +1968,51 @@ describe("accounts-actions-internal", () => {
       await testUtils.resetDatabasesAndStores();
     });
 
+    test("a resolver outage can retain an existing role but cannot grant or upgrade one", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const name = "moderator.bso";
+      const resolveAuthorName = vi.fn().mockRejectedValue(Error("offline"));
+      const admin = { role: "admin" };
+      const community = { address: "sub.bso", roles: { [name]: admin } };
+      const update = accountsActionsInternal.addCommunityRoleToAccountsCommunities;
+      const roles = () => accountsStore.getState().accounts[account.id].communities;
+      const save = vi.spyOn(accountsDatabase, "addAccount").mockResolvedValue(undefined);
+      accountsStore.setState({
+        accounts: {
+          [account.id]: {
+            ...account,
+            author: { ...account.author, name },
+            pkc: { resolveAuthorName },
+            communities: { "sub.bso": { role: admin } },
+          },
+        },
+      });
+      try {
+        await update(community);
+        await update({ ...community, address: "new.bso" });
+        expect(roles()).toEqual({ "sub.bso": { role: admin } });
+        expect(save).not.toHaveBeenCalled();
+        await update({ ...community, roles: { [name]: { role: "owner" } } });
+        expect(roles()).toEqual({});
+
+        resolveAuthorName.mockResolvedValueOnce({ resolvedAuthorName: account.author.publicKey });
+        await update(community);
+        expect(roles()["sub.bso"].role).toEqual(admin);
+        resolveAuthorName.mockResolvedValueOnce({ resolvedAuthorName: "another-key" });
+        await update(community);
+        expect(roles()).toEqual({});
+
+        resolveAuthorName.mockResolvedValueOnce({ resolvedAuthorName: account.author.publicKey });
+        await update(community);
+        expect(roles()["sub.bso"].role).toEqual(admin);
+        resolveAuthorName.mockResolvedValueOnce({ resolvedAuthorName: null });
+        await update(community);
+        expect(roles()).toEqual({});
+      } finally {
+        save.mockRestore();
+      }
+    });
+
     test("no community: returns early", async () => {
       await accountsActionsInternal.addCommunityRoleToAccountsCommunities(null as any);
       await accountsActionsInternal.addCommunityRoleToAccountsCommunities(undefined as any);

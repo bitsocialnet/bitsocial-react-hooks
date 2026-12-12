@@ -150,7 +150,11 @@ export function useAuthorComments(options?: UseAuthorCommentsOptions): UseAuthor
   const hasMore =
     hasMoreBufferedComments ||
     hasNextCommentCidToFetch ||
-    (isName && !!commentCid && !identityReady && !authorComments);
+    (isName &&
+      !!commentCid &&
+      !identityReady &&
+      !authorComments &&
+      authorResult.state !== "failed");
 
   const state = authorResult.state;
   const errors = authorResult.errors;
@@ -207,33 +211,17 @@ export function useAuthor(options?: UseAuthorOptions): UseAuthorResult {
     comment?.author?.nameResolved === undefined
       ? authorAddress
       : undefined;
-  const [resolution, setResolution] = useState<{
-    name: string;
-    client: typeof client;
-    key?: string;
-    error?: Error;
-  }>();
-  // Background name resolution is disabled by default. Visiting a named profile explicitly
-  // verifies its requested name once, through this account's protocol client.
+  const subscribeToProfileName = useAuthorsCommentsStore((state) => state.subscribeToProfileName);
+  const currentResolution = useAuthorsCommentsStore((state) =>
+    client && unresolvedName && candidateKey
+      ? state.profileResolutions.get(client)?.get(unresolvedName)?.result
+      : undefined,
+  );
   useEffect(() => {
-    if (!client || !unresolvedName || !candidateKey) return;
-    let active = true;
-    resolveAuthorNameWithProtocol(client, { name: unresolvedName }).then(
-      (key) => {
-        if (active) setResolution({ name: unresolvedName, client, key });
-      },
-      (error) => {
-        if (active) setResolution({ name: unresolvedName, client, error });
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [client, unresolvedName, candidateKey]);
-  const currentResolution =
-    unresolvedName && resolution?.name === unresolvedName && resolution.client === client
-      ? resolution
-      : undefined;
+    if (client && unresolvedName && candidateKey) {
+      return subscribeToProfileName(client, unresolvedName);
+    }
+  }, [client, unresolvedName, candidateKey, subscribeToProfileName]);
   const waitingForName = !!(unresolvedName && candidateKey && !currentResolution);
   const verifiedHere = !!candidateKey && currentResolution?.key === candidateKey;
 
