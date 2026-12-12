@@ -3948,6 +3948,48 @@ describe("accounts-actions", () => {
       expect(getAccountComments(account)).toHaveLength(0);
     });
 
+    test("deleting during a retry write removes the new pending row and records its deletion", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const { publishedComments } = failChallengeVerifications(account, 1);
+      const written = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const add = accountsDatabase.addAccountComment;
+      const save = vi
+        .spyOn(accountsDatabase, "addAccountComment")
+        .mockImplementation(async (...args) => {
+          const result = await add(...args);
+          if (args[1].content === "replacement") {
+            written.resolve();
+            await release.promise;
+          }
+          return result;
+        });
+      try {
+        await act(async () => {
+          await accountsActions.publishComment({
+            communityAddress: "sub.bso",
+            content: "original",
+            onChallenge: (_challenge: any, comment: any) =>
+              comment.publishChallengeAnswers({ "0": "4" }),
+            onChallengeVerification: () => {},
+            onBeforeRepublish: (options: any) => ({ ...options, content: "replacement" }),
+          });
+        });
+        await written.promise;
+        expect(getAccountComments(account)[0].content).toBe("original");
+        await accountsActions.deleteComment(0);
+        expect(publishedComments).toHaveLength(1);
+        const backup = JSON.parse(await accountsDatabase.getExportedAccountJson(account.id));
+        expect(backup.accountComments).toEqual([]);
+        expect(backup.account.syncMetadata.deletedComments).toEqual([
+          expect.stringMatching(/^pending:/),
+        ]);
+      } finally {
+        release.resolve();
+        save.mockRestore();
+      }
+    });
+
     test("publishComment rejects a non-function onBeforeRepublish", async () => {
       await expect(
         accountsActions.publishComment({

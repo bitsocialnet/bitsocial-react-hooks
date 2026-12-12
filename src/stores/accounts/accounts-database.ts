@@ -1019,14 +1019,18 @@ const deleteAccountCommentUnqueued = async (
   accountId: string,
   accountCommentIndex: number,
   expected?: Comment,
+  pendingWrite?: Comment,
 ) => {
   const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
   await ensureAccountCommentsDatabaseLayout(accountId);
   const length = (await accountCommentsDatabase.getItem("length")) || 0;
   const items = await getDatabaseAsArray(accountCommentsDatabase);
   // A different tab may already have deleted this row or shifted it to another index.
-  if (expected && !isSameAccountComment(items[accountCommentIndex], expected)) {
-    accountCommentIndex = items.findIndex((item) => isSameAccountComment(item, expected));
+  const matches = (item: Comment) =>
+    isSameAccountComment(item, expected) ||
+    (pendingWrite !== undefined && isSameAccountComment(item, pendingWrite));
+  if (expected && !matches(items[accountCommentIndex])) {
+    accountCommentIndex = items.findIndex(matches);
     if (accountCommentIndex < 0) return;
   }
   assert(
@@ -1057,9 +1061,14 @@ const deleteAccountCommentUnqueued = async (
   await Promise.all(promises);
 };
 
-const deleteAccountComment = (accountId: string, accountCommentIndex: number, expected?: Comment) =>
+const deleteAccountComment = (
+  accountId: string,
+  accountCommentIndex: number,
+  expected?: Comment,
+  pendingWrite?: Comment,
+) =>
   queueAccountCommentsMutation(accountId, () =>
-    deleteAccountCommentUnqueued(accountId, accountCommentIndex, expected),
+    deleteAccountCommentUnqueued(accountId, accountCommentIndex, expected, pendingWrite),
   );
 
 const addAccountCommentUnqueued = async (

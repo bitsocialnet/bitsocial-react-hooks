@@ -195,6 +195,7 @@ type PublishSession = {
   currentIndex: number;
   comment?: any;
   cancelPreview?: () => void;
+  pendingWrite?: AccountComment;
   // called with currentIndex after a deletion of an earlier account comment shifted it
   onIndexChange?: (index: number) => void;
 };
@@ -374,6 +375,7 @@ const abandonAndStopPublishSession = (accountId: string, index: number) => {
     });
   }
   activePublishSessions.delete(session.sessionId);
+  return session.pendingWrite;
 };
 
 // deleteAccount only abandons the publish sessions that exist when it starts, so a publication that
@@ -2048,11 +2050,18 @@ const publishCommentForAccount = async (
     if (isUpdate && !liveAccountComments[currentIndex]) {
       return;
     }
-    await accountsDatabase.addAccountComment(
-      account.id,
-      persistedAccountComment,
-      isUpdate ? currentIndex : undefined,
-    );
+    // A retry can replace even the timestamp and body. A delete queued behind
+    // this write needs its new identity as well as the one still on screen.
+    if (session && isUpdate) session.pendingWrite = persistedAccountComment;
+    try {
+      await accountsDatabase.addAccountComment(
+        account.id,
+        persistedAccountComment,
+        isUpdate ? currentIndex : undefined,
+      );
+    } finally {
+      if (session) delete session.pendingWrite;
+    }
     const currentSession = getPublishSession(publishSessionId);
     if (!currentSession || isPublishSessionAbandoned(publishSessionId)) {
       return;
@@ -2616,7 +2625,7 @@ const deleteAccountComment = async (accountId: string, accountCommentIndex: numb
     `accountsActions.deleteComment index '${accountCommentIndex}' out of range`,
   );
 
-  abandonAndStopPublishSession(accountId, accountCommentIndex);
+  const pendingWrite = abandonAndStopPublishSession(accountId, accountCommentIndex);
   shiftPublishSessionIndicesAfterDelete(accountId, accountCommentIndex);
 
   const spliced = [...accountComments];
@@ -2629,6 +2638,7 @@ const deleteAccountComment = async (accountId: string, accountCommentIndex: numb
     accountId,
     accountCommentIndex,
     accountComments[accountCommentIndex],
+    pendingWrite,
   );
 
   log("accountsActions.deleteComment", { accountId, accountCommentIndex });

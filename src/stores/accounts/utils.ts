@@ -545,6 +545,8 @@ export const signedCommentIdentity = (comment: any) => {
   const original = comment?.original ?? comment;
   // Use the same stable payload for import and sync. JSON key order in galleries
   // and embedded crossposts can differ between a pending and a confirmed copy.
+  // Moderation can replace flairs and flags, and link metadata can arrive after
+  // the pending row. Neither identifies a different publication.
   return stringify([
     comment?.timestamp,
     comment?.communityAddress,
@@ -555,12 +557,6 @@ export const signedCommentIdentity = (comment: any) => {
     original?.gallery ?? comment?.gallery,
     original?.crosspost ?? comment?.crosspost,
     original?.quotedCids ?? comment?.quotedCids,
-    original?.flairs,
-    original?.spoiler,
-    original?.nsfw,
-    original?.linkWidth,
-    original?.linkHeight,
-    original?.linkHtmlTagName,
   ])!;
 };
 export const isSameAccountComment = (comment: any, otherComment: any) =>

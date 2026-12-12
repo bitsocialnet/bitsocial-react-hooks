@@ -110,6 +110,26 @@ describe("account sync sessions", () => {
     expect(singleDelete).not.toHaveBeenCalled();
   });
 
+  test("moderation and link metadata cannot split a pending post from its confirmed copy", async () => {
+    const id = accountsStore.getState().accountNamesToAccountIds["sync-test"];
+    const post = { timestamp: 10, communityAddress: "one.bso", link: "https://example.org/image" };
+    const confirmed = {
+      ...post,
+      cid: "posted",
+      nsfw: true,
+      spoiler: true,
+      flairs: [{ text: "marked" }],
+    };
+    await accountsDatabase.addAccountComment(id, post);
+    await accountsDatabase.mergeAccountHistory(id, { accountComments: [confirmed] });
+    expect((await accountsDatabase.getAccountComments(id)).map((row) => row.cid)).toEqual([
+      "posted",
+    ]);
+    expect(wasDeleted(new Set(commentDeletionKeys(confirmed)), post)).toBe(true);
+    const preview = { ...post, linkWidth: 320, linkHeight: 240, linkHtmlTagName: "img" };
+    expect(wasDeleted(new Set(commentDeletionKeys(post)), preview)).toBe(true);
+  });
+
   test("a stale deletion or watcher cannot overwrite the row that shifted into its index", async () => {
     const id = accountsStore.getState().accountNamesToAccountIds["sync-test"];
     const a = { cid: "first", timestamp: 10, communityAddress: "one.bso" };
