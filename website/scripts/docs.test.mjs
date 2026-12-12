@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFile, readdir, stat } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import { splitReference, rewriteLinks, slugify } from "./prepare-docs.mjs";
+import { referenceLinks, splitReference, rewriteLinks, slugify } from "./prepare-docs.mjs";
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 
 test("reference splitting respects fences and keeps section bodies", () => {
@@ -20,7 +20,7 @@ test("reference splitting respects fences and keeps section bodies", () => {
 });
 
 test("moved reference links resolve to actual source or generated docs", () => {
-  const anchors = new Map([["get-feed", "recipes/get-feed"]]);
+  const anchors = referenceLinks(splitReference("## Recipes\n#### Get feed"));
   const result = rewriteLinks(
     "[Feed](#get-feed) [Types](../src/types.ts) ![Asset](assets/a.png)",
     "docs/reference.md",
@@ -31,6 +31,30 @@ test("moved reference links resolve to actual source or generated docs", () => {
   assert.match(
     result,
     /raw.githubusercontent.com\/bitsocialnet\/bitsocial-react-hooks\/master\/docs\/assets\/a.png/,
+  );
+});
+
+test("reference subsections keep their fragment on the page that owns them", () => {
+  const entries = splitReference(
+    "## API Reference\n#### Authors Hooks\n##### Legacy NFT avatar APIs\n```md\n##### Example\n```",
+  );
+  const anchors = referenceLinks(entries);
+  const target = "[Profile](/docs/api/authors-hooks/#legacy-nft-avatar-apis)";
+  assert.equal(
+    rewriteLinks(
+      "[Profile](#legacy-nft-avatar-apis) [Sample](#example)",
+      "docs/reference.md",
+      anchors,
+    ),
+    `${target} [Sample](#example)`,
+  );
+  assert.equal(
+    rewriteLinks(
+      "[Profile](../../docs/reference.md#legacy-nft-avatar-apis)",
+      "website/content/ai.md",
+      anchors,
+    ),
+    target,
   );
 });
 
@@ -158,7 +182,7 @@ test("maintained onboarding links work on GitHub before a domain exists", async 
 });
 
 test("source guide links become HTML, raw Markdown, or API routes as appropriate", () => {
-  const anchors = new Map([["feeds-hooks", "api/feeds-hooks"]]);
+  const anchors = referenceLinks(splitReference("## API Reference\n#### Feeds Hooks"));
   const result = rewriteLinks(
     "[Concepts](concepts.md) [Raw](quickstart.md?raw=1) [API](../../docs/reference.md#feeds-hooks) [AI](../../llms.txt)",
     "website/content/ai.md",
