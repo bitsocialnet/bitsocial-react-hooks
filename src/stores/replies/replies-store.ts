@@ -25,6 +25,7 @@ import {
   getNotificationReplies,
   hasNotifications,
   notificationInputsChanged,
+  notificationRepliesInvalidated,
   reconcileNotificationReplies,
 } from "./notification-replies";
 import {
@@ -416,7 +417,7 @@ const repliesStore = createStore<RepliesState>((setState: Function, getState: Fu
       const currentLoadedFeeds = getState().loadedFeeds;
       if (
         currentLoadedFeeds !== previousState.loadedFeeds ||
-        notificationInputsChanged(accountsStore.getState(), accountState)
+        notificationRepliesInvalidated(notifications, accountsStore.getState(), accountState)
       ) {
         // this pass already remembered the page numbers of the feeds it loaded replies for, and
         // the old page number of a feed reset before the pass reached it, forget them so the next

@@ -309,6 +309,66 @@ describe("replies", () => {
       expect(ids()).toEqual(["known"]);
     });
 
+    test("inbox writes during validation do not stall a visible reply or restore a dismissed one", async () => {
+      const { accounts, activeAccountId } = accountsStore.getState();
+      const account = accounts[activeAccountId!];
+      const comment = { cid: "busy-root", depth: 0, updatedAt: 1, communityAddress: "busy.bso" };
+      const entry = (cid: string) => ({
+        cid,
+        parentCid: comment.cid,
+        postCid: comment.cid,
+        depth: 1,
+        communityAddress: comment.communityAddress,
+        timestamp: 2,
+        markedAsRead: false,
+      });
+      const visible = entry("visible");
+      const dismissed = entry("dismissed");
+      const inbox = (rows: any[]) =>
+        accountsStore.setState((state) => ({
+          accountsCommentsReplies: {
+            ...state.accountsCommentsReplies,
+            [account.id]: Object.fromEntries(rows.map((row) => [row.cid, row])),
+          },
+        }));
+      const first = Promise.withResolvers<void>();
+      const retry = Promise.withResolvers<void>();
+      const followUp = Promise.withResolvers<void>();
+      let validation = first;
+      const validating = vi.fn();
+      const validate = vi
+        .spyOn(account.pkc, "validateComment")
+        .mockImplementation(async (row: any) => {
+          if (row.parentCid !== comment.cid) return;
+          validating(validation, row.cid);
+          await validation.promise;
+        });
+      try {
+        act(() => inbox([visible, dismissed]));
+        rendered.rerender({ comment, sortType: "new", onlyIfCached: true });
+        await vi.waitFor(() => expect(validating).toHaveBeenCalledWith(first, dismissed.cid));
+        // Dismissal changes which rows are safe to display. The next pass must recheck.
+        act(() => inbox([{ ...visible }]));
+        validation = retry;
+        first.resolve();
+        await vi.waitFor(() => expect(validating).toHaveBeenCalledWith(retry, visible.cid));
+        expect(rendered.result.current.replies).toEqual([]);
+        // A read receipt and new activity on another thread must not discard this pass.
+        const unrelated = { ...entry("other"), parentCid: "elsewhere", postCid: "elsewhere" };
+        act(() => inbox([{ ...visible, markedAsRead: true }, unrelated]));
+        validation = followUp;
+        retry.resolve();
+        await vi.waitFor(() =>
+          expect(rendered.result.current.replies.map((row: any) => row.cid)).toEqual(["visible"]),
+        );
+      } finally {
+        first.resolve();
+        retry.resolve();
+        followUp.resolve();
+        validate.mockRestore();
+      }
+    });
+
     test("only valid visible notifications for this account and parent enter the reply feed", async () => {
       const { accounts, activeAccountId } = accountsStore.getState();
       const account = accounts[activeAccountId!];

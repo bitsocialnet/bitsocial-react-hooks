@@ -1,4 +1,5 @@
 import type { Comment, Comments, Feeds, RepliesFeedsOptions } from "../../types";
+import isEqual from "../../lib/is-equal";
 import { authorIsBlocked } from "../../lib/author-identity";
 import { isFlatSortType, resolveReplySortType } from "../../lib/page-sorts";
 import { commentIsValid } from "../../lib/utils";
@@ -129,13 +130,39 @@ export const reconcileNotificationReplies = async (
   return next;
 };
 
+const visibilityChanged = (current: AccountState, previous: AccountState, id: string) =>
+  current.accounts[id]?.blockedAddresses !== previous.accounts[id]?.blockedAddresses ||
+  current.accounts[id]?.blockedCids !== previous.accounts[id]?.blockedCids ||
+  current.accounts[id]?.pkc !== previous.accounts[id]?.pkc;
+
 export const notificationInputsChanged = (current: AccountState, previous: AccountState) =>
   current.accountsCommentsReplies !== previous.accountsCommentsReplies ||
   current.accountsDeletedNotifications !== previous.accountsDeletedNotifications ||
   (current.accounts !== previous.accounts &&
-    Object.keys(previous.accountsCommentsReplies ?? {}).some(
-      (id) =>
-        current.accounts[id]?.blockedAddresses !== previous.accounts[id]?.blockedAddresses ||
-        current.accounts[id]?.blockedCids !== previous.accounts[id]?.blockedCids ||
-        current.accounts[id]?.pkc !== previous.accounts[id]?.pkc,
+    Object.keys(previous.accountsCommentsReplies ?? {}).some((id) =>
+      visibilityChanged(current, previous, id),
     ));
+
+// Inbox writes already schedule a follow-up pass. Only discard completed validation
+// when a row this pass could show changed or is no longer visible to its account.
+export const notificationRepliesInvalidated = (
+  replies: NotificationReplies | undefined,
+  current: AccountState,
+  previous: AccountState,
+) => {
+  if (!replies?.size || !notificationInputsChanged(current, previous)) return false;
+  for (const [id, byParent] of replies) {
+    if (!byParent.size) continue;
+    if (visibilityChanged(current, previous, id)) return true;
+    for (const rows of byParent.values()) {
+      for (const reply of rows) {
+        const source = current.accountsCommentsReplies[id]?.[reply.cid];
+        if (!source || current.accountsDeletedNotifications?.[id]?.[reply.cid]) return true;
+        if (source === previous.accountsCommentsReplies[id]?.[reply.cid]) continue;
+        const { markedAsRead: _markedAsRead, ...updated } = source;
+        if (!isEqual(updated, reply)) return true;
+      }
+    }
+  }
+  return false;
+};
