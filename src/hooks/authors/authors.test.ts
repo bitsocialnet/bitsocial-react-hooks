@@ -544,7 +544,17 @@ describe("authors", () => {
         });
       try {
         rendered.rerender({ commentCid: "seed", authorAddress: name });
-        await waitFor(() => rendered.result.current.authorComments.length === 2);
+        // The mock emits the comment body first, then its update with the original author.
+        // Simulate a later rejection only after both live comments have finished that update.
+        await waitFor(() => {
+          const { comments } = commentsStore.getState();
+          return (
+            comments.seed?.updatedAt &&
+            comments.linked?.updatedAt &&
+            rendered.result.current.authorComments.length === 2
+          );
+        });
+        expect(commentsStore.getState().comments.linked?.updatedAt).toBeDefined();
         expect(rendered.result.current.authorComments).toHaveLength(2);
         await reject("linked");
         expect(rendered.result.current.authorComments.map((comment: any) => comment.cid)).toEqual([
