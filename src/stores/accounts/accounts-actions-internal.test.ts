@@ -1,4 +1,3 @@
-import * as authorIdentity from "../../lib/author-identity";
 import { act } from "@testing-library/react";
 import testUtils from "../../lib/test-utils";
 import * as accountsActionsInternal from "./accounts-actions-internal";
@@ -1230,6 +1229,12 @@ describe("accounts-actions-internal", () => {
 
       await accountsActionsInternal.addCidToAccountComment(comment);
 
+      // A second arrival must not reuse the pending row after its CID was assigned.
+      await accountsActionsInternal.addCidToAccountComment({
+        cid: "later-cid",
+        author: comment.author,
+        timestamp: ts,
+      });
       const comments = accountsStore.getState().accountsComments[account.id] || [];
       expect(comments[0]?.cid).toBe("matched-cid");
       expect(accountsStore.getState().commentCidsToAccountsComments["matched-cid"]).toEqual({
@@ -1309,7 +1314,7 @@ describe("accounts-actions-internal", () => {
       await vi.waitFor(() => expect(accountsStore.getState().accountsCommentsUpdating).toEqual({}));
     });
 
-    test("getAccountsCommentsWithoutCids: no accountsComments returns early", async () => {
+    test("pending comments: no accountsComments returns early", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       accountsStore.setState((s) => ({
         ...s,
@@ -1329,7 +1334,7 @@ describe("accounts-actions-internal", () => {
       }));
     });
 
-    test("getAccountsCommentsWithoutCids: account without author skips", async () => {
+    test("pending comments: account without author skips", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       const accountNoAuthor = { ...account, id: "no-author-id", author: {} };
       accountsStore.setState((s) => ({
@@ -1347,7 +1352,7 @@ describe("accounts-actions-internal", () => {
       expect(comments[0]?.cid).toBeUndefined();
     });
 
-    test("getAccountsCommentsWithoutCids: accountId in accountsComments but not in accounts continues (branch 261/262)", async () => {
+    test("pending comments: accountId in accountsComments but not in accounts continues (branch 261/262)", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       accountsStore.setState((s) => ({
         accountsComments: {
@@ -1364,7 +1369,7 @@ describe("accounts-actions-internal", () => {
       await accountsActionsInternal.addCidToAccountComment(comment as any);
     });
 
-    test("getAccountsCommentsWithoutCids: accountComment with cid skips block (branch 261 false)", async () => {
+    test("pending comments: accountComment with cid skips block (branch 261 false)", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       accountsStore.setState((s) => ({
         accountsComments: {
@@ -1381,7 +1386,7 @@ describe("accounts-actions-internal", () => {
       await accountsActionsInternal.addCidToAccountComment(comment as any);
     });
 
-    test("getAccountsCommentsWithoutCids: multiple accountComments without cid from same author (branch 266 false)", async () => {
+    test("pending comments: multiple accountComments without cid from same author (branch 266 false)", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       const account2 = { ...account, id: "second-account-id" };
       await accountsDatabase.addAccountComment(account.id, {
@@ -1438,41 +1443,57 @@ describe("accounts-actions-internal", () => {
       }
     });
 
-    test("cache: same accountsComments returns cached", async () => {
+    test("reuses the pending index without reading history again for unrelated comments", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
-      const ts = Math.floor(Date.now() / 1000);
-      accountsStore.setState((s) => ({
-        accountsComments: {
-          ...s.accountsComments,
-          [account.id]: [
-            {
-              timestamp: ts,
-              index: 0,
-              accountId: account.id,
-              author: { publicKey: account.author.publicKey, address: account.author.address },
-            },
-          ],
+      const readAuthor = vi.fn(() => account.author);
+      const readContent = vi.fn(() => "already published");
+      const history = [
+        {
+          accountId: account.id,
+          index: 0,
+          cid: "published",
+          get content() {
+            return readContent();
+          },
         },
-      }));
+        {
+          accountId: account.id,
+          index: 1,
+          timestamp: 42,
+          get author() {
+            return readAuthor();
+          },
+        },
+      ];
+      accountsStore.setState({ accountsComments: { [account.id]: history } });
 
-      const commentNoMatch = {
-        cid: "c1",
-        author: { publicKey: "other-key", address: "other-addr" },
-        timestamp: ts,
-      };
-      const getKey = vi.spyOn(authorIdentity, "getStoredAuthorKey");
-      try {
-        await accountsActionsInternal.addCidToAccountComment(commentNoMatch);
-        expect(getKey).toHaveBeenCalled();
-        getKey.mockClear();
-        await accountsActionsInternal.addCidToAccountComment(commentNoMatch);
-        expect(getKey).not.toHaveBeenCalled();
-      } finally {
-        getKey.mockRestore();
+      for (const cid of ["first", "second", "third"]) {
+        await accountsActionsInternal.addCidToAccountComment({
+          cid,
+          author: { publicKey: "other-key" },
+          timestamp: 42,
+        });
       }
 
-      const comments = accountsStore.getState().accountsComments[account.id] || [];
-      expect(comments[0]?.cid).toBeUndefined();
+      expect(readContent).not.toHaveBeenCalled();
+      expect(readAuthor).toHaveBeenCalledTimes(1);
+    });
+
+    test("refreshes the fallback signer for a legacy pending row when only accounts change", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const pending = { accountId: account.id, index: 0, timestamp: 42 };
+      await accountsDatabase.addAccountComment(account.id, pending);
+      accountsStore.setState({ accountsComments: { [account.id]: [pending] } });
+      const incoming = { cid: "match", timestamp: 42, author: account.author };
+      accountsStore.setState({
+        accounts: { [account.id]: { ...account, author: { publicKey: "previous-key" } } },
+      });
+      await accountsActionsInternal.addCidToAccountComment(incoming);
+      expect(accountsStore.getState().accountsComments[account.id][0].cid).toBeUndefined();
+
+      accountsStore.setState({ accounts: { [account.id]: account } });
+      await accountsActionsInternal.addCidToAccountComment(incoming);
+      expect(accountsStore.getState().accountsComments[account.id][0].cid).toBe("match");
     });
   });
 
