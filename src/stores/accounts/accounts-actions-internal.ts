@@ -11,6 +11,7 @@ import isEqual from "../../lib/is-equal";
 const log = Logger({ namespace: "bitsocial-react-hooks:accounts:stores" });
 import {
   Account,
+  Accounts,
   AccountComment,
   AccountCommentModerationNotifications,
   AccountCommentReply,
@@ -659,10 +660,12 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
 // internal accounts action: the comment CID is not known at the time of publishing, so every time
 // we fetch a new comment, check if its our own, and attempt to add the CID
 export const addCidToAccountComment = async (comment: Comment) => {
-  const { accounts } = accountsStore.getState();
+  const { accounts, accountsComments } = accountsStore.getState();
   assert(accounts, `can't use accountsStore.accountActions before initialized`);
-  if (!comment?.author?.publicKey) return;
-  const accountCommentsWithoutCids = getAccountsCommentsWithoutCids()[comment.author.publicKey];
+  if (!comment?.author?.publicKey || !accountsComments) return;
+  const accountCommentsWithoutCids = getPendingCommentsByAuthor(accounts, accountsComments).get(
+    comment.author.publicKey,
+  );
   if (!accountCommentsWithoutCids) {
     return;
   }
@@ -751,46 +754,41 @@ export const addCidToAccountComment = async (comment: Comment) => {
   );
 };
 
-// cache the last result of this function
-let previousAccountsCommentsJson: string;
-let previousAccountsCommentsWithoutCids: any = {};
-const getAccountsCommentsWithoutCids = () => {
-  const { accounts, accountsComments } = accountsStore.getState();
+// A fetched page checks every comment against the same store snapshots. History writes
+// replace accountsComments, and legacy rows without an author also depend on accounts.
+// Weak keys let old histories and retired accounts go when the store replaces them.
+type PendingCommentsByAuthor = Map<string, AccountComment[]>;
+const pendingCommentsCache = new WeakMap<
+  Accounts,
+  WeakMap<AccountsComments, PendingCommentsByAuthor>
+>();
 
-  // same accounts comments as last time, return cached value
-  const accountsCommentsJson = JSON.stringify(accountsComments);
-  if (accountsCommentsJson === previousAccountsCommentsJson) {
-    return previousAccountsCommentsWithoutCids;
+const getPendingCommentsByAuthor = (accounts: Accounts, accountsComments: AccountsComments) => {
+  let histories = pendingCommentsCache.get(accounts);
+  if (!histories) {
+    histories = new WeakMap();
+    pendingCommentsCache.set(accounts, histories);
   }
-  previousAccountsCommentsJson = accountsCommentsJson;
+  const cached = histories.get(accountsComments);
+  if (cached) return cached;
 
-  const accountsCommentsWithoutCids: AccountsComments = {};
-  if (!accounts || !accountsComments) {
-    return accountsCommentsWithoutCids;
-  }
+  const byAuthor: PendingCommentsByAuthor = new Map();
   for (const accountId in accountsComments) {
-    const accountComments = accountsComments[accountId];
-    const account = accounts[accountId];
-    for (const accountCommentIndex in accountComments) {
-      const accountComment = accountComments[accountCommentIndex];
-      if (!accountComment.cid) {
-        // New rows record the actual signer, including alternate signers. For a legacy
-        // named row whose key is unknown, never infer ownership from the name alone.
-        const authorAddress =
-          getStoredAuthorKey(accountComment.author) ||
-          (!accountComment.author?.address ? account?.author?.publicKey : undefined);
-        if (!authorAddress) {
-          continue;
-        }
-        if (!accountsCommentsWithoutCids[authorAddress]) {
-          accountsCommentsWithoutCids[authorAddress] = [];
-        }
-        accountsCommentsWithoutCids[authorAddress].push(accountComment);
-      }
+    for (const comment of accountsComments[accountId]) {
+      if (!comment || comment.cid) continue;
+      // Prefer the actual signer, including alternate signers. Never infer ownership
+      // of a legacy named row from the name alone.
+      const key =
+        getStoredAuthorKey(comment.author) ||
+        (!comment.author?.address ? accounts[accountId]?.author?.publicKey : undefined);
+      if (!key) continue;
+      const pending = byAuthor.get(key);
+      if (pending) pending.push(comment);
+      else byAuthor.set(key, [comment]);
     }
   }
-  previousAccountsCommentsWithoutCids = accountsCommentsWithoutCids;
-  return accountsCommentsWithoutCids;
+  histories.set(accountsComments, byAuthor);
+  return byAuthor;
 };
 
 export const ensureAccountEditsLoaded = async (accountId: string) => {
