@@ -61,7 +61,7 @@ export const isCommunityRef = (value) => {
 export function assertCommunityRef(value, label) {
     assert(isCommunityRef(value), `${label} must be an object with address, name, or publicKey`);
 }
-const getCommunityRefIdentifiers = (communityRef, community) => {
+export const getCommunityRefIdentifiers = (communityRef, community) => {
     var _a;
     return [
         getLegacyCommunityAddress(communityRef),

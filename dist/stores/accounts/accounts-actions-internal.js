@@ -485,11 +485,11 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = (comment, accoun
 // we fetch a new comment, check if its our own, and attempt to add the CID
 export const addCidToAccountComment = (comment) => __awaiter(void 0, void 0, void 0, function* () {
     var _a, _b, _c, _d;
-    const { accounts } = accountsStore.getState();
+    const { accounts, accountsComments } = accountsStore.getState();
     assert(accounts, `can't use accountsStore.accountActions before initialized`);
-    if (!((_a = comment === null || comment === void 0 ? void 0 : comment.author) === null || _a === void 0 ? void 0 : _a.publicKey))
+    if (!((_a = comment === null || comment === void 0 ? void 0 : comment.author) === null || _a === void 0 ? void 0 : _a.publicKey) || !accountsComments)
         return;
-    const accountCommentsWithoutCids = getAccountsCommentsWithoutCids()[comment.author.publicKey];
+    const accountCommentsWithoutCids = getPendingCommentsByAuthor(accounts, accountsComments).get(comment.author.publicKey);
     if (!accountCommentsWithoutCids) {
         return;
     }
@@ -553,44 +553,37 @@ export const addCidToAccountComment = (comment) => __awaiter(void 0, void 0, voi
         errorCode: getLogErrorCode(error),
     }));
 });
-// cache the last result of this function
-let previousAccountsCommentsJson;
-let previousAccountsCommentsWithoutCids = {};
-const getAccountsCommentsWithoutCids = () => {
-    var _a, _b;
-    const { accounts, accountsComments } = accountsStore.getState();
-    // same accounts comments as last time, return cached value
-    const accountsCommentsJson = JSON.stringify(accountsComments);
-    if (accountsCommentsJson === previousAccountsCommentsJson) {
-        return previousAccountsCommentsWithoutCids;
+const pendingCommentsCache = new WeakMap();
+const getPendingCommentsByAuthor = (accounts, accountsComments) => {
+    var _a, _b, _c;
+    let histories = pendingCommentsCache.get(accounts);
+    if (!histories) {
+        histories = new WeakMap();
+        pendingCommentsCache.set(accounts, histories);
     }
-    previousAccountsCommentsJson = accountsCommentsJson;
-    const accountsCommentsWithoutCids = {};
-    if (!accounts || !accountsComments) {
-        return accountsCommentsWithoutCids;
-    }
+    const cached = histories.get(accountsComments);
+    if (cached)
+        return cached;
+    const byAuthor = new Map();
     for (const accountId in accountsComments) {
-        const accountComments = accountsComments[accountId];
-        const account = accounts[accountId];
-        for (const accountCommentIndex in accountComments) {
-            const accountComment = accountComments[accountCommentIndex];
-            if (!accountComment.cid) {
-                // New rows record the actual signer, including alternate signers. For a legacy
-                // named row whose key is unknown, never infer ownership from the name alone.
-                const authorAddress = getStoredAuthorKey(accountComment.author) ||
-                    (!((_a = accountComment.author) === null || _a === void 0 ? void 0 : _a.address) ? (_b = account === null || account === void 0 ? void 0 : account.author) === null || _b === void 0 ? void 0 : _b.publicKey : undefined);
-                if (!authorAddress) {
-                    continue;
-                }
-                if (!accountsCommentsWithoutCids[authorAddress]) {
-                    accountsCommentsWithoutCids[authorAddress] = [];
-                }
-                accountsCommentsWithoutCids[authorAddress].push(accountComment);
-            }
+        for (const comment of accountsComments[accountId]) {
+            if (!comment || comment.cid)
+                continue;
+            // Prefer the actual signer, including alternate signers. Never infer ownership
+            // of a legacy named row from the name alone.
+            const key = getStoredAuthorKey(comment.author) ||
+                (!((_a = comment.author) === null || _a === void 0 ? void 0 : _a.address) ? (_c = (_b = accounts[accountId]) === null || _b === void 0 ? void 0 : _b.author) === null || _c === void 0 ? void 0 : _c.publicKey : undefined);
+            if (!key)
+                continue;
+            const pending = byAuthor.get(key);
+            if (pending)
+                pending.push(comment);
+            else
+                byAuthor.set(key, [comment]);
         }
     }
-    previousAccountsCommentsWithoutCids = accountsCommentsWithoutCids;
-    return accountsCommentsWithoutCids;
+    histories.set(accountsComments, byAuthor);
+    return byAuthor;
 };
 export const ensureAccountEditsLoaded = (accountId) => __awaiter(void 0, void 0, void 0, function* () {
     assert(accountId && typeof accountId === "string", `ensureAccountEditsLoaded invalid '${accountId}'`);

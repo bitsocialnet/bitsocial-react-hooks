@@ -17,6 +17,7 @@ export declare const mergeCommunityRefs: (base: CommunityLookupRef, extra: Commu
 export declare const getUniqueSortedCommunityRefs: (communityRefs?: CommunityLookupRef[]) => CommunityLookupRef[];
 export declare const isCommunityRef: (value: unknown) => value is CommunityLookupRef;
 export declare function assertCommunityRef(value: unknown, label: string): asserts value is CommunityLookupRef;
+export declare const getCommunityRefIdentifiers: (communityRef: CommunityLookupRef | Community, community?: Community) => any[];
 export declare const doesAddressMatchCommunityRef: (communityAddress: string | undefined, communityRef: CommunityLookupRef | Community, community?: Community) => boolean;
 export declare const hasLegacyCommunityAddress: (comment: Comment) => boolean;
 export declare const doesCommentMatchCommunityRef: (comment: Comment, communityRef: CommunityLookupRef | Community, community?: Community) => boolean;
