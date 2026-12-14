@@ -13,6 +13,7 @@ import {
   feedsHaveChangedBlockedAddresses,
   feedsHaveChangedBlockedCids,
   getAccountsBlockedCids,
+  getFeedsCommunitiesPostCounts,
   getFeedsHaveMore,
   getFeedsCommunityKeysWithMore,
   getFeedsCommunityKeysWithUnavailableSort,
@@ -1783,6 +1784,62 @@ describe("feeds utils", () => {
       );
       expect(result.feed1).toBe(updatedFeeds.feed1);
       expect(await commentIsValid(loadedPost as any, {}, pkc)).toBe(true);
+    });
+  });
+
+  describe("getFeedsCommunitiesPostCounts", () => {
+    test("counts each post once per matching key across shared and repeated aliases", () => {
+      const communities = [
+        { publicKey: "first", name: "shared.bso", address: "shared.bso" },
+        { publicKey: "first", name: "shared.bso", address: "old.bso" },
+        { publicKey: "second", name: "shared.bso", address: 123 },
+        { name: "quiet.bso" },
+      ];
+      const posts = [
+        "shared.bso",
+        "shared.bso",
+        "first",
+        "old.bso",
+        "second",
+        "SHARED.bso",
+        123, // A malformed address is never a match.
+        undefined,
+      ].map((communityAddress) => ({ communityAddress }));
+
+      expect(
+        getFeedsCommunitiesPostCounts(
+          {
+            all: { communities },
+            legacy: { communities: toCommunities(["old.bso"]) },
+            empty: { communities },
+          },
+          { all: posts, legacy: posts },
+        ),
+      ).toEqual({
+        all: { first: 4, second: 3, "quiet.bso": 0 },
+        legacy: { "old.bso": 1 },
+        empty: { first: 0, second: 0, "quiet.bso": 0 },
+      });
+    });
+
+    test("does not rescan community references for every buffered post", () => {
+      const nameReads = (postCount: number) => {
+        let reads = 0;
+        const communities = Array.from({ length: 16 }, (_, i) => ({
+          publicKey: `key-${i}`,
+          get name() {
+            reads++;
+            return `board-${i}.bso`;
+          },
+        }));
+        const posts = Array.from({ length: postCount }, (_, i) => ({
+          communityAddress: `board-${i % communities.length}.bso`,
+        }));
+        const counts = getFeedsCommunitiesPostCounts({ all: { communities } }, { all: posts });
+        expect(Object.values(counts.all).reduce((sum, count) => sum + count, 0)).toBe(postCount);
+        return reads;
+      };
+      expect(nameReads(160)).toBe(nameReads(2));
     });
   });
 

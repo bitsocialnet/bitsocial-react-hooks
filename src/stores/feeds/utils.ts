@@ -12,6 +12,7 @@ import {
   Accounts,
   CommunityPage,
   CommunitiesPages,
+  FeedCommunitiesPostCounts,
   FeedsCommunitiesPostCounts,
 } from "../../types";
 import { getCommunityPages, getCommunityFirstPageCid } from "../communities-pages";
@@ -24,9 +25,11 @@ import {
   CommunityLookupRef,
   doesAddressMatchCommunityRef,
   doesCommentMatchCommunityRef,
-  hasLegacyCommunityAddress,
+  getCommunityRefIdentifiers,
+  getCommunityRefKey,
   getCommunityRefKeys,
   getMatchingCommunityRefKeys,
+  hasLegacyCommunityAddress,
   isCommunityRefBlocked,
 } from "../../lib/community-ref";
 import Logger from "@pkcprotocol/pkc-logger";
@@ -720,25 +723,34 @@ export const getFeedsCommunityKeysWithNewerPosts = (
   return feedsCommunityKeysWithNewerPosts;
 };
 
-// find how many posts are left in each communities in a buffereds feeds
+// Count buffered posts by address first so even a shared name needs only one pass over the posts.
 export const getFeedsCommunitiesPostCounts = (feedsOptions: FeedsOptions, feeds: Feeds) => {
   const feedsCommunitiesPostCounts: FeedsCommunitiesPostCounts = {};
   for (const feedName in feedsOptions) {
-    const communityKeys = getFeedCommunityKeys(feedsOptions[feedName]);
-    const communityRefs = getFeedCommunityRefs(feedsOptions[feedName]);
-    feedsCommunitiesPostCounts[feedName] = {};
-    for (const communityKey of communityKeys) {
-      feedsCommunitiesPostCounts[feedName][communityKey] = 0;
-    }
+    const counts: FeedCommunitiesPostCounts = {};
+    feedsCommunitiesPostCounts[feedName] = counts;
+    for (const key of getFeedCommunityKeys(feedsOptions[feedName])) counts[key] = 0;
+    const countsByAddress = new Map<string, number>();
     for (const comment of feeds[feedName] || []) {
-      const commentCommunityAddress = getCommentCommunityAddress(comment);
-      if (commentCommunityAddress) {
-        getMatchingCommunityRefKeys(communityRefs, commentCommunityAddress).forEach(
-          (communityKey) => {
-            feedsCommunitiesPostCounts[feedName][communityKey] =
-              (feedsCommunitiesPostCounts[feedName][communityKey] || 0) + 1;
-          },
-        );
+      const address = getCommentCommunityAddress(comment);
+      if (typeof address === "string" && address) {
+        countsByAddress.set(address, (countsByAddress.get(address) || 0) + 1);
+      }
+    }
+    if (!countsByAddress.size) continue;
+
+    // A name may match several keys, but repeated aliases of the same key count only once.
+    const countedAddresses = new Map<string, Set<string>>();
+    for (const ref of getFeedCommunityRefs(feedsOptions[feedName])) {
+      const key = getCommunityRefKey(ref);
+      const seen = countedAddresses.get(key) ?? new Set<string>();
+      countedAddresses.set(key, seen);
+      for (const address of getCommunityRefIdentifiers(ref)) {
+        if (!address || seen.has(address)) continue;
+        const count = countsByAddress.get(address);
+        if (!count) continue;
+        seen.add(address);
+        counts[key] = (counts[key] || 0) + count;
       }
     }
   }

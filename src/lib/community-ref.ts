@@ -103,7 +103,7 @@ export function assertCommunityRef(
   assert(isCommunityRef(value), `${label} must be an object with address, name, or publicKey`);
 }
 
-const getCommunityRefIdentifiers = (
+export const getCommunityRefIdentifiers = (
   communityRef: CommunityLookupRef | Community,
   community?: Community,
 ) => [
