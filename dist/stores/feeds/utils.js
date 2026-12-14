@@ -715,9 +715,9 @@ export const feedsCommunitiesChanged = (previousFeedsCommunities, feedsCommuniti
     if (previousFeedsCommunities.size !== feedsCommunities.size) {
         return true;
     }
-    for (let communityAddress of previousFeedsCommunities.keys()) {
-        // check if the object is still the same
-        if (previousFeedsCommunities.get(communityAddress) !== feedsCommunities.get(communityAddress)) {
+    for (const [key, community] of previousFeedsCommunities) {
+        // A subscribed community has an undefined record until it loads. A missing key means the feed changed.
+        if (!feedsCommunities.has(key) || feedsCommunities.get(key) !== community) {
             return true;
         }
     }
