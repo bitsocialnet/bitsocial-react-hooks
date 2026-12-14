@@ -200,6 +200,99 @@ describe("feeds store", () => {
     }
   });
 
+  test("abandoned searches keep their cache but only subscribed windows recalculate", async () => {
+    const previous = useFeedsStore.getState();
+    const { startFeedAutoUpdate, stopFeedAutoUpdate, updateFeeds } = previous;
+    const { communities } = communitiesStore.getState();
+    const keys = Array.from({ length: 65 }, (_, i) => `board-${i}`);
+    const timestamp = Math.floor(Date.now() / 1000);
+    const boards = (updatedAt: number) =>
+      Object.fromEntries(
+        keys.map((address) => [
+          address,
+          {
+            address,
+            updatedAt,
+            posts: {
+              pages: {
+                new: {
+                  comments: [{ communityAddress: address, cid: address, timestamp, updatedAt }],
+                },
+              },
+            },
+          },
+        ]),
+      );
+    const windows = [1, 7, 30, 365];
+    const searches = Array.from({ length: 7 }, (_, i) => i);
+    const filters = searches.map(() => vi.fn(() => true));
+    const names = searches.flatMap((query) => windows.map((days) => `${query}-${days}`));
+    const feedsOptions = Object.fromEntries(
+      searches.flatMap((query) =>
+        windows.map((days) => [
+          `${query}-${days}`,
+          {
+            communities: toCommunities(keys),
+            communityKeys: keys,
+            sortType: "new",
+            accountId: mockAccount.id,
+            pageNumber: 1,
+            postsPerPage: 2,
+            newerThan: days * 86400,
+            filter: { key: String(query), filter: filters[query] },
+          },
+        ]),
+      ),
+    );
+    const { startCommunityAutoUpdate, stopCommunityAutoUpdate } = communitiesStore.getState();
+    try {
+      communitiesStore.setState({
+        communities: boards(1),
+        startCommunityAutoUpdate: async () => {},
+        stopCommunityAutoUpdate: async () => {},
+      });
+      act(() => {
+        useFeedsStore.setState({ feedsOptions });
+        for (const name of names) startFeedAutoUpdate(name, "catalog");
+        startFeedAutoUpdate("1-1", "second reader");
+        updateFeeds();
+      });
+      await vi.waitFor(() => expect(useFeedsStore.getState().loadedFeeds["6-365"]).toHaveLength(2));
+      const cached = useFeedsStore.getState();
+      for (const name of names.slice(4)) stopFeedAutoUpdate(name, "catalog");
+      for (const filter of filters) filter.mockClear();
+      communitiesStore.setState({ communities: boards(2) });
+      act(() => updateFeeds());
+      await vi.waitFor(() =>
+        expect(useFeedsStore.getState().updatedFeeds["0-1"][0].updatedAt).toBe(2),
+      );
+      const next = useFeedsStore.getState();
+      expect(filters[0]).toHaveBeenCalledTimes(4 * keys.length);
+      expect(filters[1]).toHaveBeenCalledTimes(keys.length);
+      for (const filter of filters.slice(2)) expect(filter).not.toHaveBeenCalled();
+      expect(next.updatedFeeds["1-1"][0].updatedAt).toBe(2);
+      expect(next.loadedFeeds["6-365"]).toBe(cached.loadedFeeds["6-365"]);
+      expect(next.bufferedFeeds["6-365"]).toBe(cached.bufferedFeeds["6-365"]);
+      expect(next.updatedFeeds["6-365"]).toBe(cached.updatedFeeds["6-365"]);
+      expect(next.feedsHaveMore["6-365"]).toBe(true);
+      expect(next.feedsCommunityKeysWithMore["6-365"]).toBe(
+        cached.feedsCommunityKeysWithMore["6-365"],
+      );
+
+      // A buffered feed can subscribe again without adding it or receiving a new record.
+      act(() => startFeedAutoUpdate("6-365", "catalog"));
+      await vi.waitFor(() =>
+        expect(useFeedsStore.getState().updatedFeeds["6-365"][0].updatedAt).toBe(2),
+      );
+      expect(useFeedsStore.getState().loadedFeeds["6-365"]).toBe(cached.loadedFeeds["6-365"]);
+    } finally {
+      stopFeedAutoUpdate("1-1", "second reader");
+      for (const name of names) stopFeedAutoUpdate(name, "catalog");
+      communitiesStore.setState({ communities, startCommunityAutoUpdate, stopCommunityAutoUpdate });
+      act(() => useFeedsStore.setState(previous));
+    }
+  });
+
   test("add feed, increment page, block address", async () => {
     const communityAddresses = ["community address 1"];
     const sortType = "new";
@@ -604,12 +697,12 @@ describe("feeds store", () => {
     const getPageFetchesForCommunity = () =>
       addNextPageSpy.mock.calls.filter((call: any[]) => call[0]?.address === communityAddress)
         .length;
-    const setLowBufferedPostCount = () =>
+    const setLowBufferedPostCount = (name = feedName) =>
       act(() => {
         useFeedsStore.setState((state: any) => ({
           bufferedFeedsCommunitiesPostCounts: {
             ...state.bufferedFeedsCommunitiesPostCounts,
-            [feedName]: { [communityAddress]: 0 },
+            [name]: { [communityAddress]: 0 },
           },
         }));
       });
@@ -645,16 +738,40 @@ describe("feeds store", () => {
       expect(stopSpy).toHaveBeenCalledTimes(1);
       expect(stopSpy).toHaveBeenCalledWith(communityRef, feedSubscriberId);
 
-      // once the grace period ends, the hidden feed stops fetching pages
+      // During the grace period a low count can drive one fetch. Another feed's
+      // refresh must not use this paused feed's stale count to fetch more pages.
       communitiesPagesStore.setState({ addNextCommunityPageToStore: addNextPageSpy });
+      setLowBufferedPostCount();
+      expect(getPageFetchesForCommunity()).toBe(1);
+      act(() => {
+        useFeedsStore.setState(({ bufferedFeedsCommunitiesPostCounts }) => ({
+          bufferedFeedsCommunitiesPostCounts: { ...bufferedFeedsCommunitiesPostCounts },
+        }));
+      });
+      expect(getPageFetchesForCommunity()).toBe(1);
+      addNextPageSpy.mockClear();
+
+      // once the grace period ends, the hidden feed stops fetching pages
       const now = Date.now();
       const dateNowSpy = vi.spyOn(Date, "now").mockReturnValue(now + 10 * 60 * 1000);
       try {
         setLowBufferedPostCount();
         expect(getPageFetchesForCommunity()).toBe(0);
 
-        // a remounted useFeed adds the existing feed again before subscribing, and still fetches
-        // the pages the feed skipped
+        // A second feed on this board just entered its grace period. Waking the
+        // first feed must not retry the second feed's low count as well.
+        const recent = "just paused";
+        act(() => {
+          const store = useFeedsStore.getState();
+          store.addFeedToStore(recent, [communityRef], [communityAddress], "new", mockAccount);
+          store.startFeedAutoUpdate(recent, "reader");
+          store.stopFeedAutoUpdate(recent, "reader");
+        });
+        setLowBufferedPostCount(recent);
+        expect(getPageFetchesForCommunity()).toBe(1);
+        addNextPageSpy.mockClear();
+
+        // A remounted useFeed adds the existing feed again before subscribing.
         act(() => {
           rendered.result.current.addFeedToStore(
             feedName,
@@ -666,7 +783,7 @@ describe("feeds store", () => {
           rendered.result.current.startFeedAutoUpdate(feedName, "hook 1");
         });
         expect(getPageFetchesForCommunity()).toBe(1);
-        expect(startSpy).toHaveBeenCalledTimes(2);
+        expect(startSpy).toHaveBeenCalledTimes(3);
       } finally {
         dateNowSpy.mockRestore();
       }
@@ -674,6 +791,54 @@ describe("feeds store", () => {
       act(() => rendered.result.current.stopFeedAutoUpdate(feedName, "hook 1"));
       communitiesStore.setState({ startCommunityAutoUpdate, stopCommunityAutoUpdate });
       communitiesPagesStore.setState({ addNextCommunityPageToStore });
+    }
+  });
+
+  test("a feed paused during validation catches up on direct store access", async () => {
+    const address = "paused during validation";
+    const ref = toCommunities([address]);
+    const add = (name: string) =>
+      useFeedsStore.getState().addFeedToStore(name, ref, [address], "new", mockAccount);
+    const { startFeedAutoUpdate, stopFeedAutoUpdate, updateFeeds } = useFeedsStore.getState();
+    await act(async () => {
+      await add("paused");
+      await add("other");
+      startFeedAutoUpdate("paused", "reader");
+    });
+    await tlWaitFor(() =>
+      expect(useFeedsStore.getState().updatedFeeds.paused).toHaveLength(postsPerPage),
+    );
+    const cached = useFeedsStore.getState().updatedFeeds.paused;
+    const post = cached[0];
+    const newer = { ...post, updatedAt: post.timestamp + 1 };
+    const validate = vi
+      .spyOn(mockAccount.pkc, "validateComment")
+      .mockImplementationOnce(async () => {
+        stopFeedAutoUpdate("paused", "reader");
+      });
+    try {
+      act(() => {
+        communitiesPagesStore.setState((state: any) => ({
+          comments: { ...state.comments, [post.cid]: newer },
+        }));
+        updateFeeds();
+      });
+      await tlWaitFor(() =>
+        expect(useFeedsStore.getState().updatedFeeds.other[0].updatedAt).toBe(newer.updatedAt),
+      );
+      expect(validate).toHaveBeenCalled();
+      expect(useFeedsStore.getState().updatedFeeds.paused).toBe(cached);
+
+      // Store-level consumers do not mount a hook or start an auto-update subscription.
+      await act(async () => {
+        await add("paused");
+      });
+      await tlWaitFor(() =>
+        expect(useFeedsStore.getState().updatedFeeds.paused[0].updatedAt).toBe(newer.updatedAt),
+      );
+    } finally {
+      stopFeedAutoUpdate("paused", "reader");
+      validate.mockRestore();
     }
   });
 
