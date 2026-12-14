@@ -88,6 +88,19 @@ const updateFeedsMinIntervalTime = 100;
 // within the grace period. Its loaded posts stay in the store either way.
 const feedSubscribers: { [feedName: string]: Set<string> } = {};
 const feedsActiveUntil: { [feedName: string]: number } = {};
+// The network grace period also covers recently unmounted feeds. Stop deriving their
+// results immediately, while keeping the last snapshot for back navigation.
+const pausedFeeds = new Set<string>();
+
+const withoutPausedFeeds = <T>(feeds: Record<string, T>) => {
+  if (!pausedFeeds.size) return feeds;
+  const current: Record<string, T> = {};
+  for (const name in feeds) {
+    if (!pausedFeeds.has(name)) current[name] = feeds[name];
+  }
+  return current;
+};
+
 // inactive feeds that skipped a page fetch, checked again when a subscriber returns
 const feedsWithSkippedPageFetches = new Set<string>();
 // the communities each feed subscribed to, released with the same refs
@@ -105,6 +118,7 @@ const touchFeed = (feedName: string) => {
   if (!hasFeedSubscribers(feedName)) {
     feedsActiveUntil[feedName] = Date.now() + COMMUNITY_UPDATE_STOP_GRACE_MS;
   }
+  return pausedFeeds.delete(feedName);
 };
 
 const subscribeFeedCommunities = (feedName: string, feedOptions: any) => {
@@ -147,11 +161,9 @@ const unsubscribeFeedCommunities = (feedName: string) => {
   }
 };
 
-// a feed whose options changed has no community keys with more until it is calculated again, so
-// useFeed reports every community as still loading instead of the previous options' result
-const withoutFeed = (feedsCommunityKeys: { [feedName: string]: string[] }, feedName: string) => {
-  const { [feedName]: _removedFeedCommunityKeys, ...otherFeedsCommunityKeys } = feedsCommunityKeys;
-  return otherFeedsCommunityKeys;
+const withoutFeed = <T>(feeds: Record<string, T>, feedName: string) => {
+  const { [feedName]: _removed, ...remaining } = feeds;
+  return remaining;
 };
 
 const feedsStore = createStore<FeedsState>((setState: Function, getState: Function) => ({
@@ -253,10 +265,11 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
     );
 
     const { feedsOptions, updateFeeds } = getState();
-    touchFeed(feedName);
-    // feed is in store already, do nothing
-    // if the feed already exist but is at page 0, reset it to page 1
+    const resumed = touchFeed(feedName);
+    // A cached feed may have missed updates while it had no subscribers.
+    // Page zero still needs promotion from a buffered feed to a visible one.
     if (feedsOptions[feedName] && feedsOptions[feedName].pageNumber !== 0) {
+      if (resumed) updateFeeds();
       return;
     }
     // to add a buffered feed, add a feed with pageNumber 0
@@ -305,9 +318,15 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
     feedSubscribers[feedName].add(subscriberId);
     delete feedsActiveUntil[feedName];
     subscribeFeedCommunities(feedName, getState().feedsOptions[feedName]);
+    // useBufferedFeeds may subscribe to a cached feed without calling addFeedToStore.
+    if (pausedFeeds.delete(feedName)) getState().updateFeeds();
     // pages skipped while the feed was inactive are fetched now
     if (feedsWithSkippedPageFetches.delete(feedName) && getState().feedsOptions[feedName]) {
-      previousBufferedFeedsCommunitiesPostCounts = {};
+      // Retry this feed without invalidating the saved counts of other paused feeds.
+      previousBufferedFeedsCommunitiesPostCounts = withoutFeed(
+        previousBufferedFeedsCommunitiesPostCounts,
+        feedName,
+      );
       addCommunitiesPagesOnLowBufferedFeedsCommunitiesPostCounts();
     }
   },
@@ -320,6 +339,7 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
       return;
     }
     delete feedSubscribers[feedName];
+    pausedFeeds.add(feedName);
     feedsActiveUntil[feedName] = Date.now() + COMMUNITY_UPDATE_STOP_GRACE_MS;
     unsubscribeFeedCommunities(feedName);
   },
@@ -331,13 +351,12 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
       `feedsActions.incrementFeedPageNumber feed name '${feedName}' does not exist in feeds store`,
     );
     log("feedsActions.incrementFeedPageNumber", { feedName });
-    touchFeed(feedName);
-
     assert(
       feedsOptions[feedName].pageNumber * feedsOptions[feedName].postsPerPage <=
         loadedFeeds[feedName].length,
       `feedsActions.incrementFeedPageNumber cannot increment feed page number before current page has loaded`,
     );
+    touchFeed(feedName);
     setState(({ feedsOptions, loadedFeeds }: any) => {
       const feedOptions = {
         ...feedsOptions[feedName],
@@ -368,7 +387,6 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
     if (currentNewerThan === newerThan) {
       return;
     }
-    touchFeed(feedName);
 
     const isExpandedTimeWindow =
       typeof currentNewerThan === "number" &&
@@ -378,11 +396,13 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
       `feedsActions.expandFeedTimeWindow newerThan '${newerThan}' must broaden the current window '${currentNewerThan}'`,
     );
 
+    touchFeed(feedName);
     const loadedFeed = loadedFeeds[feedName] || [];
     const shouldPrefetchExpandedPage =
       currentFeedOptions.pageNumber > 0 &&
       loadedFeed.length >= currentFeedOptions.pageNumber * currentFeedOptions.postsPerPage;
 
+    // Report all communities as loading until the new options have been calculated.
     setState(({ feedsOptions, feedsCommunityKeysWithMore }: any) => ({
       feedsOptions: {
         ...feedsOptions,
@@ -411,7 +431,6 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
       `feedsActions.resetFeed cannot reset feed page number '${feedsOptions[feedName].pageNumber}' lower than 1`,
     );
     log("feedsActions.resetFeed", { feedName });
-    touchFeed(feedName);
 
     const { modQueue, sortType, communities, communityKeys, accountId } = feedsOptions[feedName];
     const account = accountsStore.getState().accounts[accountId];
@@ -420,6 +439,7 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
       `feedsActions.resetFeed account id '${accountId}' does not exist in accounts store`,
     );
 
+    touchFeed(feedName);
     setState(({ feedsOptions, loadedFeeds, updatedFeeds, feedsCommunityKeysWithMore }: any) => {
       const feedOptions = {
         ...feedsOptions[feedName],
@@ -463,7 +483,7 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
     updateFeeds();
   },
 
-  // recalculate all feeds using new communities.post.pages, communitiesPagesStore and page numbers
+  // recalculate the current feeds using new communities.post.pages, communitiesPagesStore and page numbers
   updateFeeds() {
     if (updateFeedsPending) {
       updateFeedsAgain = true;
@@ -476,8 +496,17 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
 
     setTimeout(async () => {
       // get state from all stores
-      const previousState = getState();
-      const { feedsOptions, updateFeeds }: FeedsState = previousState;
+      const previousState: FeedsState = getState();
+      const { updateFeeds } = previousState;
+      const feedsOptions = withoutPausedFeeds(previousState.feedsOptions);
+      if (!Object.keys(feedsOptions).length) {
+        updateFeedsPending = false;
+        updateFeedsAgain = false;
+        return;
+      }
+      // The buffer and update helpers also iterate the previous results by feed name.
+      const previousLoaded = withoutPausedFeeds(previousState.loadedFeeds);
+      const previousUpdated = withoutPausedFeeds(previousState.updatedFeeds);
       const { communities } = communitiesStore.getState();
       const { communitiesPages } = communitiesPagesStore.getState();
       const { accounts } = accountsStore.getState();
@@ -492,12 +521,12 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
       );
       const bufferedFeedsWithoutPreviousLoadedFeeds = getBufferedFeedsWithoutLoadedFeeds(
         filteredSortedFeeds,
-        previousState.loadedFeeds,
+        previousLoaded,
       );
       const loadedFeeds = await getLoadedFeeds(
         feedsOptions,
         filteredSortedFeeds,
-        previousState.loadedFeeds,
+        previousLoaded,
         bufferedFeedsWithoutPreviousLoadedFeeds,
         accounts,
       );
@@ -539,16 +568,18 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
       const updatedFeeds = await getUpdatedFeeds(
         feedsOptions,
         filteredSortedFeeds,
-        previousState.updatedFeeds,
+        previousUpdated,
         loadedFeeds,
         accounts,
       );
 
       // A reset must not restore old posts, and validation interrupted by client retirement
-      // must not prune valid posts from a moderation queue. Retry with the current inputs.
+      // must not prune valid posts from a moderation queue. If a subscriber left while we
+      // awaited validation, retry without publishing over its paused snapshot.
       const currentAccounts = accountsStore.getState().accounts;
       if (
         getState().loadedFeeds !== previousState.loadedFeeds ||
+        Object.keys(feedsOptions).some((name) => pausedFeeds.has(name)) ||
         (currentAccounts !== accounts &&
           Object.values(feedsOptions).some(
             ({ accountId }) => currentAccounts[accountId]?.pkc !== accounts[accountId]?.pkc,
@@ -560,16 +591,33 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
         return;
       }
 
-      // set new feeds
-      setState((state: any) => ({
-        bufferedFeeds,
-        loadedFeeds,
-        updatedFeeds,
-        bufferedFeedsCommunitiesPostCounts,
-        feedsHaveMore,
-        feedsCommunityKeysWithNewerPosts,
-        feedsCommunityKeysWithMore,
-        feedsCommunityKeysWithUnavailableSort,
+      // Publish only the calculated entries. Paused feeds keep their arrays and pagination.
+      const merge = <T>(previous: Record<string, T>, next: Record<string, T>) =>
+        feedsOptions === previousState.feedsOptions ? next : { ...previous, ...next };
+      setState((state: FeedsState) => ({
+        bufferedFeeds: merge(state.bufferedFeeds, bufferedFeeds),
+        loadedFeeds:
+          loadedFeeds === previousLoaded
+            ? state.loadedFeeds
+            : merge(state.loadedFeeds, loadedFeeds),
+        updatedFeeds: merge(state.updatedFeeds, updatedFeeds),
+        bufferedFeedsCommunitiesPostCounts: merge(
+          state.bufferedFeedsCommunitiesPostCounts,
+          bufferedFeedsCommunitiesPostCounts,
+        ),
+        feedsHaveMore: merge(state.feedsHaveMore, feedsHaveMore),
+        feedsCommunityKeysWithNewerPosts: merge(
+          state.feedsCommunityKeysWithNewerPosts,
+          feedsCommunityKeysWithNewerPosts,
+        ),
+        feedsCommunityKeysWithMore: merge(
+          state.feedsCommunityKeysWithMore,
+          feedsCommunityKeysWithMore,
+        ),
+        feedsCommunityKeysWithUnavailableSort: merge(
+          state.feedsCommunityKeysWithUnavailableSort,
+          feedsCommunityKeysWithUnavailableSort,
+        ),
       }));
       log.trace("feedsStore.updateFeeds", {
         feedsHaveMore,
@@ -639,8 +687,8 @@ const updateFeedsOnAccountsBlockedAddressesChange = (accountsStoreState: any) =>
 
   const { feedsOptions, updateFeeds, bufferedFeeds } = feedsStore.getState();
   const _feedsHaveChangedBlockedAddresses = feedsHaveChangedBlockedAddresses(
-    feedsOptions,
-    bufferedFeeds,
+    withoutPausedFeeds(feedsOptions),
+    withoutPausedFeeds(bufferedFeeds),
     blockedAddresses,
     previousBlockedAddresses,
     communitiesStore.getState().communities,
@@ -680,8 +728,8 @@ const updateFeedsOnAccountsBlockedCidsChange = (accountsStoreState: any) => {
 
   const { feedsOptions, updateFeeds, bufferedFeeds } = feedsStore.getState();
   const _feedsHaveChangedBlockedCids = feedsHaveChangedBlockedCids(
-    feedsOptions,
-    bufferedFeeds,
+    withoutPausedFeeds(feedsOptions),
+    withoutPausedFeeds(bufferedFeeds),
     blockedCids,
     previousBlockedCids,
   );
@@ -721,7 +769,10 @@ const addCommunitiesPagesOnLowBufferedFeedsCommunitiesPostCounts = () => {
   const { communities } = communitiesStore.getState();
 
   // if feeds communities have changed, we must try adding them even if buffered posts counts haven't changed
-  const bufferedFeedsCommunities = getFeedsCommunities(feedsOptions, communities);
+  const bufferedFeedsCommunities = getFeedsCommunities(
+    withoutPausedFeeds(feedsOptions),
+    communities,
+  );
   const _feedsCommunitiesChanged = feedsCommunitiesChanged(
     previousBufferedFeedsCommunities,
     bufferedFeedsCommunities,
@@ -734,6 +785,7 @@ const addCommunitiesPagesOnLowBufferedFeedsCommunitiesPostCounts = () => {
     return;
   }
   previousBufferedFeedsCommunities = bufferedFeedsCommunities;
+  const previousCounts = previousBufferedFeedsCommunitiesPostCounts;
   previousBufferedFeedsCommunitiesPostCounts = bufferedFeedsCommunitiesPostCounts;
 
   // in case feeds community changed, but the first page cids haven't
@@ -760,8 +812,11 @@ const addCommunitiesPagesOnLowBufferedFeedsCommunitiesPostCounts = () => {
       feedsWithSkippedPageFetches.add(feedName);
       continue;
     }
-    const account = accounts[feedsOptions[feedName].accountId];
     const communitiesPostCounts = bufferedFeedsCommunitiesPostCounts[feedName];
+    // Reusing a paused feed's last low count on every update would fetch page after
+    // page during the grace period, even after the first fetch filled the buffer.
+    if (pausedFeeds.has(feedName) && previousCounts[feedName] === communitiesPostCounts) continue;
+    const account = accounts[feedsOptions[feedName].accountId];
     const {
       sortType,
       modQueue,
@@ -805,7 +860,7 @@ const updateFeedsOnFeedsCommunitiesChange = (communitiesStoreState: any) => {
   const { feedsOptions, updateFeeds } = feedsStore.getState();
 
   // feeds communities haven't changed, do nothing
-  const feedsCommunities = getFeedsCommunities(feedsOptions, communities);
+  const feedsCommunities = getFeedsCommunities(withoutPausedFeeds(feedsOptions), communities);
   if (!feedsCommunitiesChanged(previousFeedsCommunities, feedsCommunities)) {
     return;
   }
@@ -908,6 +963,7 @@ export const resetFeedsStore = async () => {
   for (const feedName in feedsCommunitySubscriptions) {
     delete feedsCommunitySubscriptions[feedName];
   }
+  pausedFeeds.clear();
   feedsWithSkippedPageFetches.clear();
   unsubscribeFromOnlineStatus?.();
   unsubscribeFromOnlineStatus = undefined;
