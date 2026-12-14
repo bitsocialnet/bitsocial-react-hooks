@@ -7,6 +7,7 @@ import {
   getFeedsCommunitiesFirstPageCids,
   getFeedsCommunitiesPostsPagesFirstUpdatedAts,
   getFeedsCommunities,
+  feedsCommunitiesChanged,
   getAccountsBlockedAddresses,
   accountsBlockedAddressesChanged,
   accountsBlockedCidsChanged,
@@ -2141,6 +2142,18 @@ describe("feeds utils", () => {
         ).feed1,
       ).toEqual(["sub1"]);
     });
+  });
+
+  test("detects switching between communities before either record has loaded", () => {
+    const feed = (key: string) => ({ visible: { communityKeys: [key] } }) as any;
+    const waitingForA = getFeedsCommunities(feed("a"), {});
+    const waitingForB = getFeedsCommunities(feed("b"), {});
+    const loadedB = getFeedsCommunities(feed("b"), { b: { updatedAt: 1 } } as any);
+
+    expect(feedsCommunitiesChanged(waitingForA, getFeedsCommunities(feed("a"), {}))).toBe(false);
+    expect(feedsCommunitiesChanged(waitingForA, waitingForB)).toBe(true);
+    expect(feedsCommunitiesChanged(waitingForA, loadedB)).toBe(true);
+    expect(feedsCommunitiesChanged(waitingForB, loadedB)).toBe(true);
   });
 
   describe("getFeedsCommunitiesFirstPageCids", () => {
