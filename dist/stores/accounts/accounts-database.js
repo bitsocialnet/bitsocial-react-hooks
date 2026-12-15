@@ -222,7 +222,7 @@ const getAccounts = (accountIds, reuse) => __awaiter(void 0, void 0, void 0, fun
 });
 const accountVersion = 8;
 const migrateAccount = (account) => __awaiter(void 0, void 0, void 0, function* () {
-    var _a, _b, _c, _d, _e, _f, _g, _h, _j;
+    var _a, _b, _c, _d, _e, _f, _g, _h;
     account = normalizeAccountProtocolConfig(account);
     let version = account.version || 1;
     // A pre-v8 account could already have exported the seed, even if a later
@@ -231,14 +231,22 @@ const migrateAccount = (account) => __awaiter(void 0, void 0, void 0, function* 
         account.signerSeedExposed = true;
         account.ethWalletDerivation = "hkdf-v1";
         const key = (_a = account.signer) === null || _a === void 0 ? void 0 : _a.privateKey;
-        const address = (_d = (_c = (_b = account.author) === null || _b === void 0 ? void 0 : _b.wallets) === null || _c === void 0 ? void 0 : _c.eth) === null || _d === void 0 ? void 0 : _d.address;
-        if (address && key && key !== "private key") {
-            const { matchesLegacyEthAddress } = yield import("../../lib/chain/author-wallet-proof.js");
+        const { eth, evm } = (_c = (_b = account.author) === null || _b === void 0 ? void 0 : _b.wallets) !== null && _c !== void 0 ? _c : {};
+        if (((eth === null || eth === void 0 ? void 0 : eth.address) || (evm === null || evm === void 0 ? void 0 : evm.address)) && key && key !== "private key") {
+            const { matchesLegacyEthAddress, getKeyAddressFromPkcPrivateKey, verifyAuthorWallet } = yield import("../../lib/chain/author-wallet-proof.js");
             try {
-                if (matchesLegacyEthAddress(key, address))
+                // Bitbones linked its tipping wallet as evm when eth was in use. A proof left
+                // there after an explicit rotation must never undo the new wallet generation.
+                if (matchesLegacyEthAddress(key, eth === null || eth === void 0 ? void 0 : eth.address) ||
+                    (version < 8 &&
+                        matchesLegacyEthAddress(key, evm === null || evm === void 0 ? void 0 : evm.address) &&
+                        // Like repairEthWallet, never change the wallet permanently because of clock skew.
+                        verifyAuthorWallet(evm, getKeyAddressFromPkcPrivateKey(key), { nowSeconds: Infinity })
+                            .outcome === "valid")) {
                     account.ethWalletDerivation = "legacy";
+                }
             }
-            catch (_k) {
+            catch (_j) {
                 // Malformed old keys must not prevent other accounts from loading.
             }
         }
@@ -248,11 +256,11 @@ const migrateAccount = (account) => __awaiter(void 0, void 0, void 0, function* 
     // version 2
     if (version === 1) {
         version++;
-        if ((_e = account.pkcOptions) === null || _e === void 0 ? void 0 : _e.ipfsHttpClientsOptions) {
+        if ((_d = account.pkcOptions) === null || _d === void 0 ? void 0 : _d.ipfsHttpClientsOptions) {
             account.pkcOptions.kuboRpcClientsOptions = account.pkcOptions.ipfsHttpClientsOptions;
             delete account.pkcOptions.ipfsHttpClientsOptions;
         }
-        if ((_f = account.pkcOptions) === null || _f === void 0 ? void 0 : _f.pubsubHttpClientsOptions) {
+        if ((_e = account.pkcOptions) === null || _e === void 0 ? void 0 : _e.pubsubHttpClientsOptions) {
             account.pkcOptions.pubsubKuboRpcClientsOptions = account.pkcOptions.pubsubHttpClientsOptions;
             delete account.pkcOptions.pubsubHttpClientsOptions;
         }
@@ -270,7 +278,7 @@ const migrateAccount = (account) => __awaiter(void 0, void 0, void 0, function* 
     if (version === 3) {
         version++;
         // In version 3 wallets had timestamps in ms, should be seconds.
-        if (((_j = (_h = (_g = account.author) === null || _g === void 0 ? void 0 : _g.wallets) === null || _h === void 0 ? void 0 : _h.eth) === null || _j === void 0 ? void 0 : _j.timestamp) > 1e12) {
+        if (((_h = (_g = (_f = account.author) === null || _f === void 0 ? void 0 : _f.wallets) === null || _g === void 0 ? void 0 : _g.eth) === null || _h === void 0 ? void 0 : _h.timestamp) > 1e12) {
             account.author.wallets.eth = yield chain.getAccountEthWallet(account);
         }
     }

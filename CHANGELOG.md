@@ -1,3 +1,24 @@
+# [0.8.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.7.0...v0.8.0) (2026-12-15)
+
+
+* fix(deps)!: upgrade pkc-js to 0.0.187 and preserve legacy tipping wallets for 0.8.0 (#231) ([b6751b5](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/b6751b57df6bbd0feaba21fb8d8a6afe09fde9b7)), closes [#231](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/231)
+* feat(hooks)!: separate wallet keys, sync account history and improve thread updates (#226) ([cc387ea](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/cc387eacf51adeb62bf292acad2e3224cfa78dd1)), closes [#226](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/226) [#168](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/168) [#162](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/162) [#213](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/213) [#125](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/125) [#128](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/128) [#129](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/129) [#131](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/131) [#137](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/137) [#145](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/145) [#146](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/146) [#149](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/149)
+
+
+### Performance Improvements
+
+* **accounts:** index pending comments by signer for each store snapshot ([2106984](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/2106984deb2b8fb58d6460ff342e62ea32489da5))
+* **feeds:** count buffered posts in one pass before matching community aliases ([bc50c61](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/bc50c61071cb090dfaaae44ed66d7b896df9567e))
+* **feeds:** skip recalculation after the last subscriber leaves ([#230](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/230)) ([8e3a307](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/8e3a307ee8be3101a5319e2f2af9606b18fa5e27))
+
+
+### BREAKING CHANGES
+
+* Upgrade Node to ^22.23.5, ^24.22.3 or >=26.13.1. Stop local board hosts and back up the entire data directory before first launch. Use account-aware wallet helpers to preserve legacy addresses.
+* Seed-based ETH helpers now derive a separate address. Use the account-aware helpers for existing accounts.
+
+
+
 # [0.7.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.6.1...v0.7.0) (2026-12-12)
 
 
