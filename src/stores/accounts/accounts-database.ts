@@ -315,7 +315,9 @@ const migrateAccount = async (account: any) => {
           matchesLegacyEthAddress(key, eth?.address) ||
           (version < 8 &&
             matchesLegacyEthAddress(key, evm?.address) &&
-            verifyAuthorWallet(evm, getKeyAddressFromPkcPrivateKey(key)).outcome === "valid")
+            // Like repairEthWallet, never change the wallet permanently because of clock skew.
+            verifyAuthorWallet(evm, getKeyAddressFromPkcPrivateKey(key), { nowSeconds: Infinity })
+              .outcome === "valid")
         ) {
           account.ethWalletDerivation = "legacy";
         }
