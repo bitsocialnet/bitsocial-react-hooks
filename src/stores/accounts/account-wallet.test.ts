@@ -24,9 +24,11 @@ const legacyAddress = "0x9097084f571AF3BFcc64E4dcA33FB3223071E4aB";
 const hkdfAddress = "0x0968619CAB79E712Fc6536f3335d8aa4C01Bd96D";
 
 // Sign a valid BSIP-22 proof independently, as a v7 client would have done.
-const v7Backup = async (key = ethers.utils.base64.decode(signer.privateKey)) => {
+const v7Backup = async (
+  key = ethers.utils.base64.decode(signer.privateKey),
+  timestamp = 1759958639,
+) => {
   const wallet = new ethers.Wallet(key);
-  const timestamp = 1759958639;
   const signature = await wallet.signMessage(
     getWalletMessageToSign(signer.address, wallet.address, timestamp),
   );
@@ -68,6 +70,50 @@ describe("account ETH wallets", () => {
     };
     expect(account).toMatchObject(migrated);
     expect(JSON.parse(await exportAccount(account.name)).account).toMatchObject(migrated);
+  });
+
+  test("a v7 Bitbones backup keeps the proven tipping wallet alongside an external ETH login", async () => {
+    const backup = JSON.parse(await v7Backup(new Uint8Array(32).fill(2)));
+    const { wallets } = backup.account.author;
+    wallets.evm = JSON.parse(await v7Backup()).account.author.wallets.eth;
+    const account = await importAccount(JSON.stringify(backup));
+    expect(account.author.wallets).toEqual(wallets);
+    expect(account.ethWalletDerivation).toBe("legacy");
+    expect(account.signerSeedExposed).toBe(true);
+    expect((await chain.getAccountEthWallet(account))?.address).toBe(legacyAddress);
+    expect(await chain.isAccountEthWallet(account)).toBe(false);
+
+    // Disconnect the external login, rotate, then reconnect it with the old evm proof still present.
+    await setAccount({
+      ...account,
+      author: { ...account.author, wallets: { ...wallets, eth: wallets.evm } },
+    });
+    await rotateAccountEthWallet(account.name);
+    const rotated = accountsStore.getState().accounts[account.id];
+    await setAccount({ ...rotated, author: { ...rotated.author, wallets } });
+    const exported = await exportAccount(account.name);
+    await testUtils.resetDatabasesAndStores();
+    const restored = await importAccount(exported);
+    expect(restored.ethWalletDerivation).toBe("hkdf-v1");
+    expect((await chain.getAccountEthWallet(restored))?.address).toBe(hkdfAddress);
+  });
+
+  test("clock skew must not permanently change a proven Bitbones tipping wallet", async () => {
+    const backup = JSON.parse(await v7Backup(new Uint8Array(32).fill(2)));
+    const ahead = Math.floor(Date.now() / 1000) + 600;
+    backup.account.author.wallets.evm = JSON.parse(
+      await v7Backup(undefined, ahead),
+    ).account.author.wallets.eth;
+    const account = await importAccount(JSON.stringify(backup));
+    expect((await chain.getAccountEthWallet(account))?.address).toBe(legacyAddress);
+  });
+
+  test("an unproven evm entry cannot select the legacy wallet", async () => {
+    const backup = JSON.parse(await v7Backup(new Uint8Array(32).fill(2)));
+    const { wallets } = backup.account.author;
+    wallets.evm = { ...wallets.eth, address: legacyAddress };
+    const account = await importAccount(JSON.stringify(backup));
+    expect(account.ethWalletDerivation).toBe("hkdf-v1");
   });
 
   test.each(["legacy", "hkdf-v1"])(
