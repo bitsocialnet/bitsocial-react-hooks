@@ -304,11 +304,21 @@ const migrateAccount = async (account: any) => {
     account.signerSeedExposed = true;
     account.ethWalletDerivation = "hkdf-v1";
     const key = account.signer?.privateKey;
-    const address = account.author?.wallets?.eth?.address;
-    if (address && key && key !== "private key") {
-      const { matchesLegacyEthAddress } = await import("../../lib/chain/author-wallet-proof");
+    const { eth, evm } = account.author?.wallets ?? {};
+    if ((eth?.address || evm?.address) && key && key !== "private key") {
+      const { matchesLegacyEthAddress, getKeyAddressFromPkcPrivateKey, verifyAuthorWallet } =
+        await import("../../lib/chain/author-wallet-proof");
       try {
-        if (matchesLegacyEthAddress(key, address)) account.ethWalletDerivation = "legacy";
+        // Bitbones linked its tipping wallet as evm when eth was in use. A proof left
+        // there after an explicit rotation must never undo the new wallet generation.
+        if (
+          matchesLegacyEthAddress(key, eth?.address) ||
+          (version < 8 &&
+            matchesLegacyEthAddress(key, evm?.address) &&
+            verifyAuthorWallet(evm, getKeyAddressFromPkcPrivateKey(key)).outcome === "valid")
+        ) {
+          account.ethWalletDerivation = "legacy";
+        }
       } catch {
         // Malformed old keys must not prevent other accounts from loading.
       }
