@@ -5661,7 +5661,7 @@ describe("accounts-actions", () => {
 
     test("enabled account export logs identify the account without serializing its backup", async () => {
       const namespace = "bitsocial-react-hooks:accounts:stores";
-      const previousDebug = localStorage.getItem("debug") || process.env.DEBUG || "";
+      const previousDebug = globalThis.localStorage?.getItem("debug") || process.env.DEBUG || "";
       const entries: string[] = [];
       const unsubscribe = Logger.addListener((entry) => {
         if (

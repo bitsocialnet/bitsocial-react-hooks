@@ -93,7 +93,7 @@ corepack yarn start
 
 ## Contribute
 
-Use Node 22.24.0 from `.nvmrc` and the repository's pinned Yarn 4 release. The package supports Node `^22.23.5 || ^24.22.3 || >=26.13.1`. See the [0.8.0 migration guide](docs/clients.md#migrating-to-080) before upgrading an existing client.
+Use Node 22.24.0 from `.nvmrc` and the repository's pinned Yarn 4 release. The package supports Node `^22.23.5 || ^24.22.3 || >=26.15.1`. See the [0.9.0 migration guide](docs/clients.md#migrating-to-090) before upgrading an existing client.
 
 ```bash
 nvm install
