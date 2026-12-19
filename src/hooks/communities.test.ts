@@ -9,6 +9,7 @@ import {
   useResolvedCommunityAddress,
 } from "..";
 import * as accountsHooks from "./accounts";
+import * as accountUtils from "./accounts/utils";
 import accountsStore from "../stores/accounts";
 import communityStore from "../stores/communities";
 import communitiesPagesStore from "../stores/communities-pages";
@@ -675,7 +676,7 @@ describe("communities", () => {
     });
 
     test("overlays local community edit summary from the active account", async () => {
-      vi.spyOn(accountsHooks, "useAccount").mockReturnValue({ id: "acc-1", pkc: {} } as any);
+      vi.spyOn(accountUtils, "useStoredAccount").mockReturnValue({ id: "acc-1", pkc: {} } as any);
       try {
         communityStore.setState({
           communities: {
@@ -702,12 +703,12 @@ describe("communities", () => {
         expect(rendered.result.current.address).toBe("community address");
         expect(rendered.result.current.title).toBe("edited title");
       } finally {
-        vi.mocked(accountsHooks.useAccount).mockRestore();
+        vi.mocked(accountUtils.useStoredAccount).mockRestore();
       }
     });
 
     test("ignores stale rename summaries when a different live community now exists at that key", async () => {
-      vi.spyOn(accountsHooks, "useAccount").mockReturnValue({ id: "acc-1", pkc: {} } as any);
+      vi.spyOn(accountUtils, "useStoredAccount").mockReturnValue({ id: "acc-1", pkc: {} } as any);
       try {
         communityStore.setState({
           communities: {
@@ -735,7 +736,7 @@ describe("communities", () => {
         expect(rendered.result.current.address).toBe("community address");
         expect(rendered.result.current.title).toBe("replacement title");
       } finally {
-        vi.mocked(accountsHooks.useAccount).mockRestore();
+        vi.mocked(accountUtils.useStoredAccount).mockRestore();
       }
     });
 
@@ -1191,11 +1192,11 @@ describe("communities", () => {
   });
 
   test("useCommunity does not throw when account is undefined on render", () => {
-    vi.spyOn(accountsHooks, "useAccount").mockReturnValue(undefined as any);
+    vi.spyOn(accountUtils, "useStoredAccount").mockReturnValue(undefined as any);
     expect(() =>
       renderHook(() => useCommunity({ community: { name: "community address 1" } })),
     ).not.toThrow();
-    vi.mocked(accountsHooks.useAccount).mockRestore();
+    vi.mocked(accountUtils.useStoredAccount).mockRestore();
   });
 
   test("useListCommunities hits log and setState when arrays differ (lines 225, 228)", async () => {

@@ -4,7 +4,8 @@ import useAccountsStore from "../../stores/accounts";
 import Logger from "@pkcprotocol/pkc-logger";
 const log = Logger({ namespace: "bitsocial-react-hooks:actions:hooks" });
 import assert from "../../lib/assert";
-import { useAccount, useAccountId } from "../accounts";
+import { useAccountId } from "../accounts";
+import { useStoredAccount } from "../accounts/utils";
 
 /** Wraps a callback to no-op when guard returns false. Exported for coverage. */
 export function withGuardActive<T extends (...args: any[]) => void>(
@@ -187,7 +188,7 @@ export function useSubscribe(options?: UseSubscribeOptions): UseSubscribeResult 
     `useSubscribe options argument '${options}' not an object`,
   );
   const { communityAddress, accountName, onError } = options || {};
-  const account = useAccount({ accountName });
+  const account = useStoredAccount(accountName);
   const accountsActions = useAccountsStore((state) => state.accountsActions);
   const [errors, setErrors] = useState<Error[]>([]);
   let state = "initializing";
@@ -241,7 +242,7 @@ export function useBlock(options?: UseBlockOptions): UseBlockResult {
       `can't useBlock with both an address '${address}' and cid '${cid}' argument at the same time`,
     );
   }
-  const account = useAccount({ accountName });
+  const account = useStoredAccount(accountName);
   const accountsActions = useAccountsStore((state) => state.accountsActions);
   const [errors, setErrors] = useState<Error[]>([]);
   let state = "initializing";
@@ -303,7 +304,7 @@ export function useSaveComment(options?: UseSaveCommentOptions): UseSaveCommentR
     `useSaveComment options argument '${options}' not an object`,
   );
   const { commentCid, accountName, onError } = options || {};
-  const account = useAccount({ accountName });
+  const account = useStoredAccount(accountName);
   const accountsActions = useAccountsStore((state) => state.accountsActions);
   const [errors, setErrors] = useState<Error[]>([]);
   let state = "initializing";

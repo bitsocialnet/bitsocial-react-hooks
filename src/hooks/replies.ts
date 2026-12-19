@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo } from "react";
-import { useAccount } from "./accounts";
+import { useStoredAccount } from "./accounts/utils";
 import validator from "../lib/validator";
 import Logger from "@pkcprotocol/pkc-logger";
 import { getLogErrorCode, withLogTags } from "../lib/log-tags";
@@ -63,7 +63,7 @@ export function useReplies(options?: UseRepliesOptions): UseRepliesResult {
   );
 
   // add replies to store
-  const account = useAccount({ accountName });
+  const account = useStoredAccount(accountName);
   const accountVotes = useAccountsStore((state: any) =>
     account?.id ? state.accountsVotes[account.id] : undefined,
   );

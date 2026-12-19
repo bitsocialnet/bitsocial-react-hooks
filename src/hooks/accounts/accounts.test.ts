@@ -4,6 +4,9 @@ import testUtils, { renderHook } from "../../lib/test-utils";
 import { AccountComment, AccountVote } from "../../types";
 import {
   useAccount,
+  useBlock,
+  useSaveComment,
+  useSubscribe,
   useAccounts,
   useAccountComment,
   useAccountComments,
@@ -59,6 +62,132 @@ describe("accounts", () => {
   describe("no accounts in database", () => {
     afterEach(async () => {
       await testUtils.resetDatabasesAndStores();
+    });
+
+    test("shares the history scan but keeps each reader's karma and inbox private", async () => {
+      const first = renderHook(() => useAccount(), { trackHistory: true });
+      await testUtils.createWaitFor(first)(() => first.result.current.id);
+      const { id } = first.result.current;
+      const upvotes = vi.fn(() => 4);
+      const post = {
+        accountId: id,
+        index: 0,
+        cid: "post",
+        communityAddress: "one",
+        get upvoteCount() {
+          return upvotes();
+        },
+      };
+      const one = { cid: "one", timestamp: 1, markedAsRead: false };
+      const two = { cid: "two", timestamp: 2, markedAsRead: false };
+      act(() =>
+        accountsStore.setState({
+          accountsComments: { [id]: [post] },
+          accountsCommentsReplies: { [id]: { one, two } },
+        }),
+      );
+      const scans = upvotes.mock.calls.length;
+      expect(scans).toBeGreaterThan(0);
+      const other = renderHook(() => useAccount());
+      const all = renderHook(() => useAccounts());
+      const inbox = renderHook(() => useNotifications());
+      const secondInbox = renderHook(() => useNotifications());
+      expect(upvotes).toHaveBeenCalledTimes(scans);
+      expect(first.result.current.unreadNotificationCount).toBe(2);
+      const untouched = inbox.result.current.notifications[1];
+      first.result.current.karma.score = 99;
+      first.result.current.karmaByCommunity.one.score = 99;
+      secondInbox.result.current.notifications[1].markedAsRead = true;
+      secondInbox.result.current.notifications.pop();
+      expect(other.result.current.karma.score).toBe(4);
+      expect(all.result.current.accounts[0].karmaByCommunity.one.score).toBe(4);
+      expect(untouched.markedAsRead).toBe(false);
+      expect(inbox.result.current.notifications).toHaveLength(2);
+
+      const renders = first.result.all.length;
+      const edited = { ...two, content: "updated" };
+      act(() =>
+        accountsStore.setState({ accountsCommentsReplies: { [id]: { one, two: edited } } }),
+      );
+      expect(first.result.all).toHaveLength(renders);
+      expect(inbox.result.current.notifications[0].content).toBe("updated");
+      expect(inbox.result.current.notifications[1]).toBe(untouched);
+      act(() =>
+        accountsStore.setState({
+          accountsCommentsReplies: { [id]: { one, two: { ...edited, markedAsRead: true } } },
+        }),
+      );
+      expect(first.result.current.unreadNotificationCount).toBe(1);
+      expect(all.result.current.accounts[0].unreadNotificationCount).toBe(1);
+      expect(inbox.result.current.notifications[0].markedAsRead).toBe(true);
+      expect(inbox.result.current.notifications[1]).toBe(untouched);
+      expect(upvotes).toHaveBeenCalledTimes(scans);
+      act(() => accountsStore.setState({ accountsDeletedNotifications: { [id]: { one: true } } }));
+      expect(first.result.current.unreadNotificationCount).toBe(0);
+      expect(inbox.result.current.notifications.map((n) => n.cid)).toEqual(["two"]);
+    });
+
+    test("switches active readers, keeps named readers and skips inbox updates for stored fields", async () => {
+      const active = renderHook(() => useAccount());
+      await testUtils.createWaitFor(active)(() => active.result.current.id);
+      const { id, name } = active.result.current;
+      const named = renderHook(() => useAccount({ accountName: name }));
+      const settings = renderHook(
+        () => ({
+          blocked: useBlock({ cid: "target" }).blocked,
+          saved: useSaveComment({ commentCid: "target" }).saved,
+          subscribed: useSubscribe({ communityAddress: "one" }).subscribed,
+        }),
+        { trackHistory: true },
+      );
+      const before = settings.result.all.length;
+      const post = {
+        accountId: id,
+        index: 0,
+        cid: "post",
+        communityAddress: "one",
+        upvoteCount: 3,
+        moderationNotifications: { commentRemoved: { timestamp: 1, markedAsRead: false } },
+      };
+      act(() => accountsStore.setState({ accountsComments: { [id]: [post] } }));
+      expect(active.result.current.unreadNotificationCount).toBe(1);
+      expect(settings.result.all).toHaveLength(before);
+      const { accounts, accountNamesToAccountIds, accountsCommentsReplies } =
+        accountsStore.getState();
+      const second = {
+        ...accounts[id],
+        id: "second",
+        name: "second",
+        blockedCids: { target: true },
+        savedComments: ["target"],
+        subscriptions: ["one"],
+      };
+      act(() =>
+        accountsStore.setState({
+          accounts: { ...accounts, second },
+          accountNamesToAccountIds: { ...accountNamesToAccountIds, second: "second" },
+          activeAccountId: "second",
+          accountsComments: { [id]: [post], second: [] },
+          accountsCommentsReplies: { ...accountsCommentsReplies, second: {} },
+        }),
+      );
+      expect(active.result.current.id).toBe("second");
+      expect(active.result.current.unreadNotificationCount).toBe(0);
+      expect(active.result.current.karma.score).toBe(0);
+      expect(settings.result.current).toEqual({ blocked: true, saved: true, subscribed: true });
+      expect(named.result.current.unreadNotificationCount).toBe(1);
+      expect(named.result.current.karma.score).toBe(3);
+      act(() =>
+        accountsStore.setState({
+          accountsComments: { [id]: [{ ...post, upvoteCount: 5 }], second: [] },
+          accountsDeletedNotifications: { [id]: { "commentRemoved:post": true } },
+        }),
+      );
+      expect(named.result.current.unreadNotificationCount).toBe(0);
+      expect(named.result.current.karma.score).toBe(5);
+      act(() => accountsStore.setState({ activeAccountId: id }));
+      expect(active.result.current.karma.score).toBe(5);
+      expect(settings.result.current).toEqual({ blocked: false, saved: false, subscribed: false });
     });
 
     test("generate default account on load", async () => {
