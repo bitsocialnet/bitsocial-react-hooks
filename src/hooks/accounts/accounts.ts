@@ -45,7 +45,9 @@ import type {
 } from "../../types";
 import {
   useAccountsWithCalculatedProperties,
-  useAccountWithCalculatedProperties,
+  getAccountId,
+  getUnreadNotificationCount,
+  useAccountWithKarma,
   useCalculatedNotifications,
 } from "./utils";
 import {
@@ -123,12 +125,8 @@ const applyEditedCommentProperty = (comment: any, propertyName: string, value: a
  * @param accountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, return
  * the active account id.
  */
-export function useAccountId(accountName?: string) {
-  const accountId = useAccountsStore((state) => state.accountNamesToAccountIds[accountName || ""]);
-  // don't consider active account if account name is defined
-  const activeAccountId = useAccountsStore((state) => !accountName && state.activeAccountId);
-  const accountIdToUse = accountName ? accountId : activeAccountId;
-  return accountIdToUse;
+export function useAccountId(accountName?: string): string | false | undefined {
+  return useAccountsStore((state) => getAccountId(state, accountName));
 }
 
 /**
@@ -145,17 +143,20 @@ export function useAccount(options?: UseAccountOptions): UseAccountResult {
   const accountId = useAccountId(accountName);
   const accountStore = useAccountsStore((state) => state.accounts[accountId || ""]);
   const accountComments = useAccountsStore((state) => state.accountsComments[accountId || ""]);
-  const accountCommentsReplies = useAccountsStore(
-    (state) => state.accountsCommentsReplies[accountId || ""],
-  );
-  const accountDeletedNotifications = useAccountsStore(
-    (state) => state.accountsDeletedNotifications[accountId || ""],
-  );
-  const account: Account | undefined = useAccountWithCalculatedProperties(
+  // An inbox change with the same unread count doesn't change the account.
+  const unreadNotificationCount = useAccountsStore((state) => {
+    const id = accountId || "";
+    return getUnreadNotificationCount(
+      state.accounts[id],
+      state.accountsCommentsReplies[id],
+      state.accountsDeletedNotifications[id],
+      state.accountsComments[id],
+    );
+  });
+  const account: Account | undefined = useAccountWithKarma(
     accountStore,
     accountComments,
-    accountCommentsReplies,
-    accountDeletedNotifications,
+    unreadNotificationCount,
   );
   log("useAccount", { accountId, accountName });
   // Preserve the existing public signature while accounts initialize.

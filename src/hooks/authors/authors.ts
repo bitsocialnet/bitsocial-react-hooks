@@ -5,6 +5,7 @@ import isEqual from "../../lib/is-equal";
 import { useEffect, useState, useMemo, useRef } from "react";
 import useInterval from "../utils/use-interval";
 import { useAccount } from "../accounts";
+import { useStoredAccount } from "../accounts/utils";
 import Logger from "@pkcprotocol/pkc-logger";
 const log = Logger({ namespace: "bitsocial-react-hooks:authors:hooks" });
 import assert from "../../lib/assert";
@@ -458,7 +459,7 @@ export function useAuthorAddress(options?: UseAuthorAddressOptions): UseAuthorAd
     `useAuthorAddress options argument '${options}' not an object`,
   );
   const { comment, accountName } = options || {};
-  const account = useAccount({ accountName });
+  const account = useStoredAccount(accountName);
   const protocolClient = getProtocolClient(account);
   const displayAddress =
     comment?.author?.name || comment?.author?.address || comment?.author?.publicKey;

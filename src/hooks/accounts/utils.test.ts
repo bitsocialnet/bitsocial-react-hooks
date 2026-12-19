@@ -285,6 +285,24 @@ describe("accounts utils", () => {
       expect(result.current).toEqual({});
     });
 
+    test("keeps undeleted replies until the account's block list arrives", () => {
+      const replies = {
+        id1: {
+          visible: { cid: "visible", timestamp: 1 },
+          deleted: { cid: "deleted", timestamp: 2 },
+        },
+      };
+      const deletions = { id1: { deleted: true } } as const;
+      const { result, rerender } = renderHook(
+        (accounts) => useCalculatedAccountsNotifications(accounts, replies, deletions),
+        { initialProps: {} },
+      );
+      expect(result.current.id1.map((item) => item.cid)).toEqual(["visible"]);
+
+      rerender({ id1: { blockedCids: { visible: true } } });
+      expect(result.current.id1).toEqual([]);
+    });
+
     test("returns notifications per account when accounts and accountsCommentsReplies provided", () => {
       const accounts = {
         id1: { id: "id1", blockedAddresses: {}, blockedCids: {} },

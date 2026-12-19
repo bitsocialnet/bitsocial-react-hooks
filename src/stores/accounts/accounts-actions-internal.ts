@@ -264,6 +264,46 @@ const clearModerationNotificationDeletions = (
     });
   });
 
+// Apply the durable deletion markers even when a refresh returned the same replies. The
+// persistence work (including retries and LRU rotation) is independent of what changed in memory.
+const mergeReplyNotifications = (
+  accountId: string,
+  updates: AccountCommentsReplies,
+  persistedDeletions: AccountDeletedNotifications,
+) => {
+  accountsStore.setState((state) => {
+    const { accountsCommentsReplies, accountsDeletedNotifications } = state;
+    const replies = accountsCommentsReplies[accountId];
+    if (!replies) return state;
+
+    const deleted = accountsDeletedNotifications[accountId];
+    const nextDeleted = Object.keys(persistedDeletions).some((key) => !deleted?.[key])
+      ? { ...deleted, ...persistedDeletions }
+      : deleted;
+    let nextReplies: AccountCommentsReplies | undefined;
+    for (const cid in updates) {
+      if (nextDeleted?.[cid] || isEqual(replies[cid], updates[cid])) continue;
+      nextReplies ??= { ...replies };
+      nextReplies[cid] = updates[cid];
+    }
+    for (const cid in nextDeleted) {
+      if (!(cid in replies)) continue;
+      nextReplies ??= { ...replies };
+      delete nextReplies[cid];
+    }
+    if (!nextReplies && nextDeleted === deleted) return state;
+    return {
+      accountsCommentsReplies: nextReplies
+        ? { ...accountsCommentsReplies, [accountId]: nextReplies }
+        : accountsCommentsReplies,
+      accountsDeletedNotifications:
+        nextDeleted === deleted
+          ? accountsDeletedNotifications
+          : { ...accountsDeletedNotifications, [accountId]: nextDeleted },
+    };
+  });
+};
+
 // A watcher belongs to one account even when two accounts share a client or a CID.
 // Register before createComment resolves so a replacement can cancel pending work too.
 const accountCommentUpdates = new Map<
@@ -430,7 +470,8 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
       accountCommentIndex: currentIndex,
       accountId: account.id,
     });
-    accountsStore.setState(({ accountsComments, accountsCommentsIndexes }) => {
+    accountsStore.setState((state) => {
+      const { accountsComments, accountsCommentsIndexes } = state;
       // account no longer exists
       if (!accountsComments[account.id]) {
         log.error(
@@ -441,8 +482,7 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
         return {};
       }
 
-      const updatedAccountComments = [...accountsComments[account.id]];
-      const previousComment = updatedAccountComments[currentIndex];
+      const previousComment = accountsComments[account.id][currentIndex];
       const updatedAccountComment = utils.clone({
         ...storedUpdatedComment,
         index: currentIndex,
@@ -458,6 +498,9 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
           updatedAccountComment.moderationNotifications = nextModerationNotifications;
         }
       }
+      // Reply pages can change without changing the stored parent or its moderation notifications.
+      if (isEqual(previousComment, updatedAccountComment)) return state;
+      const updatedAccountComments = [...accountsComments[account.id]];
       updatedAccountComments[currentIndex] = updatedAccountComment;
       const nextAccountsComments = {
         ...accountsComments,
@@ -601,42 +644,11 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
               { accountId: account.id, error },
             );
           }
-          const hasUpdatedReplies = replyCidsToPersist.length > 0;
-          const newlyObservedDeletedCids = Object.keys(latestDeletedNotifications).filter(
-            (cid) =>
-              !currentDeletedNotifications[cid] || cid in accountsCommentsReplies[account.id],
+          mergeReplyNotifications(
+            account.id,
+            updatedAccountCommentsReplies,
+            latestDeletedNotifications,
           );
-          if (!hasUpdatedReplies && newlyObservedDeletedCids.length === 0) {
-            return;
-          }
-
-          // set new store
-          accountsStore.setState(({ accountsCommentsReplies, accountsDeletedNotifications }) => {
-            if (!accountsCommentsReplies[account.id]) {
-              return {};
-            }
-            const nextAccountCommentsReplies = {
-              ...accountsCommentsReplies[account.id],
-              ...updatedAccountCommentsReplies,
-            };
-            const nextAccountDeletedNotifications = {
-              ...accountsDeletedNotifications[account.id],
-              ...latestDeletedNotifications,
-            };
-            for (const deletedCid in nextAccountDeletedNotifications) {
-              delete nextAccountCommentsReplies[deletedCid];
-            }
-            return {
-              accountsCommentsReplies: {
-                ...accountsCommentsReplies,
-                [account.id]: nextAccountCommentsReplies,
-              },
-              accountsDeletedNotifications: {
-                ...accountsDeletedNotifications,
-                [account.id]: nextAccountDeletedNotifications,
-              },
-            };
-          });
         },
         { rejectIfBlocked: false },
       );
@@ -1041,32 +1053,7 @@ export const markNotificationsAsRead = async (account: Account) => {
             accountId: account.id,
             replyCount: Object.keys(persistedReplies).length,
           });
-          accountsStore.setState(({ accountsCommentsReplies, accountsDeletedNotifications }) => {
-            if (!accountsCommentsReplies[account.id]) {
-              return {};
-            }
-            const nextReplies = {
-              ...accountsCommentsReplies[account.id],
-              ...persistedReplies,
-            };
-            const nextDeletedNotifications = {
-              ...accountsDeletedNotifications[account.id],
-              ...persistedDeletedNotifications,
-            };
-            for (const deletedCid in nextDeletedNotifications) {
-              delete nextReplies[deletedCid];
-            }
-            return {
-              accountsCommentsReplies: {
-                ...accountsCommentsReplies,
-                [account.id]: nextReplies,
-              },
-              accountsDeletedNotifications: {
-                ...accountsDeletedNotifications,
-                [account.id]: nextDeletedNotifications,
-              },
-            };
-          });
+          mergeReplyNotifications(account.id, persistedReplies, persistedDeletedNotifications);
         }
       }
     },

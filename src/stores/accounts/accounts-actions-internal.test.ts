@@ -749,6 +749,92 @@ describe("accounts-actions-internal", () => {
       });
     });
 
+    const watchReplies = async () => {
+      const { account, storedComment } = await addStoredComment("watched-post");
+      const comment = new Comment(storedComment);
+      vi.spyOn(comment, "update").mockResolvedValue(undefined);
+      await accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(
+        comment,
+        account,
+        0,
+      );
+      const onUpdate = comment.listeners("update")[0];
+      const refresh = async (upvoteCount = 1, displayName = "Alice") => {
+        const parent = { parentCid: storedComment.cid, communityAddress: "sub.bso", depth: 1 };
+        const comments = [
+          { ...parent, cid: "a", timestamp: 2, author: { address: "alice", displayName } },
+          { ...parent, cid: "b", timestamp: 3, author: { address: "bob" } },
+        ];
+        await onUpdate({
+          ...storedComment,
+          upvoteCount,
+          depth: 0,
+          replies: { pages: { best: { comments } } },
+        });
+      };
+      return { account, refresh };
+    };
+
+    test("preserves unchanged comments and notifications while reflecting votes and nested reply changes", async () => {
+      const { account, refresh } = await watchReplies();
+      await refresh();
+      await accountsActionsInternal.markNotificationAsRead(account, "a");
+      const before = accountsStore.getState();
+      const replies = before.accountsCommentsReplies[account.id];
+      expect(replies.b).toBeDefined();
+
+      await refresh();
+      expect(accountsStore.getState()).toBe(before);
+
+      await refresh(2);
+      const voted = accountsStore.getState();
+      expect(voted.accountsComments[account.id][0].upvoteCount).toBe(2);
+      expect(voted.accountsCommentsReplies).toBe(before.accountsCommentsReplies);
+      expect(voted.accountsDeletedNotifications).toBe(before.accountsDeletedNotifications);
+
+      await refresh(2, "Alicia");
+      const edited = accountsStore.getState();
+      expect(edited.accountsComments).toBe(voted.accountsComments);
+      expect(edited.accountsCommentsReplies[account.id].a).toMatchObject({
+        author: { displayName: "Alicia" },
+        markedAsRead: true,
+      });
+      expect(edited.accountsCommentsReplies[account.id].b).toBe(replies.b);
+      expect(edited.accountsDeletedNotifications).toBe(before.accountsDeletedNotifications);
+    });
+
+    test("identical refresh retries a failed write and honors a concurrent cross-tab deletion", async () => {
+      const { account, refresh } = await watchReplies();
+      const persist = accountsDatabase.addAccountCommentReply;
+      const spy = vi
+        .spyOn(accountsDatabase, "addAccountCommentReply")
+        .mockRejectedValueOnce(Error("disk full"));
+      try {
+        await refresh();
+        const before = accountsStore.getState().accountsCommentsReplies;
+        expect(before[account.id].a).toBeDefined();
+        expect(await accountsDatabase.getAccountCommentsReplies(account.id)).not.toHaveProperty(
+          "a",
+        );
+
+        await refresh();
+        expect(accountsStore.getState().accountsCommentsReplies).toBe(before);
+        expect(await accountsDatabase.getAccountCommentsReplies(account.id)).toHaveProperty("a");
+
+        spy.mockImplementationOnce(async (id, reply) => {
+          await persist(id, reply);
+          await accountsDatabase.addAccountDeletedNotification(id, reply.cid);
+        });
+        await refresh();
+        const after = accountsStore.getState();
+        expect(after.accountsDeletedNotifications[account.id].a).toBe(true);
+        expect(after.accountsCommentsReplies[account.id].a).toBeUndefined();
+        expect(after.accountsCommentsReplies[account.id].b).toBe(before[account.id].b);
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     test("update with hasReplies and repliesAreValid: updates accountsCommentsReplies", async () => {
       const account = Object.values(accountsStore.getState().accounts)[0];
       const comment = new Comment({
@@ -1514,11 +1600,14 @@ describe("accounts-actions-internal", () => {
         },
       }));
 
+      const before = accountsStore.getState();
       await accountsActionsInternal.markNotificationsAsRead(account);
 
-      const replies = accountsStore.getState().accountsCommentsReplies[account.id] || {};
+      const { accountsCommentsReplies, accountsDeletedNotifications } = accountsStore.getState();
+      const replies = accountsCommentsReplies[account.id];
       expect(replies["reply-1"]?.markedAsRead).toBe(true);
-      expect(replies["reply-2"]?.markedAsRead).toBe(true);
+      expect(replies["reply-2"]).toBe(before.accountsCommentsReplies[account.id]["reply-2"]);
+      expect(accountsDeletedNotifications).toBe(before.accountsDeletedNotifications);
     });
 
     test("all already read: no-op state update still runs", async () => {

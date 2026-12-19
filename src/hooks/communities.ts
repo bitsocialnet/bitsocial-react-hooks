@@ -1,5 +1,6 @@
 import { useEffect, useState, useMemo, useRef } from "react";
 import { useAccount } from "./accounts";
+import { useStoredAccount } from "./accounts/utils";
 import validator from "../lib/validator";
 import Logger from "@pkcprotocol/pkc-logger";
 import { getLogErrorCode, withLogTags } from "../lib/log-tags";
@@ -132,7 +133,7 @@ export function useCommunity(options?: UseCommunityOptions): UseCommunityResult 
   );
   const opts = options ?? {};
   const { community: communityInput, accountName, onlyIfCached, autoUpdate = true } = opts;
-  const account = useAccount({ accountName });
+  const account = useStoredAccount(accountName);
   const accountId = account?.id || "";
   validator.validateUseCommunityArguments({
     community: communityInput,
