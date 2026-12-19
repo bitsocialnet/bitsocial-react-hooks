@@ -32,8 +32,6 @@ describe("account-generator", () => {
         expect(DEFAULT_HTTP_ROUTER_URLS).toEqual([
           "https://peers.pleb.bot",
           "https://routing.lol",
-          "https://peers.forumindex.com",
-          "https://peers.plebpubsub.xyz",
           "https://routerofbitsocial.xyz",
           "https://bsotracker.online",
         ]);
