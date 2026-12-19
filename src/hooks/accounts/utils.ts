@@ -169,7 +169,8 @@ export const useCalculatedAccountsNotifications = (
     entries.push(
       id,
       getNotificationSummary(
-        accounts?.[id],
+        // A partial accounts map can lack block lists for replies that are already loaded.
+        accounts && (accounts[id] ?? {}),
         accountsCommentsReplies[id],
         accountsDeletedNotifications?.[id],
         accountsComments?.[id],
