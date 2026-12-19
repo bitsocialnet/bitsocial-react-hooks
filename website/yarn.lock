@@ -463,7 +463,7 @@ __metadata:
     astro: "npm:7.3.8"
     lucide-react: "npm:1.52.0"
     modern-web-guidance: "npm:1.0.0"
-    portless: "npm:0.11.1"
+    portless: "npm:0.19.0"
     react: "npm:19.3.0"
     react-doctor: "npm:0.9.14"
     react-dom: "npm:19.3.0"
@@ -4037,12 +4037,12 @@ __metadata:
   languageName: node
   linkType: hard
 
-"portless@npm:0.11.1":
-  version: 0.11.1
-  resolution: "portless@npm:0.11.1"
+"portless@npm:0.19.0":
+  version: 0.19.0
+  resolution: "portless@npm:0.19.0"
   bin:
     portless: dist/cli.js
-  checksum: 10c0/eeb50eba54a8b3120a5f240845fcb58f928af7c883c23f6daa576446423b8c459fa1b91ced6789ed90496b2ce4aa988f83934fbdd619fc3be7a5c8777e836866
+  checksum: 10c0/d7dabd6337ef5c0e18878dad726a2640bc287fa1e16881bcca1ef7c9afa25aa6477b5345e8cbf3c044020474125fa4d625412dea09d3d661361143ade8cea279
   conditions: (os=darwin | os=linux | os=win32)
   languageName: node
   linkType: hard
