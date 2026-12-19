@@ -9,6 +9,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
 };
 import { useEffect, useState, useMemo, useRef } from "react";
 import { useAccount } from "./accounts/index.js";
+import { useStoredAccount } from "./accounts/utils.js";
 import validator from "../lib/validator.js";
 import Logger from "@pkcprotocol/pkc-logger";
 import { getLogErrorCode, withLogTags } from "../lib/log-tags.js";
@@ -96,7 +97,7 @@ export function useCommunity(options) {
     assert(!options || typeof options === "object", `useCommunity options argument '${options}' not an object`);
     const opts = options !== null && options !== void 0 ? options : {};
     const { community: communityInput, accountName, onlyIfCached, autoUpdate = true } = opts;
-    const account = useAccount({ accountName });
+    const account = useStoredAccount(accountName);
     const accountId = (account === null || account === void 0 ? void 0 : account.id) || "";
     validator.validateUseCommunityArguments({
         community: communityInput,

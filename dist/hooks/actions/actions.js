@@ -23,7 +23,8 @@ import useAccountsStore from "../../stores/accounts/index.js";
 import Logger from "@pkcprotocol/pkc-logger";
 const log = Logger({ namespace: "bitsocial-react-hooks:actions:hooks" });
 import assert from "../../lib/assert.js";
-import { useAccount, useAccountId } from "../accounts/index.js";
+import { useAccountId } from "../accounts/index.js";
+import { useStoredAccount } from "../accounts/utils.js";
 /** Wraps a callback to no-op when guard returns false. Exported for coverage. */
 export function withGuardActive(guardActive, fn) {
     return ((...args) => {
@@ -120,7 +121,7 @@ export function useSubscribe(options) {
     var _a;
     assert(!options || typeof options === "object", `useSubscribe options argument '${options}' not an object`);
     const { communityAddress, accountName, onError } = options || {};
-    const account = useAccount({ accountName });
+    const account = useStoredAccount(accountName);
     const accountsActions = useAccountsStore((state) => state.accountsActions);
     const [errors, setErrors] = useState([]);
     let state = "initializing";
@@ -163,7 +164,7 @@ export function useBlock(options) {
     if (address && cid) {
         throw Error(`can't useBlock with both an address '${address}' and cid '${cid}' argument at the same time`);
     }
-    const account = useAccount({ accountName });
+    const account = useStoredAccount(accountName);
     const accountsActions = useAccountsStore((state) => state.accountsActions);
     const [errors, setErrors] = useState([]);
     let state = "initializing";
@@ -218,7 +219,7 @@ export function useBlock(options) {
 export function useSaveComment(options) {
     assert(!options || typeof options === "object", `useSaveComment options argument '${options}' not an object`);
     const { commentCid, accountName, onError } = options || {};
-    const account = useAccount({ accountName });
+    const account = useStoredAccount(accountName);
     const accountsActions = useAccountsStore((state) => state.accountsActions);
     const [errors, setErrors] = useState([]);
     let state = "initializing";

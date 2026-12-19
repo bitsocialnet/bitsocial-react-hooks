@@ -18,7 +18,7 @@ import Logger from "@pkcprotocol/pkc-logger";
 const log = Logger({ namespace: "bitsocial-react-hooks:accounts:hooks" });
 import assert from "../../lib/assert.js";
 import { useListCommunities, useCommunities } from "../communities.js";
-import { useAccountsWithCalculatedProperties, useAccountWithCalculatedProperties, useCalculatedNotifications, } from "./utils.js";
+import { useAccountsWithCalculatedProperties, getAccountId, getUnreadNotificationCount, useAccountWithKarma, useCalculatedNotifications, } from "./utils.js";
 import { COMMENT_MODERATION_AUTHOR_SUMMARY_KEY, compactStoredOriginalComment, getAccountEditPropertySummary, addShortCommunityAddressToAccountPublication, isModerationNotificationType, } from "../../stores/accounts/utils.js";
 import { addCommentModeration } from "../../lib/utils/comment-moderation.js";
 import { isCommentBySigner, useSignerKeyStore } from "../../lib/comment-signer.js";
@@ -79,11 +79,7 @@ const applyEditedCommentProperty = (comment, propertyName, value) => {
  * the active account id.
  */
 export function useAccountId(accountName) {
-    const accountId = useAccountsStore((state) => state.accountNamesToAccountIds[accountName || ""]);
-    // don't consider active account if account name is defined
-    const activeAccountId = useAccountsStore((state) => !accountName && state.activeAccountId);
-    const accountIdToUse = accountName ? accountId : activeAccountId;
-    return accountIdToUse;
+    return useAccountsStore((state) => getAccountId(state, accountName));
 }
 /**
  * @param accountName - The nickname of the account, e.g. 'Account KoXpxTwfnjA5'. If no accountName is provided, return
@@ -96,9 +92,12 @@ export function useAccount(options) {
     const accountId = useAccountId(accountName);
     const accountStore = useAccountsStore((state) => state.accounts[accountId || ""]);
     const accountComments = useAccountsStore((state) => state.accountsComments[accountId || ""]);
-    const accountCommentsReplies = useAccountsStore((state) => state.accountsCommentsReplies[accountId || ""]);
-    const accountDeletedNotifications = useAccountsStore((state) => state.accountsDeletedNotifications[accountId || ""]);
-    const account = useAccountWithCalculatedProperties(accountStore, accountComments, accountCommentsReplies, accountDeletedNotifications);
+    // An inbox change with the same unread count doesn't change the account.
+    const unreadNotificationCount = useAccountsStore((state) => {
+        const id = accountId || "";
+        return getUnreadNotificationCount(state.accounts[id], state.accountsCommentsReplies[id], state.accountsDeletedNotifications[id], state.accountsComments[id]);
+    });
+    const account = useAccountWithKarma(accountStore, accountComments, unreadNotificationCount);
     log("useAccount", { accountId, accountName });
     // Preserve the existing public signature while accounts initialize.
     return account;

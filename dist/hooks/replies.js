@@ -8,7 +8,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
     });
 };
 import { useEffect, useState, useMemo } from "react";
-import { useAccount } from "./accounts/index.js";
+import { useStoredAccount } from "./accounts/utils.js";
 import validator from "../lib/validator.js";
 import Logger from "@pkcprotocol/pkc-logger";
 import { getLogErrorCode, withLogTags } from "../lib/log-tags.js";
@@ -36,7 +36,7 @@ export function useReplies(options) {
     const publicKey = comment === null || comment === void 0 ? void 0 : comment.communityPublicKey;
     const repliesLog = useMemo(() => withLogTags(log, { parentCid, publicKey }), [parentCid, publicKey]);
     // add replies to store
-    const account = useAccount({ accountName });
+    const account = useStoredAccount(accountName);
     const accountVotes = useAccountsStore((state) => (account === null || account === void 0 ? void 0 : account.id) ? state.accountsVotes[account.id] : undefined);
     const feedOptions = {
         commentCid: comment === null || comment === void 0 ? void 0 : comment.cid,

@@ -14,6 +14,7 @@ import isEqual from "../../lib/is-equal.js";
 import { useEffect, useState, useMemo, useRef } from "react";
 import useInterval from "../utils/use-interval.js";
 import { useAccount } from "../accounts/index.js";
+import { useStoredAccount } from "../accounts/utils.js";
 import Logger from "@pkcprotocol/pkc-logger";
 const log = Logger({ namespace: "bitsocial-react-hooks:authors:hooks" });
 import assert from "../../lib/assert.js";
@@ -366,7 +367,7 @@ export function useAuthorAddress(options) {
     var _a, _b, _c, _d, _e, _f, _g;
     assert(!options || typeof options === "object", `useAuthorAddress options argument '${options}' not an object`);
     const { comment, accountName } = options || {};
-    const account = useAccount({ accountName });
+    const account = useStoredAccount(accountName);
     const protocolClient = getProtocolClient(account);
     const displayAddress = ((_a = comment === null || comment === void 0 ? void 0 : comment.author) === null || _a === void 0 ? void 0 : _a.name) || ((_b = comment === null || comment === void 0 ? void 0 : comment.author) === null || _b === void 0 ? void 0 : _b.address) || ((_c = comment === null || comment === void 0 ? void 0 : comment.author) === null || _c === void 0 ? void 0 : _c.publicKey);
     const rejectedName = ((_d = comment === null || comment === void 0 ? void 0 : comment.author) === null || _d === void 0 ? void 0 : _d.nameResolved) === false;
