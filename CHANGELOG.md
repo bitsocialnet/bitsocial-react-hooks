@@ -1,3 +1,13 @@
+# [0.9.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.8.0...v0.9.0) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deps:** patch Vite and @libp2p/crypto ([#232](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/232)) ([d8dee1a](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/d8dee1a74c29fb1e47c5be0e24576f0c740e118b))
+* **dev:** bind Portless to loopback by default ([#233](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/233)) ([03ef650](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/03ef650a11b9c4249f0497801454f577a77026ed))
+
+
+
 # [0.8.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.7.0...v0.8.0) (2026-12-15)
 
 
