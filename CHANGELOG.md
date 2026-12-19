@@ -1,3 +1,18 @@
+## [0.9.1](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.9.0...v0.9.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **accounts:** remove third-party HTTP routers from the defaults ([#235](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/235)) ([1e5d476](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/1e5d4766637069c32e62f9c575c3ba9d6caa26e1)), closes [pkcprotocol/pkc-js#729](https://github.com/pkcprotocol/pkc-js/issues/729)
+* **deps:** upgrade pkc-js to 0.0.198 for hooks 0.9.1 ([#237](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/237)) ([38c7367](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/38c7367c586f960f7c22351d85ddc1b1c963d700))
+
+
+### Performance Improvements
+
+* **accounts:** share calculations and preserve unchanged notifications ([#236](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/236)) ([6a3338d](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/6a3338d12411550568f234e2e8c0d5c963608090))
+
+
+
 # [0.9.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.8.0...v0.9.0) (2026-12-19)
 
 
