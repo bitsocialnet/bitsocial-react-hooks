@@ -647,9 +647,10 @@ const communitiesStore = createStore<CommunitiesState>(
         }
 
         if (!isCurrent()) return;
-        // failure getting community
+        // A concurrent load by another account may already own this key. Reject the
+        // failed request without publishing its error or status over the live loop.
         if (!community) {
-          if (errorGettingCommunity) {
+          if (errorGettingCommunity && !liveCommunities[communityKey]) {
             setState((state: CommunitiesState) => {
               let communityErrors = state.errors[communityKey] || [];
               communityErrors = [...communityErrors, errorGettingCommunity];
@@ -886,7 +887,9 @@ const communitiesStore = createStore<CommunitiesState>(
         }
       } catch (error) {
         if (!isCurrent()) return;
-        updateCommunitySyncStatus(setState, communityKey, "failed");
+        if (adopted || !liveCommunities[communityKey]) {
+          updateCommunitySyncStatus(setState, communityKey, "failed");
+        }
         throw error;
       } finally {
         if (pending[pendingKey] === account.pkc) delete pending[pendingKey];

@@ -784,6 +784,47 @@ describe("communities store", () => {
       expect(updateSpy.mock.calls.length + otherUpdateSpy.mock.calls.length).toBe(1);
     });
 
+    test.each(["creation", "cache write"])(
+      "a late %s failure from another account leaves the shared update loop's status intact",
+      async (failure) => {
+        const firstWrite = Promise.withResolvers<void>();
+        const otherLoad = Promise.withResolvers<never>();
+        const db = localForageLru.createInstance({ name: "bitsocialReactHooks-communities" });
+        const write = vi.spyOn(db, "setItem").mockReturnValueOnce(firstWrite.promise);
+        if (failure === "cache write") write.mockReturnValueOnce(otherLoad.promise);
+        const otherCommunity = await createCommunityOrig.call(mockAccount.pkc, { address });
+        const createCommunity = vi
+          .fn()
+          .mockReturnValue(
+            failure === "creation" ? otherLoad.promise : Promise.resolve(otherCommunity),
+          );
+        const state = communitiesStore.getState();
+        const first = state.startCommunityAutoUpdate(address, "first", mockAccount);
+        await advance(0);
+        expect(write).toHaveBeenCalledOnce();
+        const other = state.startCommunityAutoUpdate(address, "other", {
+          id: "other",
+          pkc: { createCommunity },
+        });
+        await advance(0);
+        expect(createCommunity).toHaveBeenCalledOnce();
+        expect(write).toHaveBeenCalledTimes(failure === "creation" ? 1 : 2);
+
+        firstWrite.resolve();
+        await first;
+        await emitFetchedRecord(100, "active");
+        const activeStatus = communitiesStore.getState().syncStatuses[address];
+        expect(activeStatus?.syncState).toBe("succeeded");
+        const error = Error("other account failed");
+        otherLoad.reject(error);
+        await expect(other).rejects.toBe(error);
+
+        expect(communitiesStore.getState().syncStatuses[address]).toEqual(activeStatus);
+        expect(communitiesStore.getState().errors[address]).toBeUndefined();
+        expect(updateSpy).toHaveBeenCalledOnce();
+      },
+    );
+
     test("a fetched record is stored before pkc-js reports the fetch succeeded", async () => {
       await start("subscriber");
       await emitFetchedRecord(100, "old record");
