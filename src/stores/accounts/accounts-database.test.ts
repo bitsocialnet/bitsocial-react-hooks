@@ -2423,6 +2423,74 @@ describe("accounts-database", () => {
   });
 
   describe("account comments replies", () => {
+    test("a refresh and a read in separate tabs merge under the same cache lock", async () => {
+      const id = "concurrent-reply";
+      const reply = { cid: "r", content: "first", markedAsRead: false } as any;
+      await accountsDatabase.addAccountCommentReply(id, reply);
+      const locks = new Map<string, Promise<unknown>>();
+      const request = vi.fn((name: string, run: () => Promise<unknown>) => {
+        const next = (locks.get(name) || Promise.resolve()).then(run);
+        locks.set(name, next);
+        return next;
+      });
+      vi.stubGlobal("navigator", { locks: { request } });
+      try {
+        await Promise.all([
+          accountsDatabase.addAccountCommentReply(id, { ...reply, markedAsRead: true }, "read"),
+          accountsDatabase.addAccountCommentReply(id, { ...reply, content: "edited" }, "refresh"),
+        ]);
+        expect(await accountsDatabase.getAccountCommentsReplies(id)).toMatchObject({
+          r: { content: "edited", markedAsRead: true },
+        });
+        expect(request).toHaveBeenCalledTimes(2);
+        expect(locks.size).toBe(1);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    test("a read change rejects if promoting a previous-generation reply exceeds quota", async () => {
+      const id = "reply-quota";
+      const first = createPerAccountDatabase("accountCommentsReplies", id);
+      const second = createPerAccountDatabase("accountCommentsReplies", id + "2");
+      await first.setItem("r", { cid: "r", markedAsRead: false });
+      await second.setItem("__localForageLruActiveGeneration", 1);
+      const create = vi
+        .spyOn(localForage, "createInstance")
+        .mockReturnValueOnce(first)
+        .mockReturnValueOnce(second);
+      try {
+        await accountsDatabase.getAccountCommentsReplies(id);
+      } finally {
+        create.mockRestore();
+      }
+      const error = Error("unit storage quota has been exceeded");
+      const write = vi.spyOn(second, "setItem").mockRejectedValueOnce(error);
+      try {
+        await expect(
+          accountsDatabase.addAccountCommentReply(
+            id,
+            { cid: "r", markedAsRead: true } as any,
+            "read",
+          ),
+        ).rejects.toBe(error);
+      } finally {
+        write.mockRestore();
+      }
+    });
+
+    test("a stale reply writer follows the active cache after another tab rotates it", async () => {
+      const id = "rotated-reply";
+      const stale = { cid: "r", content: "first", markedAsRead: false } as any;
+      await accountsDatabase.addAccountCommentReply(id, stale);
+      const next = createPerAccountDatabase("accountCommentsReplies", id + "2");
+      await next.setItem("__localForageLruActiveGeneration", 1);
+      await next.setItem("r", { ...stale, markedAsRead: true });
+
+      await accountsDatabase.addAccountCommentReply(id, { ...stale, content: "edited" }, "refresh");
+      expect(await next.getItem("r")).toMatchObject({ content: "edited", markedAsRead: true });
+    });
+
     test("addAccountCommentReply and getAccountCommentsReplies", async () => {
       const acc = makeAccount({ id: "replies-acc", name: "Replies" });
       await accountsDatabase.addAccount(acc);

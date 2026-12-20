@@ -619,10 +619,14 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
           );
           for (const replyCid of replyCidsToPersist) {
             try {
-              await accountsDatabase.addAccountCommentReply(
+              const reply = updatedAccountCommentsReplies[replyCid];
+              const saved = await accountsDatabase.addAccountCommentReply(
                 account.id,
-                updatedAccountCommentsReplies[replyCid],
+                reply,
+                "refresh",
               );
+              // Storage strips transient fields. Only the read flag comes from the saved row.
+              reply.markedAsRead = saved.markedAsRead;
             } catch (error) {
               log.error(
                 "startUpdatingAccountCommentOnCommentUpdateEvents addAccountCommentReply error",
@@ -1044,7 +1048,11 @@ export const markNotificationsAsRead = async (account: Account) => {
       const persistedReplies: AccountCommentsReplies = {};
       try {
         for (const replyCid of replyCidsToPersist) {
-          await accountsDatabase.addAccountCommentReply(account.id, repliesToMarkAsRead[replyCid]);
+          await accountsDatabase.addAccountCommentReply(
+            account.id,
+            repliesToMarkAsRead[replyCid],
+            "read",
+          );
           persistedReplies[replyCid] = repliesToMarkAsRead[replyCid];
         }
       } finally {
@@ -1134,7 +1142,7 @@ const setNotificationReadState = async (
         ...reply,
         markedAsRead,
       };
-      await accountsDatabase.addAccountCommentReply(account.id, updatedReply);
+      await accountsDatabase.addAccountCommentReply(account.id, updatedReply, "read");
 
       log(`accountsActions.${actionName}`, { accountId: account.id, notificationCid });
       accountsStore.setState(({ accountsCommentsReplies }) => {

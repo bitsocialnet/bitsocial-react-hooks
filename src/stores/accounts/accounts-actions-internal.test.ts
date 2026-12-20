@@ -762,7 +762,13 @@ describe("accounts-actions-internal", () => {
       const refresh = async (upvoteCount = 1, displayName = "Alice") => {
         const parent = { parentCid: storedComment.cid, communityAddress: "sub.bso", depth: 1 };
         const comments = [
-          { ...parent, cid: "a", timestamp: 2, author: { address: "alice", displayName } },
+          {
+            ...parent,
+            cid: "a",
+            timestamp: 2,
+            flair: null,
+            author: { address: "alice", displayName },
+          },
           { ...parent, cid: "b", timestamp: 3, author: { address: "bob" } },
         ];
         await onUpdate({
@@ -774,6 +780,48 @@ describe("accounts-actions-internal", () => {
       };
       return { account, refresh };
     };
+
+    test.each([true, false])(
+      "a stale refresh keeps another tab's markedAsRead=%s",
+      async (markedAsRead) => {
+        const { account, refresh } = await watchReplies();
+        await refresh();
+        if (!markedAsRead) await accountsActionsInternal.markNotificationAsRead(account, "a");
+        const stale = accountsStore.getState().accountsCommentsReplies;
+        if (markedAsRead) await accountsActionsInternal.markNotificationAsRead(account, "a");
+        else await accountsActionsInternal.markNotificationAsUnread(account, "a");
+
+        // The second tab still has its original snapshot but shares the reply cache.
+        accountsStore.setState({ accountsCommentsReplies: stale });
+        expect(stale[account.id].a.markedAsRead).toBe(!markedAsRead);
+        expect(stale[account.id].a.flair).toBeNull();
+        await refresh(2, "Alicia");
+        const expected = { markedAsRead, author: { displayName: "Alicia" } };
+        expect(await accountsDatabase.getAccountCommentsReplies(account.id)).toMatchObject({
+          a: expected,
+        });
+        expect(accountsStore.getState().accountsCommentsReplies[account.id].a).toMatchObject(
+          expected,
+        );
+      },
+    );
+
+    test.each(["one", "all"])(
+      "marking %s read from a stale tab keeps refreshed reply content",
+      async (target) => {
+        const { account, refresh } = await watchReplies();
+        await refresh();
+        const stale = accountsStore.getState().accountsCommentsReplies;
+        await refresh(2, "Alicia");
+        accountsStore.setState({ accountsCommentsReplies: stale });
+        if (target === "one") await accountsActionsInternal.markNotificationAsRead(account, "a");
+        else await accountsActionsInternal.markNotificationsAsRead(account);
+        expect(await accountsDatabase.getAccountCommentsReplies(account.id)).toMatchObject({
+          a: { markedAsRead: true, author: { displayName: "Alicia" } },
+          b: { markedAsRead: target === "all" },
+        });
+      },
+    );
 
     test("preserves unchanged comments and notifications while reflecting votes and nested reply changes", async () => {
       const { account, refresh } = await watchReplies();
@@ -821,9 +869,10 @@ describe("accounts-actions-internal", () => {
         expect(accountsStore.getState().accountsCommentsReplies).toBe(before);
         expect(await accountsDatabase.getAccountCommentsReplies(account.id)).toHaveProperty("a");
 
-        spy.mockImplementationOnce(async (id, reply) => {
-          await persist(id, reply);
+        spy.mockImplementationOnce(async (id, reply, change) => {
+          const saved = await persist(id, reply, change);
           await accountsDatabase.addAccountDeletedNotification(id, reply.cid);
+          return saved;
         });
         await refresh();
         const after = accountsStore.getState();
@@ -1689,11 +1738,11 @@ describe("accounts-actions-internal", () => {
       const origAddReply = accountsDatabase.addAccountCommentReply;
       const spy = vi
         .spyOn(accountsDatabase, "addAccountCommentReply")
-        .mockImplementation(async (accountId, reply) => {
+        .mockImplementation(async (accountId, reply, change) => {
           if (reply.cid === "reply-2") {
             throw Error("disk full");
           }
-          return origAddReply(accountId, reply);
+          return origAddReply(accountId, reply, change);
         });
 
       try {
@@ -1944,11 +1993,11 @@ describe("accounts-actions-internal", () => {
       const origAddReply = accountsDatabase.addAccountCommentReply;
       const spy = vi
         .spyOn(accountsDatabase, "addAccountCommentReply")
-        .mockImplementation(async (accountId, reply) => {
+        .mockImplementation(async (accountId, reply, change) => {
           if (reply.cid === "reply-fail") {
             throw Error("write error");
           }
-          return origAddReply(accountId, reply);
+          return origAddReply(accountId, reply, change);
         });
 
       try {
@@ -2148,13 +2197,13 @@ describe("accounts-actions-internal", () => {
       let callCount = 0;
       const addReplySpy = vi
         .spyOn(accountsDatabase, "addAccountCommentReply")
-        .mockImplementation(async (accountId, replyArg) => {
+        .mockImplementation(async (accountId, replyArg, change) => {
           callCount++;
           recordedReplyWrites.push(replyArg.markedAsRead);
           if (callCount === 1) {
             await firstWriteGate;
           }
-          return origAddReply(accountId, replyArg);
+          return origAddReply(accountId, replyArg, change);
         });
 
       const launchedPromises: Promise<unknown>[] = [];
