@@ -832,6 +832,23 @@ const mergeSyncSettings = (accountId: string, seed: string, remote: SyncMetadata
     }),
   );
 
+// Selection must check membership and write the active id together. A deleting tab may
+// already have checked which account was active while another tab still lists its target.
+const queueAccountSelectionMutation = <T>(mutation: () => Promise<T>) =>
+  queueAccountsMetadataMutation(() => {
+    if (typeof navigator !== "undefined" && navigator.locks?.request) {
+      return navigator.locks.request(getAccountsDatabaseName("accountsMetadata"), mutation);
+    }
+    return mutation();
+  });
+
+const setActiveAccountId = (accountId: string) =>
+  queueAccountSelectionMutation(async () => {
+    const accountIds = await accountsMetadataDatabase.getItem<string[]>("accountIds");
+    assert(accountIds?.includes(accountId), `cannot activate unlisted account '${accountId}'`);
+    await accountsMetadataDatabase.setItem("activeAccountId", accountId);
+  });
+
 const removeAccountUnqueued = async (account: Account) => {
   assert(
     account?.id && typeof account?.id === "string",
@@ -889,7 +906,7 @@ const removeAccountUnqueued = async (account: Account) => {
 // Acquire locks in the same order before clearing the entire account.
 const removeAccount = (account: Account) =>
   queueAccountCommentsMutation(account?.id, () =>
-    queueAccountsMetadataMutation(() => removeAccountUnqueued(account)),
+    queueAccountSelectionMutation(() => removeAccountUnqueued(account)),
   );
 
 // Returns the listed account ids after unlisting the ones without a record and dropping the names
@@ -899,24 +916,26 @@ const removeAccount = (account: Account) =>
 // unlisted the account leaves the name mapped to the still stored record, which addAccount would
 // keep rejecting as a duplicate name.
 const repairAccountsMetadata = () =>
-  queueAccountsMetadataMutation(async () => {
+  queueAccountSelectionMutation(async () => {
     const accountIds = (await accountsMetadataDatabase.getItem<string[]>("accountIds")) || [];
     const storedAccounts = await Promise.all(
       accountIds.map((accountId) => accountsDatabase.getItem(accountId)),
     );
     const listedAccountIds = accountIds.filter((_accountId, index) => storedAccounts[index]);
+    // A switch racing removal could leave only the active id stale, with every listed row intact.
+    const activeAccountId = await accountsMetadataDatabase.getItem<string>("activeAccountId");
+    if (
+      listedAccountIds.length &&
+      (!activeAccountId || !listedAccountIds.includes(activeAccountId))
+    ) {
+      await accountsMetadataDatabase.setItem("activeAccountId", listedAccountIds[0]);
+    } else if (!listedAccountIds.length && activeAccountId) {
+      await accountsMetadataDatabase.removeItem("activeAccountId");
+    }
     if (listedAccountIds.length !== accountIds.length) {
       log.error("accountsDatabase unlisting account ids without a record", {
         accountIds: accountIds.filter((accountId) => !listedAccountIds.includes(accountId)),
       });
-      const activeAccountId = await accountsMetadataDatabase.getItem<string>("activeAccountId");
-      if (!activeAccountId || !listedAccountIds.includes(activeAccountId)) {
-        if (listedAccountIds.length) {
-          await accountsMetadataDatabase.setItem("activeAccountId", listedAccountIds[0]);
-        } else {
-          await accountsMetadataDatabase.removeItem("activeAccountId");
-        }
-      }
       await accountsMetadataDatabase.setItem("accountIds", listedAccountIds);
     }
 
@@ -2023,6 +2042,7 @@ const database = {
   getAccountSnapshot,
   updateAccount,
   removeAccount,
+  setActiveAccountId,
   repairAccountsMetadata,
   getExportedAccountJson,
   getAccounts,
