@@ -18,15 +18,15 @@ function createLocalForageInstance(localForageLruOptions: any): any {
     activeGeneration: number,
     initialized = false;
 
-  const initializationPromize = new Promise(async (resolve) => {
-    const localForage1 = localForage.createInstance({
-      ...localForageOptions,
-      name: localForageLruOptions.name,
-    });
-    const localForage2 = localForage.createInstance({
-      ...localForageOptions,
-      name: localForageLruOptions.name + "2",
-    });
+  const localForage1 = localForage.createInstance({
+    ...localForageOptions,
+    name: localForageLruOptions.name,
+  });
+  const localForage2 = localForage.createInstance({
+    ...localForageOptions,
+    name: localForageLruOptions.name + "2",
+  });
+  async function loadGeneration() {
     const [localForage1Size, localForage2Size, localForage1Generation, localForage2Generation] =
       await Promise.all([
         localForage1.length(),
@@ -57,8 +57,8 @@ function createLocalForageInstance(localForageLruOptions: any): any {
     }
     activeGeneration = Math.max(generation1, generation2, 0);
     initialized = true;
-    resolve(undefined);
-  });
+  }
+  const initializationPromise = loadGeneration();
 
   return {
     getItem: async function (key: string) {
@@ -71,6 +71,22 @@ function createLocalForageInstance(localForageLruOptions: any): any {
         await updateDatabases(key, returnValue);
         return returnValue;
       }
+    },
+    // The caller serializes writers across tabs. Reload the generation under that lock:
+    // another tab can rotate the cache while this instance is idle. Reading via getItem
+    // would promote an old row before the merged value is ready.
+    updateItem: async function <T>(key: string, update: (current: T | null) => T) {
+      await initialization();
+      const [, first, second] = await Promise.all([
+        loadGeneration(),
+        localForage1.getItem<T>(key),
+        localForage2.getItem<T>(key),
+      ]);
+      const [active, previous] = database1 === localForage1 ? [first, second] : [second, first];
+      const next = update(active ?? previous);
+      await database1.setItem(key, next);
+      if (active == null) await rotateIfFull();
+      return next;
     },
     setItem: async function (key: string, value: any) {
       await initialization();
@@ -152,6 +168,10 @@ function createLocalForageInstance(localForageLruOptions: any): any {
       }
       throw error;
     }
+    await rotateIfFull();
+  }
+
+  async function rotateIfFull() {
     databaseSize++;
     if (databaseSize >= localForageLruOptions.size) {
       databaseSize = 0;
@@ -175,7 +195,7 @@ function createLocalForageInstance(localForageLruOptions: any): any {
     if (initialized) {
       return;
     }
-    return initializationPromize;
+    return initializationPromise;
   }
 }
 

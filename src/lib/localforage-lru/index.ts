@@ -9,6 +9,9 @@ try {
       return {
         getItem: async function (key: string) {},
         setItem: async function (key: string, value: any) {},
+        updateItem: async function (key: string, update: (current: null) => unknown) {
+          return update(null);
+        },
         removeItem: async function (key: string) {},
         clear: async function () {},
         keys: async function () {
