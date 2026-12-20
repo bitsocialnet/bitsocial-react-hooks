@@ -3764,18 +3764,19 @@ describe("accounts", () => {
       await waitFor(() => updatingComments.length > 0);
       const comment = updatingComments[0];
       comment.updating = false;
+      const start = comment.updatedAt ?? 0;
       const update = comment.listeners("update")[0];
       const setRemoved = async (removed: boolean, updatedAt: number) =>
         act(async () => update(Object.assign(comment, { removed, updatedAt })));
-      await setRemoved(true, 10);
+      await setRemoved(true, start + 10);
       const old = rendered.result.current.notifications[0];
-      expect(old.timestamp).toBe(10);
-      await setRemoved(false, 15);
-      await setRemoved(true, 20);
-      expect(rendered.result.current.notifications[0].timestamp).toBe(20);
+      expect(old.timestamp).toBe(start + 10);
+      await setRemoved(false, start + 15);
+      await setRemoved(true, start + 20);
+      expect(rendered.result.current.notifications[0].timestamp).toBe(start + 20);
       await act(async () => rendered.result.current.markAsRead(old));
       expect(rendered.result.current.notifications[0]).toMatchObject({
-        timestamp: 20,
+        timestamp: start + 20,
         markedAsRead: false,
       });
       await act(async () => rendered.result.current.deleteNotification(old));
@@ -3786,6 +3787,8 @@ describe("accounts", () => {
     test("moderation notifications when mods approve and later remove a pending comment", async () => {
       await waitFor(() => updatingComments.length > 0);
       const comment = updatingComments[0];
+      comment.updating = false;
+      const start = comment.updatedAt ?? 0;
       const accountId = rendered.result.current.account.id;
       const getStoredComment = () => accountsStore.getState().accountsComments[accountId][0];
 
@@ -3801,7 +3804,7 @@ describe("accounts", () => {
       act(() => {
         comment.pendingApproval = false;
         comment.approved = true;
-        comment.updatedAt = 100;
+        comment.updatedAt = start + 100;
         comment.emit("update", comment);
       });
       await waitFor(() => rendered.result.current.notifications.length === 1);
@@ -3809,7 +3812,7 @@ describe("accounts", () => {
       expect(approvedNotification.type).toBe("commentApproved");
       expect(approvedNotification.cid).toBe(comment.cid);
       expect(approvedNotification.communityAddress).toBe("community address 1");
-      expect(approvedNotification.timestamp).toBe(100);
+      expect(approvedNotification.timestamp).toBe(start + 100);
       expect(approvedNotification.markedAsRead).toBe(false);
       expect(approvedNotification.comment.title).toBe("title 1");
       expect(rendered.result.current.account.unreadNotificationCount).toBe(1);
@@ -3818,20 +3821,20 @@ describe("accounts", () => {
       // later updates to the comment show in the notification's comment, without a new notification
       act(() => {
         comment.replyCount = 3;
-        comment.updatedAt = 150;
+        comment.updatedAt = start + 150;
         comment.emit("update", comment);
       });
       await waitFor(() => getStoredComment().replyCount === 3);
       await waitFor(() => rendered.result.current.notifications[0].comment.replyCount === 3);
       expect(rendered.result.current.notifications[0].comment.replyCount).toBe(3);
       expect(rendered.result.current.notifications.length).toBe(1);
-      expect(rendered.result.current.notifications[0].timestamp).toBe(100);
+      expect(rendered.result.current.notifications[0].timestamp).toBe(start + 100);
 
       // a mod removed it later
       act(() => {
         comment.removed = true;
         comment.reason = "rule 2";
-        comment.updatedAt = 200;
+        comment.updatedAt = start + 200;
         comment.emit("update", comment);
       });
       await waitFor(() => rendered.result.current.notifications.length === 2);

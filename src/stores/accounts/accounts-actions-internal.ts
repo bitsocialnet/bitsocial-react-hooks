@@ -449,23 +449,21 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
     const normalizedUpdatedComment = addShortAddressesToAccountComment(
       normalizePublicationOptionsForStore(updatedComment) as Comment,
     ) as Comment;
-    const storedUpdatedComment = sanitizeStoredAccountComment(normalizedUpdatedComment) as Comment;
-    await accountsDatabase.addAccountComment(
+    const storedUpdatedComment = await accountsDatabase.addAccountComment(
       account.id,
-      storedUpdatedComment,
+      normalizedUpdatedComment,
       currentIndex,
       updatedComment.cid,
       // Only the durable row knows whether another tab already saw this removal.
-      (persisted) => {
-        const events = mergeModerationNotifications(
+      (persisted) =>
+        mergeModerationNotifications(
           persisted.moderationNotifications,
           getNewModerationNotifications(persisted, updatedComment),
-        );
-        if (events) storedUpdatedComment.moderationNotifications = events;
-        return events;
-      },
+        ),
     );
     if (stopped) return;
+    // A shifted row can prevent the parent write. Its page may still have new replies.
+    if (!storedUpdatedComment) return normalizedUpdatedComment;
     log("startUpdatingAccountCommentOnCommentUpdateEvents comment update", {
       commentCid: comment.cid,
       accountCommentIndex: currentIndex,
@@ -530,6 +528,7 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
       );
     }
 
+    // Even an older parent update may carry replies absent from the newer page.
     return normalizedUpdatedComment;
   };
 

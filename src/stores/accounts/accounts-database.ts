@@ -1117,6 +1117,16 @@ const addAccountCommentUnqueued = async (
       accountCommentIndex < length,
       `addAccountComment cannot edit comment no comment in database at accountCommentIndex '${accountCommentIndex}'`,
     );
+    // A delayed vote can predate a restore even when it is newer than the last
+    // removal. Keep the newer parent as the basis for the next transition.
+    if (
+      watchedCid &&
+      Number.isFinite(storedComment.updatedAt) &&
+      Number.isFinite(comment.updatedAt) &&
+      storedComment.updatedAt > comment.updatedAt
+    ) {
+      return storedComment as Comment;
+    }
     // A second tab may have already seen, read or dismissed the same event. Only a
     // later event for this type and CID supersedes that decision.
     if (deriveModeration && storedComment) {
@@ -1154,6 +1164,7 @@ const addAccountCommentUnqueued = async (
         throw error;
       }
     }
+    if (watchedCid) return comment as Comment;
   } else {
     await writeHistoryBatch(accountCommentsDatabase, [
       [String(length), comment],
