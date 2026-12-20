@@ -3760,6 +3760,29 @@ describe("accounts", () => {
       }
     });
 
+    test("old moderation objects cannot change a later removal with the same CID", async () => {
+      await waitFor(() => updatingComments.length > 0);
+      const comment = updatingComments[0];
+      comment.updating = false;
+      const update = comment.listeners("update")[0];
+      const setRemoved = async (removed: boolean, updatedAt: number) =>
+        act(async () => update(Object.assign(comment, { removed, updatedAt })));
+      await setRemoved(true, 10);
+      const old = rendered.result.current.notifications[0];
+      expect(old.timestamp).toBe(10);
+      await setRemoved(false, 15);
+      await setRemoved(true, 20);
+      expect(rendered.result.current.notifications[0].timestamp).toBe(20);
+      await act(async () => rendered.result.current.markAsRead(old));
+      expect(rendered.result.current.notifications[0]).toMatchObject({
+        timestamp: 20,
+        markedAsRead: false,
+      });
+      await act(async () => rendered.result.current.deleteNotification(old));
+      expect(rendered.result.current.notifications).toHaveLength(1);
+      expect(rendered.result.current.errors).toEqual([]);
+    });
+
     test("moderation notifications when mods approve and later remove a pending comment", async () => {
       await waitFor(() => updatingComments.length > 0);
       const comment = updatingComments[0];

@@ -337,7 +337,11 @@ const isUiEvent = (value: unknown): boolean => {
 const assertNotificationTarget = (
   notification: unknown,
   actionName: string,
-): { notificationCid: string; notificationType?: ModerationNotificationType } => {
+): {
+  notificationCid: string;
+  notificationType?: ModerationNotificationType;
+  timestamp?: number;
+} => {
   if (typeof notification === "string") {
     assert(
       notification.length > 0,
@@ -351,9 +355,17 @@ const assertNotificationTarget = (
     typeof (notification as { cid?: unknown }).cid === "string" &&
     (notification as { cid: string }).cid.length > 0
   ) {
-    const { cid, type } = notification as { cid: string; type?: unknown };
+    const { cid, type, timestamp } = notification as {
+      cid: string;
+      type?: unknown;
+      timestamp?: unknown;
+    };
     return isModerationNotificationType(type)
-      ? { notificationCid: cid, notificationType: type }
+      ? {
+          notificationCid: cid,
+          notificationType: type,
+          timestamp: typeof timestamp === "number" ? timestamp : undefined,
+        }
       : { notificationCid: cid };
   }
   throw Error(
@@ -415,7 +427,7 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
         if (notification === undefined || isUiEvent(notification)) {
           await accountsActionsInternal.markNotificationsAsRead(account);
         } else {
-          const { notificationCid, notificationType } = assertNotificationTarget(
+          const { notificationCid, notificationType, timestamp } = assertNotificationTarget(
             notification,
             "markAsRead",
           );
@@ -423,6 +435,7 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
             account,
             notificationCid,
             notificationType,
+            timestamp,
           );
         }
       } catch (e: any) {
@@ -440,7 +453,7 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
         if (!account) {
           throw Error("useNotifications cannot mark as unread, account not initialized yet");
         }
-        const { notificationCid, notificationType } = assertNotificationTarget(
+        const { notificationCid, notificationType, timestamp } = assertNotificationTarget(
           notification,
           "markAsUnread",
         );
@@ -448,6 +461,7 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
           account,
           notificationCid,
           notificationType,
+          timestamp,
         );
       } catch (e: any) {
         recordError(actionAccountKey, e);
@@ -464,7 +478,7 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
         if (!account) {
           throw Error("useNotifications cannot delete notification, account not initialized yet");
         }
-        const { notificationCid, notificationType } = assertNotificationTarget(
+        const { notificationCid, notificationType, timestamp } = assertNotificationTarget(
           notification,
           "deleteNotification",
         );
@@ -472,6 +486,7 @@ export function useNotifications(options?: UseNotificationsOptions): UseNotifica
           account,
           notificationCid,
           notificationType,
+          timestamp,
         );
       } catch (e: any) {
         recordError(actionAccountKey, e);

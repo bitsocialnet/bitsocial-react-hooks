@@ -26,6 +26,7 @@ import {
   Comment,
   AccountsComments,
   AccountCommentModerationNotifications,
+  ModerationNotificationType,
   AccountCommentReply,
   AccountsCommentsReplies,
   AccountDeletedNotifications,
@@ -41,6 +42,8 @@ import {
 } from "./account-generator";
 import {
   getAccountsEditsSummary,
+  getModerationNotificationKey,
+  moderationNotificationTypes,
   isSameAccountComment,
   sanitizeStoredAccountComment,
 } from "./utils";
@@ -1101,25 +1104,25 @@ const addAccountCommentUnqueued = async (
   comment: CreateCommentOptions | Comment,
   accountCommentIndex?: number,
   watchedCid?: string,
+  deriveModeration?: (stored: Comment) => AccountCommentModerationNotifications | undefined,
 ) => {
   const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
   await ensureAccountCommentsDatabaseLayout(accountId);
   const length = (await accountCommentsDatabase.getItem("length")) || 0;
   comment = sanitizeStoredAccountComment(comment);
   if (typeof accountCommentIndex === "number") {
-    if (
-      watchedCid &&
-      (await accountCommentsDatabase.getItem(String(accountCommentIndex)))?.cid !== watchedCid
-    )
-      return;
+    const storedComment: any = await accountCommentsDatabase.getItem(String(accountCommentIndex));
+    if (watchedCid && storedComment?.cid !== watchedCid) return;
     assert(
       accountCommentIndex < length,
       `addAccountComment cannot edit comment no comment in database at accountCommentIndex '${accountCommentIndex}'`,
     );
-    // moderation notifications are only ever added, and a comment update computed before an
-    // earlier update's write ended has no copy of what that write stored, so keep the stored ones
-    const storedComment: any = await accountCommentsDatabase.getItem(String(accountCommentIndex));
-    if (
+    // A second tab may have already seen, read or dismissed the same event. Only a
+    // later event for this type and CID supersedes that decision.
+    if (deriveModeration && storedComment) {
+      const events = deriveModeration(storedComment);
+      if (events) comment = { ...comment, moderationNotifications: events };
+    } else if (
       storedComment?.moderationNotifications &&
       comment.cid !== undefined &&
       storedComment.cid === comment.cid
@@ -1132,7 +1135,25 @@ const addAccountCommentUnqueued = async (
         },
       };
     }
+    const replaced: string[] = [];
+    if (watchedCid && storedComment.moderationNotifications) {
+      for (const type of moderationNotificationTypes) {
+        const prior = storedComment.moderationNotifications[type];
+        if (prior && comment.moderationNotifications?.[type]?.timestamp > prior.timestamp) {
+          replaced.push(getModerationNotificationKey(type, watchedCid));
+        }
+      }
+    }
     await accountCommentsDatabase.setItem(String(accountCommentIndex), comment);
+    if (replaced.length) {
+      try {
+        await removeAccountDeletedNotifications(accountId, replaced);
+      } catch (error) {
+        // Leave the previous transition retryable if its marker couldn't be cleared.
+        await accountCommentsDatabase.setItem(String(accountCommentIndex), storedComment);
+        throw error;
+      }
+    }
   } else {
     await writeHistoryBatch(accountCommentsDatabase, [
       [String(length), comment],
@@ -1146,9 +1167,16 @@ const addAccountComment = (
   comment: CreateCommentOptions | Comment,
   accountCommentIndex?: number,
   watchedCid?: string,
+  deriveModeration?: (stored: Comment) => AccountCommentModerationNotifications | undefined,
 ) =>
   queueAccountCommentsMutation(accountId, () =>
-    addAccountCommentUnqueued(accountId, comment, accountCommentIndex, watchedCid),
+    addAccountCommentUnqueued(
+      accountId,
+      comment,
+      accountCommentIndex,
+      watchedCid,
+      deriveModeration,
+    ),
   );
 
 // marking a moderation notification read or unread changes only the comment's
@@ -1398,6 +1426,25 @@ const addAccountDeletedNotification = async (accountId: string, replyCid: string
   const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(accountId);
   await accountDeletedNotificationsDatabase.setItem(replyCid, true);
 };
+
+// Serialize a dismissal with watcher writes across tabs. A stale tab must not
+// dismiss the next event just because its type and comment CID are the same.
+const deleteModerationNotification = (
+  accountId: string,
+  index: number,
+  cid: string,
+  type: ModerationNotificationType,
+  timestamp: number,
+) =>
+  queueAccountCommentsMutation(accountId, async () => {
+    await ensureAccountCommentsDatabaseLayout(accountId);
+    const comment = await getAccountCommentsDatabase(accountId).getItem(String(index));
+    if (comment?.cid !== cid || comment.moderationNotifications?.[type]?.timestamp !== timestamp)
+      return;
+    const key = getModerationNotificationKey(type, cid);
+    await addAccountDeletedNotification(accountId, key);
+    return key;
+  });
 
 const removeAccountDeletedNotifications = async (accountId: string, notificationKeys: string[]) => {
   const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(accountId);
@@ -2032,6 +2079,7 @@ const database = {
   getAccountCommentsReplies,
   getAccountsCommentsReplies,
   addAccountDeletedNotification,
+  deleteModerationNotification,
   removeAccountDeletedNotifications,
   isAccountNotificationDeleted,
   getAccountDeletedNotifications,
