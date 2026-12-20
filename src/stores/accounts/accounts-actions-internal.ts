@@ -462,7 +462,7 @@ export const startUpdatingAccountCommentOnCommentUpdateEvents = async (
         ),
     );
     if (stopped) return;
-    // A shifted row can prevent the parent write. Its page may still have new replies.
+    // The parent may be gone from storage. Its page can still have new replies.
     if (!storedUpdatedComment) return normalizedUpdatedComment;
     log("startUpdatingAccountCommentOnCommentUpdateEvents comment update", {
       commentCid: comment.cid,

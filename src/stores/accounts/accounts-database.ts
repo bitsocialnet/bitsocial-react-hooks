@@ -1099,6 +1099,31 @@ const deleteAccountComment = (
     deleteAccountCommentUnqueued(accountId, accountCommentIndex, expected, pendingWrite),
   );
 
+// Under the comments lock, verify the CID even if the row still exists. One
+// deletion in another tab shifts later rows back one slot. Scan only on a miss.
+const findStoredAccountComment = async (
+  database: LocalForage,
+  index: number,
+  cid: string,
+  storedLength?: number,
+) => {
+  const length = storedLength ?? (await database.getItem<number>("length")) ?? 0;
+  for (const candidate of [index, index - 1]) {
+    if (candidate < 0 || candidate >= length) continue;
+    const comment = await database.getItem<Comment>(String(candidate));
+    if (comment?.cid === cid) return { index: candidate, comment };
+  }
+  return database.iterate<Comment, { index: number; comment: Comment } | undefined>(
+    (comment, key) => {
+      if (comment?.cid !== cid) return;
+      const candidate = Number(key);
+      if (Number.isInteger(candidate) && candidate >= 0 && candidate < length) {
+        return { index: candidate, comment };
+      }
+    },
+  );
+};
+
 const addAccountCommentUnqueued = async (
   accountId: string,
   comment: CreateCommentOptions | Comment,
@@ -1111,8 +1136,20 @@ const addAccountCommentUnqueued = async (
   const length = (await accountCommentsDatabase.getItem("length")) || 0;
   comment = sanitizeStoredAccountComment(comment);
   if (typeof accountCommentIndex === "number") {
-    const storedComment: any = await accountCommentsDatabase.getItem(String(accountCommentIndex));
-    if (watchedCid && storedComment?.cid !== watchedCid) return;
+    const stored = watchedCid
+      ? await findStoredAccountComment(
+          accountCommentsDatabase,
+          accountCommentIndex,
+          watchedCid,
+          length,
+        )
+      : {
+          index: accountCommentIndex,
+          comment: await accountCommentsDatabase.getItem(String(accountCommentIndex)),
+        };
+    if (!stored) return;
+    accountCommentIndex = stored.index;
+    const storedComment = stored.comment;
     assert(
       accountCommentIndex < length,
       `addAccountComment cannot edit comment no comment in database at accountCommentIndex '${accountCommentIndex}'`,
@@ -1204,13 +1241,17 @@ const updateAccountCommentModerationNotifications = (
   queueAccountCommentsMutation(accountId, async () => {
     const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
     await ensureAccountCommentsDatabaseLayout(accountId);
-    const comment: any = await accountCommentsDatabase.getItem(String(accountCommentIndex));
-    if (comment?.cid !== commentCid || !comment.moderationNotifications) {
-      return;
-    }
-    await accountCommentsDatabase.setItem(String(accountCommentIndex), {
-      ...comment,
-      moderationNotifications: updateModerationNotifications(comment.moderationNotifications),
+    const stored = await findStoredAccountComment(
+      accountCommentsDatabase,
+      accountCommentIndex,
+      commentCid,
+    );
+    if (!stored?.comment.moderationNotifications) return;
+    await accountCommentsDatabase.setItem(String(stored.index), {
+      ...stored.comment,
+      moderationNotifications: updateModerationNotifications(
+        stored.comment.moderationNotifications,
+      ),
     });
   });
 
@@ -1449,9 +1490,12 @@ const deleteModerationNotification = (
 ) =>
   queueAccountCommentsMutation(accountId, async () => {
     await ensureAccountCommentsDatabaseLayout(accountId);
-    const comment = await getAccountCommentsDatabase(accountId).getItem(String(index));
-    if (comment?.cid !== cid || comment.moderationNotifications?.[type]?.timestamp !== timestamp)
-      return;
+    const stored = await findStoredAccountComment(
+      getAccountCommentsDatabase(accountId),
+      index,
+      cid,
+    );
+    if (!stored || stored.comment.moderationNotifications?.[type]?.timestamp !== timestamp) return;
     const key = getModerationNotificationKey(type, cid);
     await addAccountDeletedNotification(accountId, key);
     return key;

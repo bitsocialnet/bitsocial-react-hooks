@@ -2263,6 +2263,20 @@ describe("accounts-database", () => {
       }
     });
 
+    test("a dismissal can find a larger shift but ignores leftover rows beyond length", async () => {
+      const id = "shifted-dismissal";
+      const moderationNotifications = { commentRemoved: { timestamp: 30, markedAsRead: false } };
+      await accountsDatabase.addAccountComment(id, { cid: "kept", moderationNotifications });
+      const comments = createPerAccountDatabase("accountComments", id);
+      await comments.setItem("2", { cid: "deleted", moderationNotifications });
+
+      await accountsDatabase.deleteModerationNotification(id, 2, "deleted", "commentRemoved", 30);
+      await accountsDatabase.deleteModerationNotification(id, 2, "kept", "commentRemoved", 30);
+      expect(await accountsDatabase.getAccountDeletedNotifications(id)).toEqual({
+        "commentRemoved:kept": true,
+      });
+    });
+
     test("a failed marker removal keeps the old event and dismissal retryable", async () => {
       const id = "removal-retry";
       const cid = "post";

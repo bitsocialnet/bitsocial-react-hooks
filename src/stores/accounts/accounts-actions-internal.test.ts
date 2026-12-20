@@ -2809,7 +2809,7 @@ describe("accounts-actions-internal", () => {
       },
     );
 
-    test("a skipped write after another tab shifts the row keeps its moderation history and new replies", async () => {
+    const watchShiftedComment = async () => {
       const { account, storedComment: first } = await addStoredComment("earlier");
       const moderationNotifications = { commentRemoved: { timestamp: 30, markedAsRead: false } };
       const second = {
@@ -2842,12 +2842,26 @@ describe("accounts-actions-internal", () => {
         author: { address: "peer" },
         communityAddress: second.communityAddress,
       };
+      const replies = { pages: { best: { comments: [reply] } } };
+      return {
+        account,
+        second,
+        comment,
+        moderationNotifications,
+        key: "commentRemoved:later",
+        replies,
+      };
+    };
+
+    test("a shifted row keeps its moderation history and new replies", async () => {
+      const { account, second, comment, moderationNotifications, replies } =
+        await watchShiftedComment();
       await comment.listeners("update")[0]({
         ...second,
         depth: 0,
         updatedAt: 40,
         upvoteCount: 1,
-        replies: { pages: { best: { comments: [reply] } } },
+        replies,
       });
 
       expect(await accountsDatabase.getAccountComments(account.id)).toMatchObject([
@@ -2857,11 +2871,87 @@ describe("accounts-actions-internal", () => {
         cid: second.cid,
         moderationNotifications,
       });
-      const expected = { [reply.cid]: { parentCid: second.cid, markedAsRead: false } };
+      const expected = { "new-reply": { parentCid: second.cid, markedAsRead: false } };
       expect
         .soft(accountsStore.getState().accountsCommentsReplies[account.id])
         .toMatchObject(expected);
       expect(await accountsDatabase.getAccountCommentsReplies(account.id)).toMatchObject(expected);
+    });
+
+    test("a read follows the shifted comment without marking the new occupant of its slot", async () => {
+      const { account, second, moderationNotifications } = await watchShiftedComment();
+      await accountsDatabase.addAccountComment(account.id, { ...second, cid: "unrelated" });
+      await accountsActionsInternal.markNotificationAsRead(
+        account,
+        second.cid,
+        "commentRemoved",
+        30,
+      );
+
+      expect(await accountsDatabase.getAccountComments(account.id)).toMatchObject([
+        {
+          cid: second.cid,
+          moderationNotifications: { commentRemoved: { timestamp: 30, markedAsRead: true } },
+        },
+        { cid: "unrelated", moderationNotifications },
+      ]);
+    });
+
+    test.each([false, true])("a dismissal follows a shifted comment (all: %s)", async (all) => {
+      const { account, second, key } = await watchShiftedComment();
+      if (all) await accountsActionsInternal.deleteAllNotifications(account);
+      else
+        await accountsActionsInternal.deleteNotification(account, second.cid, "commentRemoved", 30);
+      expect(await accountsDatabase.getAccountDeletedNotifications(account.id)).toEqual({
+        [key]: true,
+      });
+      expect(accountsStore.getState().accountsDeletedNotifications[account.id]).toEqual({
+        [key]: true,
+      });
+    });
+
+    test("a shifted comment can be restored and removed again", async () => {
+      const { account, second, comment, key } = await watchShiftedComment();
+      await accountsDatabase.addAccountDeletedNotification(account.id, key);
+      const update = comment.listeners("update")[0];
+      await update({ ...second, removed: false, updatedAt: 40 });
+      await update({ ...second, removed: true, updatedAt: 50 });
+
+      const expected = {
+        cid: second.cid,
+        moderationNotifications: { commentRemoved: { timestamp: 50, markedAsRead: false } },
+      };
+      expect(await accountsDatabase.getAccountComments(account.id)).toMatchObject([expected]);
+      expect(accountsStore.getState().accountsComments[account.id][1]).toMatchObject(expected);
+      expect(await accountsDatabase.getAccountDeletedNotifications(account.id)).toEqual({});
+    });
+
+    test("a deleted comment cannot be updated or dismissed through a reused slot", async () => {
+      const { account, second, comment, moderationNotifications, replies } =
+        await watchShiftedComment();
+      await accountsDatabase.deleteAccountComment(account.id, 0, second);
+      await accountsDatabase.addAccountComment(account.id, { ...second, cid: "unrelated" });
+      await accountsActionsInternal.markNotificationAsRead(
+        account,
+        second.cid,
+        "commentRemoved",
+        30,
+      );
+      await accountsActionsInternal.deleteNotification(account, second.cid, "commentRemoved", 30);
+      await comment.listeners("update")[0]({
+        ...second,
+        depth: 0,
+        removed: false,
+        updatedAt: 40,
+        replies,
+      });
+      expect(await accountsDatabase.getAccountCommentsReplies(account.id)).toHaveProperty(
+        "new-reply",
+      );
+      expect(await accountsDatabase.getAccountComments(account.id)).toMatchObject([
+        { cid: "unrelated", removed: true, moderationNotifications },
+      ]);
+      expect(await accountsDatabase.getAccountDeletedNotifications(account.id)).toEqual({});
     });
 
     test.each([15, 35])(
