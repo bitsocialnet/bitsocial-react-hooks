@@ -759,7 +759,7 @@ describe("accounts-actions-internal", () => {
         0,
       );
       const onUpdate = comment.listeners("update")[0];
-      const refresh = async (upvoteCount = 1, displayName = "Alice") => {
+      const refresh = async (upvoteCount = 1, displayName = "Alice", includeBob = true) => {
         const parent = { parentCid: storedComment.cid, communityAddress: "sub.bso", depth: 1 };
         const comments = [
           {
@@ -775,7 +775,7 @@ describe("accounts-actions-internal", () => {
           ...storedComment,
           upvoteCount,
           depth: 0,
-          replies: { pages: { best: { comments } } },
+          replies: { pages: { best: { comments: includeBob ? comments : comments.slice(0, 1) } } },
         });
       };
       return { account, refresh };
@@ -849,6 +849,37 @@ describe("accounts-actions-internal", () => {
       });
       expect(edited.accountsCommentsReplies[account.id].b).toBe(replies.b);
       expect(edited.accountsDeletedNotifications).toBe(before.accountsDeletedNotifications);
+    });
+
+    test("a slow reply validation keeps unique replies without undoing a newer edit", async () => {
+      const { account, refresh } = await watchReplies();
+      const validating = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<boolean>();
+      const { default: utils } = await import("../../lib/utils");
+      const validate = utils.repliesAreValid;
+      utils.repliesAreValid = vi.fn(validate).mockImplementationOnce(() => {
+        validating.resolve();
+        return release.promise;
+      });
+      const older = refresh();
+      await validating.promise;
+      try {
+        await refresh(2, "Alicia", false);
+        await accountsActionsInternal.markNotificationAsRead(account, "a");
+      } finally {
+        release.resolve(true);
+        utils.repliesAreValid = validate;
+        await older;
+      }
+
+      const expected = {
+        a: { author: { displayName: "Alicia" }, markedAsRead: true },
+        b: { author: { address: "bob" }, markedAsRead: false },
+      };
+      expect
+        .soft(accountsStore.getState().accountsCommentsReplies[account.id])
+        .toMatchObject(expected);
+      expect(await accountsDatabase.getAccountCommentsReplies(account.id)).toMatchObject(expected);
     });
 
     test("identical refresh retries a failed write and honors a concurrent cross-tab deletion", async () => {
@@ -2505,6 +2536,8 @@ describe("accounts-actions-internal", () => {
 
     test("removed comment: stores commentRemoved with the reason, and a restore keeps it", async () => {
       const { account, comment } = await startUpdatingStoredComment("cid-removed", {});
+      // Keep the mock's wall-clock vote out of this synthetic timeline.
+      comment.updating = false;
       await emitUpdate(comment, { removed: true, reason: "off topic", updatedAt: 60 });
       const expected = {
         commentRemoved: { timestamp: 60, markedAsRead: false, reason: "off topic" },
@@ -2665,6 +2698,8 @@ describe("accounts-actions-internal", () => {
 
     test("a removal after a restore shows even when the first removal's notification was deleted", async () => {
       const { account, comment } = await startUpdatingStoredComment("cid-removed-again", {});
+      // Keep the mock's wall-clock vote out of this synthetic timeline.
+      comment.updating = false;
       const notificationKey = "commentRemoved:cid-removed-again";
       await emitUpdate(comment, { removed: true, reason: "rule 1", updatedAt: 60 });
       await accountsActionsInternal.deleteNotification(
@@ -2687,6 +2722,314 @@ describe("accounts-actions-internal", () => {
         false,
       );
     });
+
+    test("a removal arriving before the restore is written replaces the dismissed removal", async () => {
+      const cid = "cid-removed-again";
+      const { account, comment } = await startUpdatingStoredComment(cid, {
+        removed: true,
+        moderationNotifications: { commentRemoved: { timestamp: 60, markedAsRead: false } },
+      });
+      comment.updating = false;
+      await accountsActionsInternal.deleteNotification(account, cid, "commentRemoved");
+
+      // pkc-js emits the same mutable instance for both updates.
+      const onUpdate = comment.listeners("update")[0];
+      const restore = onUpdate(Object.assign(comment, { removed: false, updatedAt: 70 }));
+      const remove = onUpdate(
+        Object.assign(comment, {
+          removed: true,
+          reason: "rule 2",
+          updatedAt: 80,
+        }),
+      );
+      await Promise.all([restore, remove]);
+
+      expect.soft(await getModerationNotifications(account.id)).toEqual({
+        commentRemoved: { timestamp: 80, markedAsRead: false, reason: "rule 2" },
+      });
+      expect.soft(accountsStore.getState().accountsDeletedNotifications[account.id]).toEqual({});
+      expect(await accountsDatabase.getAccountDeletedNotifications(account.id)).toEqual({});
+    });
+
+    const watchRestoredComment = async () => {
+      const cid = "restored";
+      const { account, comment, storedComment } = await startUpdatingStoredComment(cid, {
+        removed: false,
+        moderationNotifications: { commentRemoved: { timestamp: 10, markedAsRead: false } },
+      });
+      comment.updating = false;
+      const key = "commentRemoved:" + cid;
+      const latest = { timestamp: 30, markedAsRead: false, reason: "second" };
+      const removeAgain = (updatedAt = latest.timestamp) =>
+        comment.listeners("update")[0]({
+          ...storedComment,
+          removed: true,
+          updatedAt,
+          reason: latest.reason,
+        });
+      const saveInOtherTab = () =>
+        accountsDatabase.addAccountComment(
+          account.id,
+          {
+            ...storedComment,
+            removed: true,
+            updatedAt: latest.timestamp,
+            moderationNotifications: { commentRemoved: latest },
+          },
+          0,
+        );
+      return { account, cid, key, latest, removeAgain, saveInOtherTab };
+    };
+
+    test("reading a removal during a second removal's write leaves the second unread after reload", async () => {
+      const { account, cid, latest, removeAgain } = await watchRestoredComment();
+      const written = Promise.withResolvers<void>();
+      const publish = Promise.withResolvers<void>();
+      const save = accountsDatabase.addAccountComment;
+      const delay = vi
+        .spyOn(accountsDatabase, "addAccountComment")
+        .mockImplementationOnce(async (...args) => {
+          const saved = await save(...args);
+          written.resolve();
+          await publish.promise;
+          return saved;
+        });
+      const update = removeAgain();
+      try {
+        await written.promise;
+        await accountsActionsInternal.markNotificationAsRead(account, cid, "commentRemoved");
+      } finally {
+        publish.resolve();
+        delay.mockRestore();
+        await update;
+      }
+      expect(await getModerationNotifications(account.id)).toEqual({ commentRemoved: latest });
+    });
+
+    test.each([false, true])(
+      "a delayed removal honors another tab's dismissal only for the same event (same: %s)",
+      async (same) => {
+        const { account, key, latest, removeAgain, saveInOtherTab } = await watchRestoredComment();
+        if (same) await saveInOtherTab();
+        await accountsDatabase.addAccountDeletedNotification(account.id, key);
+        await removeAgain();
+
+        expect(await getModerationNotifications(account.id)).toEqual({ commentRemoved: latest });
+        const markers = same ? { [key]: true } : {};
+        expect(await accountsDatabase.getAccountDeletedNotifications(account.id)).toEqual(markers);
+        expect(accountsStore.getState().accountsDeletedNotifications[account.id]).toEqual(markers);
+      },
+    );
+
+    test.each([false, true])(
+      "dismissing an older removal cannot hide a later one saved in another tab (all: %s)",
+      async (all) => {
+        const { account, cid, saveInOtherTab } = await watchRestoredComment();
+        await saveInOtherTab();
+        if (all) await accountsActionsInternal.deleteAllNotifications(account);
+        else await accountsActionsInternal.deleteNotification(account, cid, "commentRemoved");
+        expect(await accountsDatabase.getAccountDeletedNotifications(account.id)).toEqual({});
+      },
+    );
+
+    test.each([false, true])(
+      "an update to an already removed comment keeps the original event (dismissed: %s)",
+      async (dismissed) => {
+        const { account, key, latest, saveInOtherTab, removeAgain } = await watchRestoredComment();
+        await saveInOtherTab();
+        if (dismissed) await accountsDatabase.addAccountDeletedNotification(account.id, key);
+        else
+          await accountsDatabase.updateAccountCommentModerationNotifications(
+            account.id,
+            0,
+            "restored",
+            () => ({
+              commentRemoved: { ...latest, markedAsRead: true },
+            }),
+          );
+        // The first update this tab sees is a subsequent vote, not a second removal.
+        await removeAgain(40);
+        expect(await getModerationNotifications(account.id)).toEqual({
+          commentRemoved: { ...latest, markedAsRead: !dismissed },
+        });
+        const markers = dismissed ? { [key]: true } : {};
+        expect(await accountsDatabase.getAccountDeletedNotifications(account.id)).toEqual(markers);
+        expect(accountsStore.getState().accountsDeletedNotifications[account.id]).toEqual(markers);
+      },
+    );
+
+    const watchShiftedComment = async () => {
+      const { account, storedComment: first } = await addStoredComment("earlier");
+      const moderationNotifications = { commentRemoved: { timestamp: 30, markedAsRead: false } };
+      const second = {
+        ...first,
+        index: 1,
+        cid: "later",
+        timestamp: 2,
+        removed: true,
+        moderationNotifications,
+      };
+      await accountsDatabase.addAccountComment(account.id, second);
+      accountsStore.setState({
+        accountsComments: await accountsDatabase.getAccountsComments([account.id]),
+      });
+      const comment = new Comment(second);
+      vi.spyOn(comment, "update").mockResolvedValue(undefined);
+      await accountsActionsInternal.startUpdatingAccountCommentOnCommentUpdateEvents(
+        comment,
+        account,
+        1,
+      );
+
+      // The other tab deletes the earlier row. This watcher still targets index 1.
+      await accountsDatabase.deleteAccountComment(account.id, 0, first);
+      const reply = {
+        cid: "new-reply",
+        parentCid: second.cid,
+        depth: 1,
+        timestamp: 35,
+        author: { address: "peer" },
+        communityAddress: second.communityAddress,
+      };
+      const replies = { pages: { best: { comments: [reply] } } };
+      return {
+        account,
+        second,
+        comment,
+        moderationNotifications,
+        key: "commentRemoved:later",
+        replies,
+      };
+    };
+
+    test("a shifted row keeps its moderation history and new replies", async () => {
+      const { account, second, comment, moderationNotifications, replies } =
+        await watchShiftedComment();
+      await comment.listeners("update")[0]({
+        ...second,
+        depth: 0,
+        updatedAt: 40,
+        upvoteCount: 1,
+        replies,
+      });
+
+      expect(await accountsDatabase.getAccountComments(account.id)).toMatchObject([
+        { cid: second.cid, moderationNotifications },
+      ]);
+      expect(accountsStore.getState().accountsComments[account.id][1]).toMatchObject({
+        cid: second.cid,
+        moderationNotifications,
+      });
+      const expected = { "new-reply": { parentCid: second.cid, markedAsRead: false } };
+      expect
+        .soft(accountsStore.getState().accountsCommentsReplies[account.id])
+        .toMatchObject(expected);
+      expect(await accountsDatabase.getAccountCommentsReplies(account.id)).toMatchObject(expected);
+    });
+
+    test("a read follows the shifted comment without marking the new occupant of its slot", async () => {
+      const { account, second, moderationNotifications } = await watchShiftedComment();
+      await accountsDatabase.addAccountComment(account.id, { ...second, cid: "unrelated" });
+      await accountsActionsInternal.markNotificationAsRead(
+        account,
+        second.cid,
+        "commentRemoved",
+        30,
+      );
+
+      expect(await accountsDatabase.getAccountComments(account.id)).toMatchObject([
+        {
+          cid: second.cid,
+          moderationNotifications: { commentRemoved: { timestamp: 30, markedAsRead: true } },
+        },
+        { cid: "unrelated", moderationNotifications },
+      ]);
+    });
+
+    test.each([false, true])("a dismissal follows a shifted comment (all: %s)", async (all) => {
+      const { account, second, key } = await watchShiftedComment();
+      if (all) await accountsActionsInternal.deleteAllNotifications(account);
+      else
+        await accountsActionsInternal.deleteNotification(account, second.cid, "commentRemoved", 30);
+      expect(await accountsDatabase.getAccountDeletedNotifications(account.id)).toEqual({
+        [key]: true,
+      });
+      expect(accountsStore.getState().accountsDeletedNotifications[account.id]).toEqual({
+        [key]: true,
+      });
+    });
+
+    test("a shifted comment can be restored and removed again", async () => {
+      const { account, second, comment, key } = await watchShiftedComment();
+      await accountsDatabase.addAccountDeletedNotification(account.id, key);
+      const update = comment.listeners("update")[0];
+      await update({ ...second, removed: false, updatedAt: 40 });
+      await update({ ...second, removed: true, updatedAt: 50 });
+
+      const expected = {
+        cid: second.cid,
+        moderationNotifications: { commentRemoved: { timestamp: 50, markedAsRead: false } },
+      };
+      expect(await accountsDatabase.getAccountComments(account.id)).toMatchObject([expected]);
+      expect(accountsStore.getState().accountsComments[account.id][1]).toMatchObject(expected);
+      expect(await accountsDatabase.getAccountDeletedNotifications(account.id)).toEqual({});
+    });
+
+    test("a deleted comment cannot be updated or dismissed through a reused slot", async () => {
+      const { account, second, comment, moderationNotifications, replies } =
+        await watchShiftedComment();
+      await accountsDatabase.deleteAccountComment(account.id, 0, second);
+      await accountsDatabase.addAccountComment(account.id, { ...second, cid: "unrelated" });
+      await accountsActionsInternal.markNotificationAsRead(
+        account,
+        second.cid,
+        "commentRemoved",
+        30,
+      );
+      await accountsActionsInternal.deleteNotification(account, second.cid, "commentRemoved", 30);
+      await comment.listeners("update")[0]({
+        ...second,
+        depth: 0,
+        removed: false,
+        updatedAt: 40,
+        replies,
+      });
+      expect(await accountsDatabase.getAccountCommentsReplies(account.id)).toHaveProperty(
+        "new-reply",
+      );
+      expect(await accountsDatabase.getAccountComments(account.id)).toMatchObject([
+        { cid: "unrelated", removed: true, moderationNotifications },
+      ]);
+      expect(await accountsDatabase.getAccountDeletedNotifications(account.id)).toEqual({});
+    });
+
+    test.each([15, 35])(
+      "an update at %s cannot undo a later restore or hide the next removal",
+      async (updatedAt) => {
+        const { account, key, latest, saveInOtherTab, removeAgain } = await watchRestoredComment();
+        await saveInOtherTab();
+        await accountsDatabase.addAccountDeletedNotification(account.id, key);
+        const [stored] = await accountsDatabase.getAccountComments(account.id);
+        const restored = { removed: false, updatedAt: 40 };
+        await accountsDatabase.addAccountComment(account.id, { ...stored, ...restored }, 0);
+
+        // An update after the removal at 30 can still predate its restore.
+        await removeAgain(updatedAt);
+        expect(await getModerationNotifications(account.id)).toEqual({ commentRemoved: latest });
+        expect((await accountsDatabase.getAccountComments(account.id))[0]).toMatchObject(restored);
+        expect(accountsStore.getState().accountsComments[account.id][0]).toMatchObject(restored);
+        expect(accountsStore.getState().accountsDeletedNotifications[account.id]).toEqual({
+          [key]: true,
+        });
+
+        await removeAgain(50);
+        expect(await getModerationNotifications(account.id)).toEqual({
+          commentRemoved: { ...latest, timestamp: 50 },
+        });
+        expect(await accountsDatabase.getAccountDeletedNotifications(account.id)).toEqual({});
+        expect(accountsStore.getState().accountsDeletedNotifications[account.id]).toEqual({});
+      },
+    );
 
     test("markNotificationsAsRead and deleteAllNotifications include moderation notifications", async () => {
       const { account } = await addStoredComment("cid-all", {

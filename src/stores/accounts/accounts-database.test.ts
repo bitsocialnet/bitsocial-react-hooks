@@ -2263,6 +2263,57 @@ describe("accounts-database", () => {
       }
     });
 
+    test("a dismissal can find a larger shift but ignores leftover rows beyond length", async () => {
+      const id = "shifted-dismissal";
+      const moderationNotifications = { commentRemoved: { timestamp: 30, markedAsRead: false } };
+      await accountsDatabase.addAccountComment(id, { cid: "kept", moderationNotifications });
+      const comments = createPerAccountDatabase("accountComments", id);
+      await comments.setItem("2", { cid: "deleted", moderationNotifications });
+
+      await accountsDatabase.deleteModerationNotification(id, 2, "deleted", "commentRemoved", 30);
+      await accountsDatabase.deleteModerationNotification(id, 2, "kept", "commentRemoved", 30);
+      expect(await accountsDatabase.getAccountDeletedNotifications(id)).toEqual({
+        "commentRemoved:kept": true,
+      });
+    });
+
+    test("a failed marker removal keeps the old event and dismissal retryable", async () => {
+      const id = "removal-retry";
+      const cid = "post";
+      const key = "commentRemoved:" + cid;
+      const markers = createPerAccountDatabase("accountDeletedNotifications", id);
+      const create = vi.spyOn(localForage, "createInstance").mockReturnValueOnce(markers);
+      try {
+        await accountsDatabase.addAccountDeletedNotification(id, key);
+      } finally {
+        create.mockRestore();
+      }
+      const previous = {
+        cid,
+        removed: false,
+        moderationNotifications: {
+          commentRemoved: { timestamp: 10, markedAsRead: false },
+        },
+      };
+      const latest = {
+        cid,
+        removed: true,
+        updatedAt: 30,
+        moderationNotifications: {
+          commentRemoved: { timestamp: 30, markedAsRead: false },
+        },
+      };
+      await accountsDatabase.addAccountComment(id, previous);
+      vi.spyOn(markers, "removeItem").mockRejectedValueOnce(Error("storage failure"));
+      const update = () => accountsDatabase.addAccountComment(id, latest, 0, cid);
+      await expect(update()).rejects.toThrow("storage failure");
+      expect((await accountsDatabase.getAccountComments(id))[0]).toMatchObject(previous);
+      expect(await accountsDatabase.isAccountNotificationDeleted(id, key)).toBe(true);
+      await update();
+      expect((await accountsDatabase.getAccountComments(id))[0]).toMatchObject(latest);
+      expect(await accountsDatabase.isAccountNotificationDeleted(id, key)).toBe(false);
+    });
+
     test("addAccountComment asserts accountCommentIndex < length", async () => {
       const acc = makeAccount({ id: "edit-assert", name: "EditAssert" });
       await accountsDatabase.addAccount(acc);
