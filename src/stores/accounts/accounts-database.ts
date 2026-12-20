@@ -1440,19 +1440,11 @@ const addAccountCommentReply = async (
   const database = getAccountCommentsRepliesDatabase(accountId);
   // A watcher owns the reply payload, a user action owns the read flag. Neither tab's
   // snapshot is authoritative for the other field. Use the live row on cache misses.
-  const write = () =>
-    database.updateItem(reply.cid, (current: AccountCommentReply | null) => {
-      if (!current || change === "replace") return utils.clone(reply);
-      if (change === "read") return { ...current, markedAsRead: reply.markedAsRead };
-      return { ...utils.clone(reply), markedAsRead: current.markedAsRead === true };
-    });
-  if (typeof navigator !== "undefined" && navigator.locks?.request) {
-    return navigator.locks.request(
-      getPerAccountDatabaseName("accountCommentsReplies", accountId),
-      write,
-    );
-  }
-  return write();
+  return database.updateItem(reply.cid, (current: AccountCommentReply | null) => {
+    if (!current || change === "replace") return utils.clone(reply);
+    if (change === "read") return { ...current, markedAsRead: reply.markedAsRead };
+    return { ...utils.clone(reply), markedAsRead: current.markedAsRead === true };
+  });
 };
 
 const removeAccountCommentReply = async (accountId: string, replyCid: string) => {
