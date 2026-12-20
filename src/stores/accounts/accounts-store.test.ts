@@ -123,6 +123,113 @@ describe("accounts-store", () => {
     });
   });
 
+  describe("active account selection", () => {
+    beforeEach(async () => {
+      await testUtils.resetDatabasesAndStores();
+    });
+
+    test("switching to an account during its removal cannot leave it active", async () => {
+      const { activeAccountId, accountsActions } = accountsStore.getState();
+      await accountsActions.createAccount("Leaving");
+      const records = accountsDatabase.accountsDatabase;
+      const remove = records.removeItem.bind(records);
+      const unlisted = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      // Removal has already checked the active id, but the store still lists both accounts.
+      const removal = vi.spyOn(records, "removeItem").mockImplementationOnce(async (id) => {
+        unlisted.resolve();
+        await release.promise;
+        return remove(id);
+      });
+      try {
+        const deleting = accountsActions.deleteAccount("Leaving");
+        await unlisted.promise;
+        const selecting = accountsActions.setActiveAccount("Leaving");
+        release.resolve();
+        const [result] = await Promise.allSettled([selecting]);
+        await deleting;
+
+        expect(accountsStore.getState().activeAccountId).toBe(activeAccountId);
+        expect(await accountsDatabase.accountsMetadataDatabase.getItem("activeAccountId")).toBe(
+          activeAccountId,
+        );
+        expect(result.status).toBe("rejected");
+      } finally {
+        release.resolve();
+        removal.mockRestore();
+      }
+    });
+
+    test("rejects an unknown name without clearing the active account", async () => {
+      const { activeAccountId, accountsActions } = accountsStore.getState();
+      await expect(accountsActions.setActiveAccount("Nobody")).rejects.toThrow();
+      expect(accountsStore.getState().activeAccountId).toBe(activeAccountId);
+      expect(await accountsDatabase.accountsMetadataDatabase.getItem("activeAccountId")).toBe(
+        activeAccountId,
+      );
+    });
+
+    test("does not select an account another tab is unlisting", async () => {
+      const { default: other } = await import("./accounts-database?second-tab");
+      expect(other).not.toBe(accountsDatabase);
+      const { activeAccountId, accountsActions } = accountsStore.getState();
+      await accountsActions.createAccount("Leaving");
+      const { accounts, accountNamesToAccountIds } = accountsStore.getState();
+      const unlisting = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const waiting = Promise.withResolvers<void>();
+      const locks = new Map<string, Promise<unknown>>();
+      const request = (key: string, run: () => Promise<unknown>) => {
+        const previous = locks.get(key);
+        if (previous) waiting.resolve();
+        const next = (previous ?? Promise.resolve()).then(run);
+        locks.set(key, next);
+        return next;
+      };
+      const metadata = other.accountsMetadataDatabase;
+      await metadata.ready();
+      const write = metadata.setItem.bind(metadata);
+      // Hold the deleting tab between checking the active id and unlisting the account.
+      const spy = vi.spyOn(metadata, "setItem").mockImplementation(async (key, value) => {
+        if (key === "accountIds") {
+          unlisting.resolve();
+          await resume.promise;
+        }
+        return write(key, value);
+      });
+      vi.stubGlobal("navigator", { locks: { request } });
+      try {
+        const deleting = other.removeAccount(accounts[accountNamesToAccountIds.Leaving]);
+        await unlisting.promise;
+        const selecting = Promise.allSettled([accountsActions.setActiveAccount("Leaving")]);
+        await Promise.race([selecting, waiting.promise]);
+        resume.resolve();
+        await deleting;
+        const [result] = await selecting;
+        expect(await metadata.getItem("activeAccountId")).toBe(activeAccountId);
+        expect(accountsStore.getState().activeAccountId).toBe(activeAccountId);
+        expect(result.status).toBe("rejected");
+      } finally {
+        resume.resolve();
+        spy.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    });
+
+    test.each([null, "deleted-id"])(
+      "repairs active id %s on reload even when every listed record exists",
+      async (invalidId) => {
+        const { activeAccountId, accountsActions } = accountsStore.getState();
+        await accountsActions.createAccount("Second");
+        const metadata = accountsDatabase.accountsMetadataDatabase;
+        await metadata.setItem("activeAccountId", invalidId);
+        await resetAccountsStore();
+        expect(accountsStore.getState().activeAccountId).toBe(activeAccountId);
+        expect(await metadata.getItem("activeAccountId")).toBe(activeAccountId);
+      },
+    );
+  });
+
   describe("init with a listed account whose record is missing", () => {
     test("unlists the missing account instead of failing to initialize", async () => {
       await testUtils.resetDatabasesAndStores();

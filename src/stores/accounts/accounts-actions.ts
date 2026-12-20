@@ -900,11 +900,15 @@ export const deleteAccount = async (accountName?: string) => {
 };
 
 export const setActiveAccount = async (accountName: string) => {
-  const { accountNamesToAccountIds } = accountsStore.getState();
+  const { accounts, accountNamesToAccountIds } = accountsStore.getState();
   assert(accountNamesToAccountIds, `can't use accountsStore.accountActions before initialized`);
   validator.validateAccountsActionsSetActiveAccountArguments(accountName);
   const accountId = accountNamesToAccountIds[accountName];
-  await accountsDatabase.accountsMetadataDatabase.setItem("activeAccountId", accountId);
+  assert(
+    accounts[accountId]?.id && !deletingAccountIds.has(accountId),
+    `cannot activate unavailable account '${accountName}'`,
+  );
+  await accountsDatabase.setActiveAccountId(accountId);
   log("accountsActions.setActiveAccount", { accountName, accountId });
   accountsStore.setState({ activeAccountId: accountId });
 };
