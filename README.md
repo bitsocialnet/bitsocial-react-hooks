@@ -63,6 +63,8 @@ Use `useAccount()?.karmaByCommunity?.[address]` for a breakdown of votes on loca
 
 `useCommentMedia({ comment })` classifies the primary link and reads the thumbnail without fetching it. `useReplies` can show validated inbox replies before a page arrives. An empty nested list accepts its first replies automatically and buffers later arrivals. See the [comments reference](docs/reference.md#comments-hooks) for streaming options and optimistic edit metadata.
 
+Use [`retryFailedComment`](docs/reference.md#retry-a-failed-comment) from `usePublishComment` to retry a failed post or reply in place. Pass the row from the account hook and keep its original publish options.
+
 ## Built-in Ethereum wallets
 
 New accounts derive a separate Ethereum key. Existing built-in wallets keep their address so passes stay usable. **Upgrading changes the result of the private-key helper.** Use [the account-aware wallet APIs](docs/reference.md#built-in-ethereum-wallets) for existing accounts. Never import a PKC signer seed into a wallet.

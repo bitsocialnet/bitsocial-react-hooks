@@ -5597,8 +5597,9 @@ describe("accounts-actions", () => {
           }
           markCidSaveStarted();
           await cidSaveReleased;
-          await originalAddAccountComment(...args);
+          const stored = await originalAddAccountComment(...args);
           markCidSaved();
+          return stored;
         });
       const deleteAccountComment = vi
         .spyOn(accountsDatabase, "deleteAccountComment")

@@ -144,6 +144,7 @@ const getPublishEditCallOptions = (
 import type {
   UseSubscribeOptions,
   UseSubscribeResult,
+  AccountComment,
   UsePublishCommentOptions,
   UsePublishCommentResult,
   UseBlockOptions,
@@ -386,7 +387,12 @@ export function usePublishComment(options?: UsePublishCommentOptions): UsePublis
       setPublishingState,
     );
 
-  const publishComment = async () => {
+  const retrying = useRef<string | undefined>(undefined);
+  const submit = async (retry?: { failed: AccountComment }) => {
+    // Repeated clicks must not replace the first request's challenge and abandon handlers.
+    const attemptId = retry?.failed?.publishAttemptId;
+    if (attemptId && retrying.current === attemptId) return;
+    retrying.current = attemptId;
     const requestId = publishRequestIdRef.current + 1;
     publishRequestIdRef.current = requestId;
     activePublishRequestIdRef.current = requestId;
@@ -439,7 +445,12 @@ export function usePublishComment(options?: UsePublishCommentOptions): UsePublis
         if (abandoned) return;
         if (updatesHookState()) {
           setErrors((errors) => [...errors, error]);
-          setFailedStateOnFinalError(setPublishingState, publishFailedRef, info);
+          if (retry && info?.final) {
+            publishFailedRef.current = true;
+            setPublishingState((state) => (state === "unconfirmed" ? state : "failed"));
+          } else {
+            setFailedStateOnFinalError(setPublishingState, publishFailedRef, info);
+          }
         }
         (originalOnError ?? noop)(error, comment, info);
       },
@@ -495,12 +506,21 @@ export function usePublishComment(options?: UsePublishCommentOptions): UsePublis
       ),
     };
     try {
-      await accountsActions.publishComment(activePublishCommentOptions, accountName);
+      if (retry) {
+        await accountsActions.retryFailedComment(
+          retry.failed,
+          activePublishCommentOptions,
+          accountName,
+        );
+      } else {
+        await accountsActions.publishComment(activePublishCommentOptions, accountName);
+      }
       settled = true;
       // the comment was deleted before the store reported it, so there is nothing left to abandon
       resolveDeferredAbandon();
     } catch (e: any) {
       settled = true;
+      if (publishRequestIdRef.current === requestId) retrying.current = undefined;
       resolveDeferredAbandon();
       try {
         if (!mountedRef.current && isActive()) {
@@ -540,7 +560,8 @@ export function usePublishComment(options?: UsePublishCommentOptions): UsePublis
       index,
       challenge,
       challengeVerification,
-      publishComment,
+      publishComment: () => submit(),
+      retryFailedComment: (failed: AccountComment) => submit({ failed }),
       abandonPublish,
       publishChallengeAnswers: publishChallengeAnswers || publishChallengeAnswersNotReady,
       state: publishingState || initialState,
