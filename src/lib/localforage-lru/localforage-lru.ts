@@ -61,22 +61,31 @@ function createLocalForageInstance(localForageLruOptions: any): any {
   }
   type Generation = Awaited<ReturnType<typeof loadGeneration>>;
 
+  async function loadWritableGeneration() {
+    const cache = await loadGeneration();
+    if (cache.count < size) return cache;
+    // The last write filled its database but clearing or marking the next
+    // one failed. Finish that rotation before admitting any more rows.
+    await rotateIfFull(cache, true);
+    return loadGeneration();
+  }
+
   async function readRow<T>(key: string) {
-    const [cache, a, b] = await Promise.all([
-      loadGeneration(),
-      first.getItem<T>(key),
-      second.getItem<T>(key),
+    const cache = await loadWritableGeneration();
+    const [active, previous] = await Promise.all([
+      cache.active.getItem<T>(key),
+      cache.previous.getItem<T>(key),
     ]);
-    const [active, previous] = cache.active === first ? [a, b] : [b, a];
     return { cache, active, previous };
   }
 
-  async function rotateIfFull(cache: Generation) {
+  async function rotateIfFull(cache: Generation, recovering = false) {
     if (cache.count + 1 < size) return;
     await cache.previous.clear();
     try {
       await cache.previous.setItem(activeGenerationKey, cache.generation + 1);
     } catch (error: any) {
+      if (recovering) throw error;
       console.error("localforageLru updateDatabases setItem active generation error", {
         error,
         errorMessage: error?.message,
@@ -115,7 +124,9 @@ function createLocalForageInstance(localForageLruOptions: any): any {
         async () => {
           const [a, b] = await Promise.all([first.getItem(key), second.getItem(key)]);
           if (a == null && b == null) return;
-          return (await loadGeneration()).active === first ? a : b;
+          const cache = await loadGeneration();
+          if (cache.count >= size) return null; // finish the rotation under an exclusive lock
+          return cache.active === first ? a : b;
         },
         true,
       );
@@ -143,7 +154,7 @@ function createLocalForageInstance(localForageLruOptions: any): any {
     },
     setItem: function (key: string, value: any) {
       return withCacheLock(name, async () => {
-        const cache = await loadGeneration();
+        const cache = await loadWritableGeneration();
         if ((await cache.active.getItem(key)) == null) return insert(cache, key, value);
         try {
           await cache.active.setItem(key, value);
@@ -161,10 +172,14 @@ function createLocalForageInstance(localForageLruOptions: any): any {
     removeItem: function (key: string) {
       return withCacheLock(name, async () => {
         const cache = await loadGeneration();
-        // A deletion can reverse the count heuristic for an unmarked legacy cache.
-        if (cache.unmarkedPrevious) await cache.active.setItem(activeGenerationKey, 1);
-        await first.removeItem(key);
-        await second.removeItem(key);
+        try {
+          await cleanBoth(first.removeItem(key), second.removeItem(key));
+        } finally {
+          // Pin the generation inferred before deletion changed the counts, but
+          // let both removals free space before allocating a missing marker.
+          if (cache.count >= size) await rotateIfFull(cache, true);
+          else if (cache.unmarkedPrevious) await cache.active.setItem(activeGenerationKey, 1);
+        }
       });
     },
     clear: function () {
@@ -200,11 +215,15 @@ function createLocalForageInstance(localForageLruOptions: any): any {
   };
 }
 
+// Keep the lock until both stores settle, even when one operation rejects.
+async function cleanBoth(first: Promise<void>, second: Promise<void>) {
+  const results = await Promise.allSettled([first, second]);
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
+}
+
 function clearDatabases(name: string, first: LocalForage, second: LocalForage) {
-  return withCacheLock(name, async () => {
-    await first.clear();
-    await second.clear();
-  });
+  return withCacheLock(name, () => cleanBoth(first.clear(), second.clear()));
 }
 
 export const instances: any = {};

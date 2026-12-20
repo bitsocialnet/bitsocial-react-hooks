@@ -169,6 +169,20 @@ describe("localForageLru", () => {
     return localForageLru.createInstance({ name, size });
   };
 
+  const openWithStores = (name: string, size: number) => {
+    const first = localForage.createInstance({ name });
+    const second = localForage.createInstance({ name: name + "2" });
+    const create = vi
+      .spyOn(localForage, "createInstance")
+      .mockReturnValueOnce(first)
+      .mockReturnValueOnce(second);
+    try {
+      return { db: reopen(name, size), first, second };
+    } finally {
+      create.mockRestore();
+    }
+  };
+
   test.each([2, 1000])(
     "a stale writer preserves a just-rotated generation at size %i",
     async (size) => {
@@ -226,13 +240,18 @@ describe("localForageLru", () => {
 
   test("removing a legacy row preserves the active database before and after reload", async () => {
     const name = getNewTestDbName();
-    const previous = localForage.createInstance({ name });
-    await previous.setItem("key", "old");
-    await previous.setItem("one", true);
-    await previous.setItem("two", true);
-    await localForage.createInstance({ name: name + "2" }).setItem("key", "new");
+    const { db, first, second } = openWithStores(name, 3);
+    await first.setItem("key", "old");
+    await first.setItem("one", true);
+    await first.setItem("two", true);
+    await second.setItem("key", "new");
 
-    const db = reopen(name, 3);
+    // A full legacy cache cannot allocate a generation marker until deletion frees space.
+    const save = second.setItem.bind(second);
+    vi.spyOn(second, "setItem").mockImplementationOnce(async (key, value) => {
+      if (await first.getItem("one")) throw Error("quota exceeded");
+      return save(key, value);
+    });
     expect(await db.getItem("key")).toBe("new");
     await db.removeItem("one");
     expect(await db.getItem("key")).toBe("new");
@@ -252,6 +271,57 @@ describe("localForageLru", () => {
       expect((await db.keys()).sort()).toEqual(["c", "d"]);
     },
   );
+
+  test.each(["clear", "removeItem"] as const)(
+    "%s still cleans the second database when the first rejects",
+    async (method) => {
+      const { db, first, second } = openWithStores(getNewTestDbName(), 2);
+      await first.setItem("key", true);
+      await second.setItem("key", true);
+      const failure = Error("first store unavailable");
+      vi.spyOn(first, method).mockRejectedValueOnce(failure);
+      await expect(method === "clear" ? db.clear() : db.removeItem("key")).rejects.toBe(failure);
+      expect(await second.getItem("key")).toBeNull();
+    },
+  );
+
+  test.each(["setItem", "updateItem", "getItem", "removeItem"])(
+    "%s recovers a missed rotation before writing to the next generation",
+    async (method) => {
+      const name = getNewTestDbName();
+      const { db, second } = openWithStores(name, 2);
+      for (const key of "abcde") await db.setItem(key, true);
+      vi.spyOn(second, "setItem").mockRejectedValueOnce(Error("failed marker"));
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      try {
+        await db.setItem("f", true);
+      } finally {
+        log.mockRestore();
+      }
+
+      const next = reopen(name, 2);
+      if (method === "removeItem") await next.removeItem("e");
+      if (method === "setItem" || method === "removeItem") await next.setItem("g", true);
+      if (method === "updateItem") await next.updateItem("g", () => true);
+      if (method === "getItem") expect(await next.getItem("e")).toBe(true);
+      await next.setItem("h", true);
+      expect((await next.keys()).sort()).toEqual([method === "getItem" ? "e" : "g", "h"]);
+    },
+  );
+
+  test("a failed rotation recovery cannot write another row into the full generation", async () => {
+    const { db, first, second } = openWithStores(getNewTestDbName(), 2);
+    await first.setItem("__localForageLruActiveGeneration", 2);
+    await first.setItem("e", true);
+    await first.setItem("f", true);
+    await second.ready();
+    const failure = Error("marker unavailable");
+    vi.spyOn(second, "setItem").mockRejectedValueOnce(failure);
+    await expect(db.updateItem("g", () => true)).rejects.toBe(failure);
+    expect((await db.keys()).sort()).toEqual(["e", "f"]);
+    await db.setItem("g", true);
+    expect((await db.keys()).sort()).toEqual(["e", "f", "g"]);
+  });
 
   test("overlapping inserts do not overfill one generation or evict a new entry", async () => {
     const name = getNewTestDbName();
@@ -275,14 +345,7 @@ describe("localForageLru", () => {
 
   test("a delayed promotion cannot overwrite another tab's update", async () => {
     const name = getNewTestDbName();
-    const first = localForage.createInstance({ name });
-    const second = localForage.createInstance({ name: name + "2" });
-    const create = vi
-      .spyOn(localForage, "createInstance")
-      .mockReturnValueOnce(first)
-      .mockReturnValueOnce(second);
-    const a = reopen(name, 2);
-    create.mockRestore();
+    const { db: a, second } = openWithStores(name, 2);
     await a.setItem("key", 1);
     await a.setItem("rotate", true);
     const b = reopen(name, 2);
