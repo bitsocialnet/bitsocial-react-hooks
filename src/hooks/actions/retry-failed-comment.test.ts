@@ -7,6 +7,7 @@ import store, {
   resetAccountsStore,
 } from "../../stores/accounts/accounts-store";
 import database from "../../stores/accounts/accounts-database";
+import commentsStore from "../../stores/comments";
 import { resetPublications } from "../../stores/accounts/publish-with-recovery";
 import { getAccountCommentsIndex } from "../../stores/accounts/utils";
 
@@ -297,14 +298,12 @@ test.each([
   ["nsfw", true],
   ["spoiler", true],
   ["flairs", [{ text: "warning" }]],
-  ["postCid", "thread"],
 ])("retry options cannot drop %s", async (key, value) => {
   const [row] = await seed("draft");
-  const fields = key === "postCid" ? { parentCid: "parent" } : {};
-  const original = { ...row, ...fields, [key as string]: value };
+  const original = { ...row, [key as string]: value };
   await database.addAccountComment(id, original, 0);
   store.setState({ accountsComments: { [id]: [original] } });
-  const hook = renderHook(() => usePublishComment({ ...options, ...fields }));
+  const hook = renderHook(() => usePublishComment(options));
   await act(async () => {
     await hook.result.current.retryFailedComment(original);
   });
@@ -731,4 +730,77 @@ test("closing the challenge from a rejection callback restores retryability", as
   });
   expect(onChallengeVerification).toHaveBeenCalledOnce();
   expect((await disk())[0].publishingState).toBe("failed");
+});
+
+test.each([true, false])(
+  "retry preserves a reply across a parent cache change (initially cached: %s)",
+  async (initiallyCached) => {
+    const reply = { ...options, parentCid: "parent" };
+    const original = commentsStore.getState().comments;
+    const setParent = (cached: boolean) =>
+      commentsStore.setState({
+        comments: cached
+          ? { ...original, parent: { cid: "parent", depth: 1, postCid: "thread" } }
+          : original,
+      });
+    try {
+      setParent(initiallyCached);
+      const first = renderHook(() => usePublishComment(reply));
+      await act(async () => {
+        await first.result.current.publishComment();
+        const active = publish.mock.calls[0][0];
+        active.state = "stopped";
+        active.publishingState = "failed";
+        active.emit("error", Error("rejected"));
+        await disk();
+      });
+      first.unmount();
+      expect((await disk())[0].postCid).toBe(initiallyCached ? "thread" : undefined);
+      setParent(!initiallyCached);
+      await resetAccountsStore();
+      vi.spyOn(store.getState().accounts[id].pkc, "createComment").mockImplementation(create);
+      const retry = renderHook(() =>
+        usePublishComment({ ...reply, onBeforeRepublish: (next) => next }),
+      );
+      await act(async () => {
+        await retry.result.current.retryFailedComment(history()[0]);
+      });
+      expect(retry.result.current.error).toBeUndefined();
+      expect(publish).toHaveBeenCalledTimes(2);
+      expect(create.mock.lastCall![0].postCid).toBeUndefined();
+      expect(history()[0].postCid).toBe("thread");
+      expect((await disk())[0].postCid).toBe("thread");
+      setParent(false);
+      const republished = Promise.withResolvers<void>();
+      publish.mockImplementationOnce(() => republished.resolve());
+      await act(async () => {
+        const active = publish.mock.calls[1][0];
+        active.emit("challenge", { challenges: { 0: { challenge: "prompt" } } });
+        await active.publishChallengeAnswers({ "0": "incorrect" });
+        active.emit("challengeverification", { challengeSuccess: false });
+        await republished.promise;
+      });
+      expect(publish).toHaveBeenCalledTimes(3);
+      expect(create.mock.lastCall![0].postCid).toBeUndefined();
+      expect((await disk())[0].postCid).toBe("thread");
+    } finally {
+      commentsStore.setState({ comments: original });
+    }
+  },
+);
+
+test.each([
+  { parentCid: "other", postCid: "thread" },
+  { parentCid: "parent", postCid: "other" },
+])("retry rejects a changed reply target $parentCid / $postCid", async (reply) => {
+  const [row] = await seed("draft");
+  const original = { ...row, parentCid: "parent", postCid: "thread" };
+  await database.addAccountComment(id, original, 0);
+  store.setState({ accountsComments: { [id]: [original] } });
+  const hook = renderHook(() => usePublishComment({ ...options, ...reply }));
+  await act(async () => {
+    await hook.result.current.retryFailedComment(original);
+  });
+  expect(publish).not.toHaveBeenCalled();
+  expect(await disk()).toEqual([original]);
 });

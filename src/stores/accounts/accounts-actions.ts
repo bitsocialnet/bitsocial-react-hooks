@@ -1947,11 +1947,14 @@ const preparingRetries = new Set<string>();
 
 // Identity comes from the persisted attempt. Separately check that refreshed
 // timestamps and proofs haven't changed what the user is retrying.
-const validateRetryDraft = (failed: AccountComment, next: AccountComment) => {
+const preserveRetryDraft = (
+  failed: AccountComment,
+  next: AccountComment,
+  publishedPostCid?: string,
+) => {
   const fields = [
     "communityAddress",
     "parentCid",
-    "postCid",
     "content",
     "title",
     "link",
@@ -1964,10 +1967,14 @@ const validateRetryDraft = (failed: AccountComment, next: AccountComment) => {
   ];
   if (
     fields.some((key) => !isEqual(failed[key], next[key])) ||
+    (publishedPostCid !== undefined && publishedPostCid !== failed.postCid) ||
     getStoredAuthorKey(failed.author) !== getStoredAuthorKey(next.author)
   ) {
     throw Error("Retry must preserve the original draft and signer");
   }
+  // Unlike a caller-supplied postCid, the root inferred from a cached parent
+  // is local metadata. Keep it across reloads without adding it to the publication.
+  return failed.postCid ? { ...next, postCid: failed.postCid } : next;
 };
 
 const failedAttempt = (accountId: string, attemptId: string) => {
@@ -2277,7 +2284,11 @@ const publishCommentForAccount = async (
     );
     try {
       if (failed) {
-        validateRetryDraft(failed, createdAccountComment);
+        createdAccountComment = preserveRetryDraft(
+          failed,
+          createdAccountComment,
+          createCommentOptions.postCid,
+        );
       } else {
         notifyPendingComment(accountCommentIndex, createdAccountComment);
       }
@@ -2441,8 +2452,9 @@ const publishCommentForAccount = async (
       validatedComment.author,
       createdAccountComment.index,
     );
-    if (retryAttemptId) validateRetryDraft(createdAccountComment, next);
-    createdAccountComment = next;
+    createdAccountComment = retryAttemptId
+      ? preserveRetryDraft(createdAccountComment, next, nextCreateCommentOptions.postCid)
+      : next;
     return true;
   };
   // Preparation can fail before the first exchange or between attempts.
