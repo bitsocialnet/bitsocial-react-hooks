@@ -22,7 +22,7 @@ import isEqual from "../../lib/is-equal.js";
 import localForageLru from "../../lib/localforage-lru/index.js";
 import utils from "../../lib/utils/index.js";
 import { getDefaultChainProviders, getDefaultPkcOptions, overwritePkcOptions, } from "./account-generator.js";
-import { getAccountsEditsSummary, isSameAccountComment, sanitizeStoredAccountComment, } from "./utils.js";
+import { getAccountsEditsSummary, getModerationNotificationKey, moderationNotificationTypes, isSameAccountComment, sanitizeStoredAccountComment, } from "./utils.js";
 import { getPkcClientOptions, normalizeAccountProtocolConfig, withProtocolAliases, } from "../../lib/pkc-compat.js";
 import Logger from "@pkcprotocol/pkc-logger";
 const log = Logger({ namespace: "bitsocial-react-hooks:accounts:stores" });
@@ -667,6 +667,20 @@ const mergeSyncSettings = (accountId, seed, remote) => queueAccountsMetadataMuta
         throw Error("Account unavailable for sync");
     return mergeSyncMetadata(account, remote);
 }));
+// Selection must check membership and write the active id together. A deleting tab may
+// already have checked which account was active while another tab still lists its target.
+const queueAccountSelectionMutation = (mutation) => queueAccountsMetadataMutation(() => {
+    var _a;
+    if (typeof navigator !== "undefined" && ((_a = navigator.locks) === null || _a === void 0 ? void 0 : _a.request)) {
+        return navigator.locks.request(getAccountsDatabaseName("accountsMetadata"), mutation);
+    }
+    return mutation();
+});
+const setActiveAccountId = (accountId) => queueAccountSelectionMutation(() => __awaiter(void 0, void 0, void 0, function* () {
+    const accountIds = yield accountsMetadataDatabase.getItem("accountIds");
+    assert(accountIds === null || accountIds === void 0 ? void 0 : accountIds.includes(accountId), `cannot activate unlisted account '${accountId}'`);
+    yield accountsMetadataDatabase.setItem("activeAccountId", accountId);
+}));
 const removeAccountUnqueued = (account) => __awaiter(void 0, void 0, void 0, function* () {
     assert((account === null || account === void 0 ? void 0 : account.id) && typeof (account === null || account === void 0 ? void 0 : account.id) === "string", `accountsDatabase.removeAccount invalid account.id '${account.id}'`);
     // unlist the account before deleting its record: if the tab closes in between, a record nothing
@@ -708,30 +722,30 @@ const removeAccountUnqueued = (account) => __awaiter(void 0, void 0, void 0, fun
 });
 // Delete-comment operations hold the comment lock while writing their tombstones.
 // Acquire locks in the same order before clearing the entire account.
-const removeAccount = (account) => queueAccountCommentsMutation(account === null || account === void 0 ? void 0 : account.id, () => queueAccountsMetadataMutation(() => removeAccountUnqueued(account)));
+const removeAccount = (account) => queueAccountCommentsMutation(account === null || account === void 0 ? void 0 : account.id, () => queueAccountSelectionMutation(() => removeAccountUnqueued(account)));
 // Returns the listed account ids after unlisting the ones without a record and dropping the names
 // of unlisted accounts. Earlier versions could leave a listed id without a record (a tab closed
 // during removeAccount, or interleaved account writes), and getAccounts throws on it, which kept the
 // accounts store from initializing on every load. A tab closed during removeAccount after it
 // unlisted the account leaves the name mapped to the still stored record, which addAccount would
 // keep rejecting as a duplicate name.
-const repairAccountsMetadata = () => queueAccountsMetadataMutation(() => __awaiter(void 0, void 0, void 0, function* () {
+const repairAccountsMetadata = () => queueAccountSelectionMutation(() => __awaiter(void 0, void 0, void 0, function* () {
     const accountIds = (yield accountsMetadataDatabase.getItem("accountIds")) || [];
     const storedAccounts = yield Promise.all(accountIds.map((accountId) => accountsDatabase.getItem(accountId)));
     const listedAccountIds = accountIds.filter((_accountId, index) => storedAccounts[index]);
+    // A switch racing removal could leave only the active id stale, with every listed row intact.
+    const activeAccountId = yield accountsMetadataDatabase.getItem("activeAccountId");
+    if (listedAccountIds.length &&
+        (!activeAccountId || !listedAccountIds.includes(activeAccountId))) {
+        yield accountsMetadataDatabase.setItem("activeAccountId", listedAccountIds[0]);
+    }
+    else if (!listedAccountIds.length && activeAccountId) {
+        yield accountsMetadataDatabase.removeItem("activeAccountId");
+    }
     if (listedAccountIds.length !== accountIds.length) {
         log.error("accountsDatabase unlisting account ids without a record", {
             accountIds: accountIds.filter((accountId) => !listedAccountIds.includes(accountId)),
         });
-        const activeAccountId = yield accountsMetadataDatabase.getItem("activeAccountId");
-        if (!activeAccountId || !listedAccountIds.includes(activeAccountId)) {
-            if (listedAccountIds.length) {
-                yield accountsMetadataDatabase.setItem("activeAccountId", listedAccountIds[0]);
-            }
-            else {
-                yield accountsMetadataDatabase.removeItem("activeAccountId");
-            }
-        }
         yield accountsMetadataDatabase.setItem("accountIds", listedAccountIds);
     }
     const accountNamesToAccountIds = yield accountsMetadataDatabase.getItem("accountNamesToAccountIds");
@@ -869,26 +883,87 @@ const deleteAccountCommentUnqueued = (accountId, accountCommentIndex, expected, 
     yield Promise.all(promises);
 });
 const deleteAccountComment = (accountId, accountCommentIndex, expected, pendingWrite) => queueAccountCommentsMutation(accountId, () => deleteAccountCommentUnqueued(accountId, accountCommentIndex, expected, pendingWrite));
-const addAccountCommentUnqueued = (accountId, comment, accountCommentIndex, watchedCid) => __awaiter(void 0, void 0, void 0, function* () {
+// Under the comments lock, verify the CID even if the row still exists. One
+// deletion in another tab shifts later rows back one slot. Scan only on a miss.
+const findStoredAccountComment = (database, index, cid, storedLength) => __awaiter(void 0, void 0, void 0, function* () {
     var _a;
+    const length = (_a = storedLength !== null && storedLength !== void 0 ? storedLength : (yield database.getItem("length"))) !== null && _a !== void 0 ? _a : 0;
+    for (const candidate of [index, index - 1]) {
+        if (candidate < 0 || candidate >= length)
+            continue;
+        const comment = yield database.getItem(String(candidate));
+        if ((comment === null || comment === void 0 ? void 0 : comment.cid) === cid)
+            return { index: candidate, comment };
+    }
+    return database.iterate((comment, key) => {
+        if ((comment === null || comment === void 0 ? void 0 : comment.cid) !== cid)
+            return;
+        const candidate = Number(key);
+        if (Number.isInteger(candidate) && candidate >= 0 && candidate < length) {
+            return { index: candidate, comment };
+        }
+    });
+});
+const addAccountCommentUnqueued = (accountId, comment, accountCommentIndex, watchedCid, deriveModeration) => __awaiter(void 0, void 0, void 0, function* () {
+    var _a, _b;
     const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
     yield ensureAccountCommentsDatabaseLayout(accountId);
     const length = (yield accountCommentsDatabase.getItem("length")) || 0;
     comment = sanitizeStoredAccountComment(comment);
     if (typeof accountCommentIndex === "number") {
-        if (watchedCid &&
-            ((_a = (yield accountCommentsDatabase.getItem(String(accountCommentIndex)))) === null || _a === void 0 ? void 0 : _a.cid) !== watchedCid)
+        const stored = watchedCid
+            ? yield findStoredAccountComment(accountCommentsDatabase, accountCommentIndex, watchedCid, length)
+            : {
+                index: accountCommentIndex,
+                comment: yield accountCommentsDatabase.getItem(String(accountCommentIndex)),
+            };
+        if (!stored)
             return;
+        accountCommentIndex = stored.index;
+        const storedComment = stored.comment;
         assert(accountCommentIndex < length, `addAccountComment cannot edit comment no comment in database at accountCommentIndex '${accountCommentIndex}'`);
-        // moderation notifications are only ever added, and a comment update computed before an
-        // earlier update's write ended has no copy of what that write stored, so keep the stored ones
-        const storedComment = yield accountCommentsDatabase.getItem(String(accountCommentIndex));
-        if ((storedComment === null || storedComment === void 0 ? void 0 : storedComment.moderationNotifications) &&
+        // A delayed vote can predate a restore even when it is newer than the last
+        // removal. Keep the newer parent as the basis for the next transition.
+        if (watchedCid &&
+            Number.isFinite(storedComment.updatedAt) &&
+            Number.isFinite(comment.updatedAt) &&
+            storedComment.updatedAt > comment.updatedAt) {
+            return storedComment;
+        }
+        // A second tab may have already seen, read or dismissed the same event. Only a
+        // later event for this type and CID supersedes that decision.
+        if (deriveModeration && storedComment) {
+            const events = deriveModeration(storedComment);
+            if (events)
+                comment = Object.assign(Object.assign({}, comment), { moderationNotifications: events });
+        }
+        else if ((storedComment === null || storedComment === void 0 ? void 0 : storedComment.moderationNotifications) &&
             comment.cid !== undefined &&
             storedComment.cid === comment.cid) {
             comment = Object.assign(Object.assign({}, comment), { moderationNotifications: Object.assign(Object.assign({}, storedComment.moderationNotifications), comment.moderationNotifications) });
         }
+        const replaced = [];
+        if (watchedCid && storedComment.moderationNotifications) {
+            for (const type of moderationNotificationTypes) {
+                const prior = storedComment.moderationNotifications[type];
+                if (prior && ((_b = (_a = comment.moderationNotifications) === null || _a === void 0 ? void 0 : _a[type]) === null || _b === void 0 ? void 0 : _b.timestamp) > prior.timestamp) {
+                    replaced.push(getModerationNotificationKey(type, watchedCid));
+                }
+            }
+        }
         yield accountCommentsDatabase.setItem(String(accountCommentIndex), comment);
+        if (replaced.length) {
+            try {
+                yield removeAccountDeletedNotifications(accountId, replaced);
+            }
+            catch (error) {
+                // Leave the previous transition retryable if its marker couldn't be cleared.
+                yield accountCommentsDatabase.setItem(String(accountCommentIndex), storedComment);
+                throw error;
+            }
+        }
+        if (watchedCid)
+            return comment;
     }
     else {
         yield writeHistoryBatch(accountCommentsDatabase, [
@@ -897,18 +972,17 @@ const addAccountCommentUnqueued = (accountId, comment, accountCommentIndex, watc
         ]);
     }
 });
-const addAccountComment = (accountId, comment, accountCommentIndex, watchedCid) => queueAccountCommentsMutation(accountId, () => addAccountCommentUnqueued(accountId, comment, accountCommentIndex, watchedCid));
+const addAccountComment = (accountId, comment, accountCommentIndex, watchedCid, deriveModeration) => queueAccountCommentsMutation(accountId, () => addAccountCommentUnqueued(accountId, comment, accountCommentIndex, watchedCid, deriveModeration));
 // marking a moderation notification read or unread changes only the comment's
 // moderationNotifications, so it is applied to the stored row in its queue turn, after the comment
 // updates written before it, instead of writing a whole comment that could be older than the row
 const updateAccountCommentModerationNotifications = (accountId, accountCommentIndex, commentCid, updateModerationNotifications) => queueAccountCommentsMutation(accountId, () => __awaiter(void 0, void 0, void 0, function* () {
     const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
     yield ensureAccountCommentsDatabaseLayout(accountId);
-    const comment = yield accountCommentsDatabase.getItem(String(accountCommentIndex));
-    if ((comment === null || comment === void 0 ? void 0 : comment.cid) !== commentCid || !comment.moderationNotifications) {
+    const stored = yield findStoredAccountComment(accountCommentsDatabase, accountCommentIndex, commentCid);
+    if (!(stored === null || stored === void 0 ? void 0 : stored.comment.moderationNotifications))
         return;
-    }
-    yield accountCommentsDatabase.setItem(String(accountCommentIndex), Object.assign(Object.assign({}, comment), { moderationNotifications: updateModerationNotifications(comment.moderationNotifications) }));
+    yield accountCommentsDatabase.setItem(String(stored.index), Object.assign(Object.assign({}, stored.comment), { moderationNotifications: updateModerationNotifications(stored.comment.moderationNotifications) }));
 }));
 const getAccountComments = (accountId) => __awaiter(void 0, void 0, void 0, function* () {
     const comments = yield getStoredAccountComments(accountId);
@@ -1024,9 +1098,22 @@ const getAccountCommentsRepliesDatabase = (accountId) => {
     }
     return accountsCommentsRepliesDatabases[accountId];
 };
-const addAccountCommentReply = (accountId, reply) => __awaiter(void 0, void 0, void 0, function* () {
-    const accountCommentsRepliesDatabase = getAccountCommentsRepliesDatabase(accountId);
-    yield accountCommentsRepliesDatabase.setItem(reply.cid, utils.clone(reply));
+const addAccountCommentReply = (accountId_1, reply_1, ...args_1) => __awaiter(void 0, [accountId_1, reply_1, ...args_1], void 0, function* (accountId, reply, change = "replace") {
+    var _a;
+    const database = getAccountCommentsRepliesDatabase(accountId);
+    // A watcher owns the reply payload, a user action owns the read flag. Neither tab's
+    // snapshot is authoritative for the other field. Use the live row on cache misses.
+    const write = () => database.updateItem(reply.cid, (current) => {
+        if (!current || change === "replace")
+            return utils.clone(reply);
+        if (change === "read")
+            return Object.assign(Object.assign({}, current), { markedAsRead: reply.markedAsRead });
+        return Object.assign(Object.assign({}, utils.clone(reply)), { markedAsRead: current.markedAsRead === true });
+    });
+    if (typeof navigator !== "undefined" && ((_a = navigator.locks) === null || _a === void 0 ? void 0 : _a.request)) {
+        return navigator.locks.request(getPerAccountDatabaseName("accountCommentsReplies", accountId), write);
+    }
+    return write();
 });
 const removeAccountCommentReply = (accountId, replyCid) => __awaiter(void 0, void 0, void 0, function* () {
     const accountCommentsRepliesDatabase = getAccountCommentsRepliesDatabase(accountId);
@@ -1075,6 +1162,18 @@ const addAccountDeletedNotification = (accountId, replyCid) => __awaiter(void 0,
     const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(accountId);
     yield accountDeletedNotificationsDatabase.setItem(replyCid, true);
 });
+// Serialize a dismissal with watcher writes across tabs. A stale tab must not
+// dismiss the next event just because its type and comment CID are the same.
+const deleteModerationNotification = (accountId, index, cid, type, timestamp) => queueAccountCommentsMutation(accountId, () => __awaiter(void 0, void 0, void 0, function* () {
+    var _a, _b;
+    yield ensureAccountCommentsDatabaseLayout(accountId);
+    const stored = yield findStoredAccountComment(getAccountCommentsDatabase(accountId), index, cid);
+    if (!stored || ((_b = (_a = stored.comment.moderationNotifications) === null || _a === void 0 ? void 0 : _a[type]) === null || _b === void 0 ? void 0 : _b.timestamp) !== timestamp)
+        return;
+    const key = getModerationNotificationKey(type, cid);
+    yield addAccountDeletedNotification(accountId, key);
+    return key;
+}));
 const removeAccountDeletedNotifications = (accountId, notificationKeys) => __awaiter(void 0, void 0, void 0, function* () {
     const accountDeletedNotificationsDatabase = getAccountDeletedNotificationsDatabase(accountId);
     yield Promise.all(notificationKeys.map((notificationKey) => accountDeletedNotificationsDatabase.removeItem(notificationKey)));
@@ -1528,6 +1627,7 @@ const database = {
     getAccountSnapshot,
     updateAccount,
     removeAccount,
+    setActiveAccountId,
     repairAccountsMetadata,
     getExportedAccountJson,
     getAccounts,
@@ -1537,6 +1637,7 @@ const database = {
     getAccountCommentsReplies,
     getAccountsCommentsReplies,
     addAccountDeletedNotification,
+    deleteModerationNotification,
     removeAccountDeletedNotifications,
     isAccountNotificationDeleted,
     getAccountDeletedNotifications,

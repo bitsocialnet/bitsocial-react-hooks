@@ -668,11 +668,13 @@ export const deleteAccount = (accountName) => __awaiter(void 0, void 0, void 0, 
     }
 });
 export const setActiveAccount = (accountName) => __awaiter(void 0, void 0, void 0, function* () {
-    const { accountNamesToAccountIds } = accountsStore.getState();
+    var _a;
+    const { accounts, accountNamesToAccountIds } = accountsStore.getState();
     assert(accountNamesToAccountIds, `can't use accountsStore.accountActions before initialized`);
     validator.validateAccountsActionsSetActiveAccountArguments(accountName);
     const accountId = accountNamesToAccountIds[accountName];
-    yield accountsDatabase.accountsMetadataDatabase.setItem("activeAccountId", accountId);
+    assert(((_a = accounts[accountId]) === null || _a === void 0 ? void 0 : _a.id) && !deletingAccountIds.has(accountId), `cannot activate unavailable account '${accountName}'`);
+    yield accountsDatabase.setActiveAccountId(accountId);
     log("accountsActions.setActiveAccount", { accountName, accountId });
     accountsStore.setState({ activeAccountId: accountId });
 });

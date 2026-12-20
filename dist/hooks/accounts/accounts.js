@@ -226,9 +226,13 @@ const assertNotificationTarget = (notification, actionName) => {
         typeof notification === "object" &&
         typeof notification.cid === "string" &&
         notification.cid.length > 0) {
-        const { cid, type } = notification;
+        const { cid, type, timestamp } = notification;
         return isModerationNotificationType(type)
-            ? { notificationCid: cid, notificationType: type }
+            ? {
+                notificationCid: cid,
+                notificationType: type,
+                timestamp: typeof timestamp === "number" ? timestamp : undefined,
+            }
             : { notificationCid: cid };
     }
     throw Error(`useNotifications.${actionName} invalid notification argument '${notification}', expected a notification object with a cid or a notification cid string`);
@@ -270,8 +274,8 @@ export function useNotifications(options) {
                 yield accountsActionsInternal.markNotificationsAsRead(account);
             }
             else {
-                const { notificationCid, notificationType } = assertNotificationTarget(notification, "markAsRead");
-                yield accountsActionsInternal.markNotificationAsRead(account, notificationCid, notificationType);
+                const { notificationCid, notificationType, timestamp } = assertNotificationTarget(notification, "markAsRead");
+                yield accountsActionsInternal.markNotificationAsRead(account, notificationCid, notificationType, timestamp);
             }
         }
         catch (e) {
@@ -285,8 +289,8 @@ export function useNotifications(options) {
             if (!account) {
                 throw Error("useNotifications cannot mark as unread, account not initialized yet");
             }
-            const { notificationCid, notificationType } = assertNotificationTarget(notification, "markAsUnread");
-            yield accountsActionsInternal.markNotificationAsUnread(account, notificationCid, notificationType);
+            const { notificationCid, notificationType, timestamp } = assertNotificationTarget(notification, "markAsUnread");
+            yield accountsActionsInternal.markNotificationAsUnread(account, notificationCid, notificationType, timestamp);
         }
         catch (e) {
             recordError(actionAccountKey, e);
@@ -299,8 +303,8 @@ export function useNotifications(options) {
             if (!account) {
                 throw Error("useNotifications cannot delete notification, account not initialized yet");
             }
-            const { notificationCid, notificationType } = assertNotificationTarget(notification, "deleteNotification");
-            yield accountsActionsInternal.deleteNotification(account, notificationCid, notificationType);
+            const { notificationCid, notificationType, timestamp } = assertNotificationTarget(notification, "deleteNotification");
+            yield accountsActionsInternal.deleteNotification(account, notificationCid, notificationType, timestamp);
         }
         catch (e) {
             recordError(actionAccountKey, e);

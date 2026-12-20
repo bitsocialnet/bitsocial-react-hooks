@@ -21,6 +21,11 @@ try {
                 setItem: function (key, value) {
                     return __awaiter(this, void 0, void 0, function* () { });
                 },
+                updateItem: function (key, update) {
+                    return __awaiter(this, void 0, void 0, function* () {
+                        return update(null);
+                    });
+                },
                 removeItem: function (key) {
                     return __awaiter(this, void 0, void 0, function* () { });
                 },

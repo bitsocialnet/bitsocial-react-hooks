@@ -1,5 +1,5 @@
 import { type SyncMetadata } from "./sync-metadata.js";
-import { Accounts, CreateCommentOptions, Account, Comment, AccountsComments, AccountCommentModerationNotifications, AccountCommentReply, AccountsCommentsReplies, AccountDeletedNotifications, AccountsDeletedNotifications, AccountEditsSummary } from "../../types.js";
+import { Accounts, CreateCommentOptions, Account, Comment, AccountsComments, AccountCommentModerationNotifications, ModerationNotificationType, AccountCommentReply, AccountsCommentsReplies, AccountDeletedNotifications, AccountsDeletedNotifications, AccountEditsSummary } from "../../types.js";
 export declare const replaceDatabaseArraysWithRollback: (replacements: {
     database: any;
     items: any[];
@@ -23,7 +23,7 @@ declare const database: {
     addAccountVote: (accountId: string, createVoteOptions: CreateCommentOptions, expectedIndex?: number) => Promise<any>;
     getAccountsComments: (accountIds: string[]) => Promise<AccountsComments>;
     getAccountComments: (accountId: string) => Promise<any[]>;
-    addAccountComment: (accountId: string, comment: CreateCommentOptions | Comment, accountCommentIndex?: number, watchedCid?: string) => Promise<void>;
+    addAccountComment: (accountId: string, comment: CreateCommentOptions | Comment, accountCommentIndex?: number, watchedCid?: string, deriveModeration?: (stored: Comment) => AccountCommentModerationNotifications | undefined) => Promise<Comment | undefined>;
     updateAccountCommentModerationNotifications: (accountId: string, accountCommentIndex: number, commentCid: string, updateModerationNotifications: (moderationNotifications: AccountCommentModerationNotifications) => AccountCommentModerationNotifications) => Promise<void>;
     deleteAccountComment: (accountId: string, accountCommentIndex: number, expected?: Comment, pendingWrite?: Comment) => Promise<void>;
     applyCommentDeletions: (accountId: string, deleted: Set<string>) => Promise<void>;
@@ -32,15 +32,17 @@ declare const database: {
     getAccountSnapshot: (account: Account) => Account;
     updateAccount: (accountId: string, update: (account: Account) => Account | undefined) => Promise<Account | null>;
     removeAccount: (account: Account) => Promise<void>;
+    setActiveAccountId: (accountId: string) => Promise<void>;
     repairAccountsMetadata: () => Promise<string[]>;
     getExportedAccountJson: (accountId: string) => Promise<string>;
     getAccounts: (accountIds: string[], reuse?: Account) => Promise<Accounts>;
     getAccount: (accountId: string, reuse?: Account) => Promise<Account>;
-    addAccountCommentReply: (accountId: string, reply: AccountCommentReply) => Promise<void>;
+    addAccountCommentReply: (accountId: string, reply: AccountCommentReply, change?: "refresh" | "read" | "replace") => Promise<AccountCommentReply>;
     removeAccountCommentReply: (accountId: string, replyCid: string) => Promise<void>;
     getAccountCommentsReplies: (accountId: string) => Promise<{}>;
     getAccountsCommentsReplies: (accountIds: string[]) => Promise<AccountsCommentsReplies>;
     addAccountDeletedNotification: (accountId: string, replyCid: string) => Promise<void>;
+    deleteModerationNotification: (accountId: string, index: number, cid: string, type: ModerationNotificationType, timestamp: number) => Promise<string | undefined>;
     removeAccountDeletedNotifications: (accountId: string, notificationKeys: string[]) => Promise<void>;
     isAccountNotificationDeleted: (accountId: string, replyCid: string) => Promise<boolean>;
     getAccountDeletedNotifications: (accountId: string) => Promise<AccountDeletedNotifications>;

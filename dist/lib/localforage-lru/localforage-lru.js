@@ -18,42 +18,44 @@ function createLocalForageInstance(localForageLruOptions) {
     const localForageOptions = Object.assign({}, localForageLruOptions);
     delete localForageOptions.size;
     let database1, database2, databaseSize, activeGeneration, initialized = false;
-    const initializationPromize = new Promise((resolve) => __awaiter(this, void 0, void 0, function* () {
-        const localForage1 = localForage.createInstance(Object.assign(Object.assign({}, localForageOptions), { name: localForageLruOptions.name }));
-        const localForage2 = localForage.createInstance(Object.assign(Object.assign({}, localForageOptions), { name: localForageLruOptions.name + "2" }));
-        const [localForage1Size, localForage2Size, localForage1Generation, localForage2Generation] = yield Promise.all([
-            localForage1.length(),
-            localForage2.length(),
-            localForage1.getItem(activeGenerationKey),
-            localForage2.getItem(activeGenerationKey),
-        ]);
-        const generation1 = typeof localForage1Generation === "number" ? localForage1Generation : -1;
-        const generation2 = typeof localForage2Generation === "number" ? localForage2Generation : -1;
-        let localForage1IsActive;
-        if (generation1 !== -1 || generation2 !== -1) {
-            localForage1IsActive = generation1 > generation2;
-        }
-        else {
-            // databases that never rotated with the generation key:
-            // largest db is always active db, unless is max size, because max sized db is always inactive
-            localForage1IsActive =
-                (localForage1Size >= localForage2Size && localForage1Size !== localForageLruOptions.size) ||
-                    localForage2Size === localForageLruOptions.size;
-        }
-        if (localForage1IsActive) {
-            database2 = localForage2;
-            database1 = localForage1;
-            databaseSize = localForage1Size - (generation1 !== -1 ? 1 : 0);
-        }
-        else {
-            database2 = localForage1;
-            database1 = localForage2;
-            databaseSize = localForage2Size - (generation2 !== -1 ? 1 : 0);
-        }
-        activeGeneration = Math.max(generation1, generation2, 0);
-        initialized = true;
-        resolve(undefined);
-    }));
+    const localForage1 = localForage.createInstance(Object.assign(Object.assign({}, localForageOptions), { name: localForageLruOptions.name }));
+    const localForage2 = localForage.createInstance(Object.assign(Object.assign({}, localForageOptions), { name: localForageLruOptions.name + "2" }));
+    function loadGeneration() {
+        return __awaiter(this, void 0, void 0, function* () {
+            const [localForage1Size, localForage2Size, localForage1Generation, localForage2Generation] = yield Promise.all([
+                localForage1.length(),
+                localForage2.length(),
+                localForage1.getItem(activeGenerationKey),
+                localForage2.getItem(activeGenerationKey),
+            ]);
+            const generation1 = typeof localForage1Generation === "number" ? localForage1Generation : -1;
+            const generation2 = typeof localForage2Generation === "number" ? localForage2Generation : -1;
+            let localForage1IsActive;
+            if (generation1 !== -1 || generation2 !== -1) {
+                localForage1IsActive = generation1 > generation2;
+            }
+            else {
+                // databases that never rotated with the generation key:
+                // largest db is always active db, unless is max size, because max sized db is always inactive
+                localForage1IsActive =
+                    (localForage1Size >= localForage2Size && localForage1Size !== localForageLruOptions.size) ||
+                        localForage2Size === localForageLruOptions.size;
+            }
+            if (localForage1IsActive) {
+                database2 = localForage2;
+                database1 = localForage1;
+                databaseSize = localForage1Size - (generation1 !== -1 ? 1 : 0);
+            }
+            else {
+                database2 = localForage1;
+                database1 = localForage2;
+                databaseSize = localForage2Size - (generation2 !== -1 ? 1 : 0);
+            }
+            activeGeneration = Math.max(generation1, generation2, 0);
+            initialized = true;
+        });
+    }
+    const initializationPromise = loadGeneration();
     return {
         getItem: function (key) {
             return __awaiter(this, void 0, void 0, function* () {
@@ -66,6 +68,25 @@ function createLocalForageInstance(localForageLruOptions) {
                     yield updateDatabases(key, returnValue);
                     return returnValue;
                 }
+            });
+        },
+        // The caller serializes writers across tabs. Reload the generation under that lock:
+        // another tab can rotate the cache while this instance is idle. Reading via getItem
+        // would promote an old row before the merged value is ready.
+        updateItem: function (key, update) {
+            return __awaiter(this, void 0, void 0, function* () {
+                yield initialization();
+                const [, first, second] = yield Promise.all([
+                    loadGeneration(),
+                    localForage1.getItem(key),
+                    localForage2.getItem(key),
+                ]);
+                const [active, previous] = database1 === localForage1 ? [first, second] : [second, first];
+                const next = update(active !== null && active !== void 0 ? active : previous);
+                yield database1.setItem(key, next);
+                if (active == null)
+                    yield rotateIfFull();
+                return next;
             });
         },
         setItem: function (key, value) {
@@ -161,6 +182,11 @@ function createLocalForageInstance(localForageLruOptions) {
                 }
                 throw error;
             }
+            yield rotateIfFull();
+        });
+    }
+    function rotateIfFull() {
+        return __awaiter(this, void 0, void 0, function* () {
             databaseSize++;
             if (databaseSize >= localForageLruOptions.size) {
                 databaseSize = 0;
@@ -186,7 +212,7 @@ function createLocalForageInstance(localForageLruOptions) {
             if (initialized) {
                 return;
             }
-            return initializationPromize;
+            return initializationPromise;
         });
     }
 }
