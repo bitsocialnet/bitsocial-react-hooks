@@ -1073,7 +1073,7 @@ The hook pins the original account and looks up the local `publishAttemptId`. Su
 
 A successful claim replaces the row in place with a fresh attempt before dispatch. Do not also call `deleteComment` or `publishComment`. For retries, `onPendingComment` runs after the claim. The promise and callbacks follow the ordinary publish lifecycle. The index is local to the current view and can change on reload after another tab deletes an earlier row. Never persist it as a retry identity.
 
-Abandoning before dispatch retains a failed draft. After dispatch, abandonment or a missing response leaves the draft unconfirmed and does not automatically replay it. A crash or a failed final write can leave a pending row on disk. Reload never sends it. Check for acceptance before making another post. This protects one local history across cooperating tabs. It cannot establish peer delivery or deduplicate older backups, synced copies or older clients.
+Abandoning before dispatch or leaving a received challenge unanswered retains a failed draft. If no challenge has arrived or answer submission has started, abandoning or timing out leaves the draft unconfirmed and does not automatically replay it. A crash or a failed final write can leave a pending row on disk. Reload never sends it. Check for acceptance before making another post. This protects one local history across cooperating tabs. It cannot establish peer delivery or deduplicate older backups, synced copies or older clients.
 
 #### Re-sign a comment before an automatic republish
 

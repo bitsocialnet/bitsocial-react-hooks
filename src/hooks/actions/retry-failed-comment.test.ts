@@ -292,17 +292,24 @@ test("an old failed snapshot cannot claim a now-published row or an identical su
   expect(publish).not.toHaveBeenCalled();
 });
 
-test("retry options cannot drop the gallery", async () => {
+test.each([
+  ["gallery", [{ url: "https://example.org/pic.png", htmlTagName: "img" }]],
+  ["nsfw", true],
+  ["spoiler", true],
+  ["flairs", [{ text: "warning" }]],
+  ["postCid", "thread"],
+])("retry options cannot drop %s", async (key, value) => {
   const [row] = await seed("draft");
-  const withGallery = { ...row, gallery: [{ link: "https://example.org/pic.png" }] };
-  await database.addAccountComment(id, withGallery, 0);
-  store.setState({ accountsComments: { [id]: [withGallery] } });
-  const hook = renderHook(() => usePublishComment(options));
+  const fields = key === "postCid" ? { parentCid: "parent" } : {};
+  const original = { ...row, ...fields, [key as string]: value };
+  await database.addAccountComment(id, original, 0);
+  store.setState({ accountsComments: { [id]: [original] } });
+  const hook = renderHook(() => usePublishComment({ ...options, ...fields }));
   await act(async () => {
-    await hook.result.current.retryFailedComment(withGallery);
+    await hook.result.current.retryFailedComment(original);
   });
   expect(publish).not.toHaveBeenCalled();
-  expect((await disk())[0]).toEqual(withGallery);
+  expect((await disk())[0]).toEqual(original);
 });
 
 test("a lost commit after acceptance leaves a single draft and no implicit resend on reload", async () => {
@@ -437,11 +444,15 @@ test("a CID learned before verification keeps the final callback and survives la
       .getState()
       .accountsActionsInternal.addCidToAccountComment({ ...history()[0], cid: "sent" });
     active.cid = "sent";
+    active.emit("publishingstatechange", "succeeded");
     active.emit("challengeverification", {
       challengeSuccess: true,
       commentUpdate: { cid: "sent" },
     });
     await disk();
+  });
+  expect(hook.result.current.state).toBe("succeeded");
+  await act(async () => {
     await hook.result.current.abandonPublish();
   });
   expect(onChallengeVerification).toHaveBeenCalledTimes(1);
@@ -499,4 +510,225 @@ test("a successful retry commits only the selected row after compaction and leav
   expect(rows[1]).toEqual({ ...sibling, index: 1 });
   expect(history()[1].cid).toBe("accepted");
   expect(history()[2]).toEqual(sibling);
+});
+
+test("closing the challenge from a successful verification cannot discard the retry CID", async () => {
+  const [failed] = await seed("draft");
+  const onChallengeVerification = vi.fn(async () => {
+    await hook.result.current.abandonPublish();
+  });
+  const hook = renderHook(() => usePublishComment({ ...options, onChallengeVerification }));
+  await act(async () => {
+    await hook.result.current.retryFailedComment(failed);
+    const active = publish.mock.calls[0][0];
+    active.cid = "accepted";
+    active.emit("challengeverification", {
+      challengeSuccess: true,
+      commentUpdate: { cid: "accepted" },
+    });
+    await disk();
+  });
+  expect(onChallengeVerification).toHaveBeenCalledTimes(1);
+  expect((await disk())[0].cid).toBe("accepted");
+  expect(history()[0].cid).toBe("accepted");
+});
+
+test("a successful retry without a returned CID stays accepted after reload", async () => {
+  const [failed] = await seed("draft");
+  const hook = renderHook(() => usePublishComment(options));
+  await act(async () => {
+    await hook.result.current.retryFailedComment(failed);
+    const active = publish.mock.calls[0][0];
+    active.emit("challengeverification", { challengeSuccess: true });
+    active.emit("publishingstatechange", "succeeded");
+    await disk();
+  });
+  expect((await disk())[0].publishingState).toBe("already-published");
+  expect(history()[0].publishingState).toBe("already-published");
+});
+
+test("a pending callback cannot change the gallery after the claim", async () => {
+  const [failed] = await seed("draft");
+  const gallery = [{ url: "https://example.org/before.png", htmlTagName: "img" as const }];
+  const original = { ...failed, gallery: structuredClone(gallery) };
+  await database.addAccountComment(id, original, 0);
+  store.setState({ accountsComments: { [id]: [original] } });
+  const onPendingComment = () => {
+    gallery[0].url = "https://example.org/after.png";
+  };
+  const hook = renderHook(() => usePublishComment({ ...options, gallery, onPendingComment }));
+  await act(async () => {
+    await hook.result.current.retryFailedComment(original);
+  });
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect(publish.mock.calls[0][0].gallery).toEqual(original.gallery);
+  expect((await disk())[0].gallery).toEqual(original.gallery);
+});
+
+test("an independently confirmed retry stays successful when its exchange times out later", async () => {
+  const [failed] = await seed("draft");
+  const onError = vi.fn();
+  const hook = renderHook(() => usePublishComment({ ...options, onError }));
+  await act(async () => {
+    await hook.result.current.retryFailedComment(failed);
+    const active = publish.mock.calls[0][0];
+    await store
+      .getState()
+      .accountsActionsInternal.addCidToAccountComment({ ...history()[0], cid: "sent" });
+    active.state = "stopped";
+    active.publishingState = "failed";
+    active.emit(
+      "error",
+      Object.assign(new Error("timed out"), {
+        code: "ERR_PUBSUB_DID_NOT_RECEIVE_RESPONSE_AFTER_PUBLISHING_CHALLENGE_REQUEST",
+      }),
+    );
+    await disk();
+  });
+  expect(hook.result.current.state).toBe("succeeded");
+  expect(onError).not.toHaveBeenCalled();
+  expect((await disk())[0].cid).toBe("sent");
+});
+
+test("a different signer at dispatch cannot replace the validated signer", async () => {
+  const [failed] = await seed("draft");
+  create
+    .mockImplementationOnce(async (input) => publication(input))
+    .mockImplementationOnce(async (input) =>
+      Object.assign(publication(input), { author: { publicKey: "other" } }),
+    );
+  const hook = renderHook(() => usePublishComment(options));
+  await act(async () => {
+    await hook.result.current.retryFailedComment(failed);
+    await disk();
+  });
+  expect(publish).not.toHaveBeenCalled();
+  expect((await disk())[0]).toMatchObject({
+    ...options,
+    publishingState: "failed",
+    author: { publicKey: "author" },
+  });
+});
+
+describe.each(["abandon", "expiry"])("retry challenge %s", (end) => {
+  test.each(["unanswered", "invalid", "hook", "direct", "in-flight"])("%s answer", async (path) => {
+    const [failed] = await seed("draft");
+    const onChallenge = vi.fn();
+    const hook = renderHook(() => usePublishComment({ ...options, onChallenge }));
+    await act(async () => {
+      await hook.result.current.retryFailedComment(failed);
+    });
+    const active = publish.mock.calls[0][0];
+    active.stop = async () => {
+      active.state = "stopped";
+      active.publishingState = "stopped";
+    };
+    const resume = Promise.withResolvers<void>();
+    const send = vi.fn(async () => {
+      if (path === "in-flight") await resume.promise;
+    });
+    active.publishChallengeAnswers = send;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      await act(async () => {
+        active.emit("challenge", { challenges: { 0: { challenge: "prompt" } } });
+      });
+      const publication = onChallenge.mock.calls[0][1];
+      const answers = { "0": "answer" };
+      let sending: Promise<void> | undefined;
+      if (path === "invalid")
+        await expect(publication.publishChallengeAnswers({})).rejects.toThrow(/non-empty/);
+      if (path === "hook") await hook.result.current.publishChallengeAnswers(answers);
+      if (path === "direct") await publication.publishChallengeAnswers(answers);
+      if (path === "in-flight") sending = publication.publishChallengeAnswers(answers);
+      await act(async () => {
+        if (end === "expiry") await vi.advanceTimersByTimeAsync(20 * 60 * 1000);
+        else await hook.result.current.abandonPublish();
+        resume.resolve();
+        await sending;
+        await disk();
+      });
+      const unanswered = path === "unanswered" || path === "invalid";
+      const status = unanswered ? "failed" : "unconfirmed";
+      expect(history()[0].publishingState).toBe(status);
+      expect((await disk())[0].publishingState).toBe(status);
+      expect(send).toHaveBeenCalledTimes(unanswered ? 0 : 1);
+      if (unanswered) {
+        vi.useRealTimers();
+        await expect(publication.publishChallengeAnswers(answers)).rejects.toThrow(/ended/);
+        await act(async () => {
+          await hook.result.current.retryFailedComment(history()[0]);
+        });
+        expect(publish).toHaveBeenCalledTimes(2);
+      }
+    } finally {
+      resume.resolve();
+      vi.useRealTimers();
+    }
+  });
+});
+
+test("an old answer cannot change the next challenge's cancellation outcome", async () => {
+  const [failed] = await seed("draft");
+  const prompt = { challenges: { 0: { challenge: "prompt" } } };
+  const hook = renderHook(() => usePublishComment(options));
+  await act(async () => {
+    await hook.result.current.retryFailedComment(failed);
+    publish.mock.calls[0][0].emit("challenge", prompt);
+  });
+  const firstAnswer = hook.result.current.publishChallengeAnswers;
+  await act(async () => {
+    await firstAnswer({ "0": "incorrect" });
+    publish.mock.calls[0][0].emit("challengeverification", { challengeSuccess: false });
+    await disk();
+  });
+  expect(publish).toHaveBeenCalledTimes(2);
+  await act(async () => {
+    publish.mock.calls[1][0].emit("challenge", prompt);
+    await expect(firstAnswer({ "0": "late" })).rejects.toThrow(/ended/);
+    await hook.result.current.abandonPublish();
+  });
+  expect((await disk())[0].publishingState).toBe("failed");
+});
+
+test("abandon after an explicit rejection but before republish keeps the draft retryable", async () => {
+  const [failed] = await seed("draft");
+  const resume = Promise.withResolvers<void>();
+  const onBeforeRepublish = vi.fn(async (next) => {
+    await resume.promise;
+    return next;
+  });
+  const hook = renderHook(() => usePublishComment({ ...options, onBeforeRepublish }));
+  await act(async () => {
+    await hook.result.current.retryFailedComment(failed);
+    publish.mock.calls[0][0].emit("challenge", { challenges: { 0: { challenge: "prompt" } } });
+  });
+  await act(async () => {
+    await hook.result.current.publishChallengeAnswers({ "0": "incorrect" });
+    publish.mock.calls[0][0].emit("challengeverification", { challengeSuccess: false });
+    expect(onBeforeRepublish).toHaveBeenCalledOnce();
+    await hook.result.current.abandonPublish();
+    resume.resolve();
+    await disk();
+  });
+  expect(publish).toHaveBeenCalledTimes(1);
+  expect((await disk())[0].publishingState).toBe("failed");
+});
+
+test("closing the challenge from a rejection callback restores retryability", async () => {
+  const [failed] = await seed("draft");
+  const onChallengeVerification = vi.fn(async () => {
+    await hook.result.current.abandonPublish();
+  });
+  const hook = renderHook(() => usePublishComment({ ...options, onChallengeVerification }));
+  await act(async () => {
+    await hook.result.current.retryFailedComment(failed);
+    publish.mock.calls[0][0].emit("challengeverification", {
+      challengeSuccess: false,
+      reason: "rejected",
+    });
+    await disk();
+  });
+  expect(onChallengeVerification).toHaveBeenCalledOnce();
+  expect((await disk())[0].publishingState).toBe("failed");
 });

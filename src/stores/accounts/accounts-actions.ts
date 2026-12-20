@@ -56,6 +56,7 @@ import {
   normalizeCommunityEditOptionsForPkc,
   normalizePublicationOptionsForStore,
   normalizePublicationOptionsForPkc,
+  getChallengeIndexes,
   withPublishChallengeAnswersCompat,
 } from "../../lib/pkc-compat";
 import {
@@ -1884,6 +1885,11 @@ const getCommentPublicationOptions = (options: PublishCommentOptions, retryAttem
   delete publicationOptions.publishAttemptId;
   // A caller copying the failed row must not restore a retryable state on the claim.
   if (retryAttemptId) {
+    // The pending callback can run between validation and the actual signing.
+    for (const key of ["gallery", "quotedCids", "crosspost", "flairs", "author"]) {
+      if (publicationOptions[key])
+        publicationOptions[key] = structuredClone(publicationOptions[key]);
+    }
     for (const key of [
       "accountId",
       "index",
@@ -1945,9 +1951,13 @@ const validateRetryDraft = (failed: AccountComment, next: AccountComment) => {
   const fields = [
     "communityAddress",
     "parentCid",
+    "postCid",
     "content",
     "title",
     "link",
+    "spoiler",
+    "nsfw",
+    "flairs",
     "gallery",
     "quotedCids",
     "crosspost",
@@ -2286,16 +2296,16 @@ const publishCommentForAccount = async (
   }
   // the hooks abandon the pending comment with abandonPendingComment, and learn its new index when a
   // deletion of an earlier account comment shifts it
-  let dispatched = false;
+  let deliveryUncertain = false;
+  let accepted = false;
   const abandonPendingComment = async () => {
     const session = getPublishSession(publishSessionId);
-    if (!session) return;
+    if (!session || accepted) return;
     const index = session.currentIndex;
     if (accountsStore.getState().accountsComments[account.id]?.[index]?.cid) return;
     if (!retryAttemptId) return abandonPublishSession(publishSessionId);
     abandonAndStopPublishSession(account.id, index);
-    // After dispatch a stop cannot tell us whether the community accepted the post.
-    const publishingState = dispatched ? "unconfirmed" : "failed";
+    const publishingState = deliveryUncertain ? "unconfirmed" : "failed";
     accountsStore.setState(({ accountsComments }) =>
       maybeUpdateAccountComment(accountsComments, account.id, index, (rows, row) => {
         if (row.publishAttemptId === publishSessionId && !row.cid)
@@ -2328,6 +2338,17 @@ const publishCommentForAccount = async (
     const row = accountsStore.getState().accountsComments[account.id]?.[session.currentIndex];
     if (row && row.publishAttemptId !== publishSessionId) return;
     return session;
+  };
+  // CID discovery can finish while the publication is still waiting for a verdict.
+  // A terminal event must release its own session without rewriting the confirmed row.
+  const getSessionForVerdict = (activeComment: any) => {
+    const active = getActiveSessionForComment(activeComment);
+    if (active) return active;
+    const session = getPublishSession(publishSessionId);
+    if (!session || session.comment !== activeComment) return;
+    cleanupPublishSessionOnTerminal(publishSessionId);
+    if (accountsStore.getState().accountsComments[account.id]?.[session.currentIndex]?.cid)
+      publishCommentOptions.onPublishingStateChange?.("succeeded", activeComment);
   };
   const queueCleanupFailedPublishSession = (activeComment: any) => {
     if (!getActiveSessionForComment(activeComment)) return;
@@ -2369,7 +2390,8 @@ const publishCommentForAccount = async (
     activeComment: any,
     final: boolean,
   ) => {
-    if (!getActiveSessionForComment(activeComment)) return;
+    if (!(final ? getSessionForVerdict(activeComment) : getActiveSessionForComment(activeComment)))
+      return;
     const error = normalizePublishError(rawError);
     const saved = recordPublishCommentError(error, activeComment, final);
     // only an error that ended the publish ends the session: pkc-js keeps processing the exchange
@@ -2442,29 +2464,43 @@ const publishCommentForAccount = async (
       return;
     }
     const activeComment = comment;
+    if (
+      retryAttemptId &&
+      getStoredAuthorKey(activeComment.author) !== getStoredAuthorKey(createdAccountComment.author)
+    ) {
+      return failCommentPreparation(Error("Retry signer changed before dispatch"), activeComment);
+    }
     updatePublishSessionComment(publishSessionId, activeComment);
     activeComment.once("challenge", async (challenge: Challenge) => {
       if (!getActiveSessionForComment(activeComment)) return;
       lastChallenge = challenge;
+      // An unanswered prompt requires another action before acceptance is possible.
+      // Once an answer starts, even a rejected RPC call can have reached the peer.
+      if (retryAttemptId && getChallengeIndexes(challenge).length) deliveryUncertain = false;
+      const beforeSubmit = retryAttemptId
+        ? () => {
+            if (accepted || !getActiveSessionForComment(activeComment))
+              throw Error("Challenge exchange ended");
+            deliveryUncertain = true;
+          }
+        : undefined;
       publishCommentOptions.onChallenge(
         challenge,
-        withPublishChallengeAnswersCompat(activeComment, challenge),
+        withPublishChallengeAnswersCompat(activeComment, challenge, beforeSubmit),
       );
     });
     const onVerification = async (
       challengeVerification: ChallengeVerification,
       alreadyPublished = false,
     ) => {
-      const session = getPublishSession(publishSessionId);
-      if (retryAttemptId && session?.comment !== activeComment) return;
+      if (retryAttemptId && getPublishSession(publishSessionId)?.comment !== activeComment) return;
+      // The callback may close the challenge synchronously. A rejection is
+      // definitive until the next dispatch, even if republish preparation awaits.
+      if (challengeVerification.challengeSuccess) accepted = true;
+      else if (challengeVerification.challengeSuccess === false) deliveryUncertain = false;
       applyChallengeVerificationCommentUpdateToPublication(challengeVerification, activeComment);
       publishCommentOptions.onChallengeVerification(challengeVerification, activeComment);
-      // The comments store can learn the CID before this exchange delivers its verdict.
-      // Still notify the caller, but never mutate a replacement row or republish it.
-      if (!getActiveSessionForComment(activeComment)) {
-        if (session?.comment === activeComment) cleanupPublishSessionOnTerminal(publishSessionId);
-        return;
-      }
+      if (!getSessionForVerdict(activeComment)) return;
       // a verification with challengeErrors/reason is a terminal rejection of the publication
       // (e.g. stale wordfilter rules); republishing the same signed content would loop forever,
       // so fall through to the terminal path instead of retrying
@@ -2510,6 +2546,11 @@ const publishCommentForAccount = async (
         const session = getPublishSession(publishSessionId);
         if (!session || isPublishSessionAbandoned(publishSessionId)) return;
         const hasCid = !!challengeVerification?.commentUpdate?.cid;
+        if (retryAttemptId && !hasCid && challengeVerification.challengeSuccess) {
+          onPublishingStateChange("succeeded", true);
+          cleanupPublishSessionOnTerminal(publishSessionId);
+          return saveTerminalAccountComment(session.currentIndex, "already-published");
+        }
         if (alreadyPublished) {
           saveTerminalAccountComment(session.currentIndex, "already-published");
         } else if (!hasCid && !challengeVerification.challengeSuccess) {
@@ -2689,13 +2730,17 @@ const publishCommentForAccount = async (
       },
     );
 
-    dispatched = true;
+    deliveryUncertain = true;
     await publishWithRecovery(activeComment, {
       account,
       type: "comment",
       onUnconfirmed: retryAttemptId
         ? async (error) => {
-            const session = getActiveSessionForComment(activeComment);
+            if (!deliveryUncertain) {
+              await reportActivePublishCommentError(error, activeComment, true);
+              return;
+            }
+            const session = getSessionForVerdict(activeComment);
             if (!session) return;
             onPublishingStateChange("unconfirmed");
             const saved = saveTerminalAccountComment(session.currentIndex, "unconfirmed");
@@ -2706,7 +2751,7 @@ const publishCommentForAccount = async (
         : undefined,
       isReplay,
       createFromSigned: (signed) => account.pkc.createComment(signed),
-      canReplay: () => Boolean(getActiveSessionForComment(activeComment)),
+      canReplay: () => Boolean(getSessionForVerdict(activeComment)),
       onReplay: (replay) => {
         comment = replay;
         lastChallenge = undefined;
