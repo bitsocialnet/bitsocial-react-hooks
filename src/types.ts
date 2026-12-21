@@ -339,7 +339,7 @@ export interface FeedTimeWindowCount {
   newerThan: number;
   postCount: number;
   communityCount: number;
-  // All contributing page chains are loaded. Counts precede validation on load.
+  // All contributing page chains are loaded and their sorts cover this window. Counts precede validation on load.
   complete: boolean;
 }
 export interface UseFeedOptions extends Options {

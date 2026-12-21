@@ -956,6 +956,57 @@ describe("feeds", () => {
       }
     });
 
+    test.each([
+      ["topDay", "topDay"],
+      ["topDay", undefined],
+      ["hot", "topDay"],
+      ["controversialDay", "controversialDay"],
+    ])(
+      "the %s page with sort %s only covers windows up to its timeframe",
+      async (page, sortType) => {
+        const day = 86400;
+        const now = Math.floor(Date.now() / 1000);
+        const update = vi
+          .spyOn(Community.prototype, "simulateUpdateEvent")
+          .mockImplementation(async function (this: Community) {
+            const comments = [
+              { cid: "recent", communityAddress: this.address, timestamp: now - 30 },
+            ];
+            if (page === "hot")
+              comments.push({
+                cid: "older",
+                communityAddress: this.address,
+                timestamp: now - 2 * day,
+              });
+            this.posts.pages = { [page!]: { comments } };
+            this.posts.pageCids = {};
+            this.updatedAt = now;
+            this.emit("update", this);
+          });
+        try {
+          rendered.rerender({
+            communityAddresses: ["short.bso"],
+            sortType,
+            timeWindows: [3600, day, 7 * day, Infinity],
+          });
+          await waitFor(() => rendered.result.current.timeWindowCounts?.[0].complete);
+          expect(
+            rendered.result.current.timeWindowCounts?.map(({ postCount, complete }: any) => [
+              postCount,
+              complete,
+            ]),
+          ).toEqual([
+            [1, true],
+            [1, true],
+            [1, false],
+            [1, false],
+          ]);
+        } finally {
+          update.mockRestore();
+        }
+      },
+    );
+
     test("changing only timeWindowCounts cannot drain an aging buffer and fetch another page", async () => {
       const address = "aging.bso";
       const realNow = Date.now;

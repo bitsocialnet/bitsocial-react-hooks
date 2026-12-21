@@ -74,12 +74,13 @@ const withWindowCounts = (
 ): TimeWindowRequest => {
   const counts = request.windows.map((newerThan, index) => {
     const { postCount, communities } = counter.windows.get(newerThan)!;
+    const complete = counter.complete && newerThan <= counter.maxCompleteWindow;
     const previous = request.counts?.[index];
     if (
       previous &&
       previous.postCount === postCount &&
       previous.communityCount === communities.size &&
-      previous.complete === counter.complete
+      previous.complete === complete
     ) {
       return previous;
     }
@@ -87,7 +88,7 @@ const withWindowCounts = (
       newerThan,
       postCount,
       communityCount: communities.size,
-      complete: counter.complete,
+      complete,
     };
   });
   return counts.some((count, index) => count !== request.counts?.[index])

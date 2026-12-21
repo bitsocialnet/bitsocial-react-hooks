@@ -145,6 +145,7 @@ const reconcileLoadedModQueueFeed = async (
 // Share counters across callers requesting the same windows, only for the current calculation.
 export type TimeWindowCounter = {
   complete: boolean;
+  maxCompleteWindow: number;
   windows: Map<number, { postCount: number; communities: Set<string> }>;
 };
 export const createTimeWindowCounters = (
@@ -152,7 +153,11 @@ export const createTimeWindowCounters = (
 ) => {
   const counters = new Map<string, TimeWindowCounter>();
   for (const { feedName, windows } of requests) {
-    const counter = counters.get(feedName) ?? { complete: true, windows: new Map() };
+    const counter = counters.get(feedName) ?? {
+      complete: true,
+      maxCompleteWindow: Infinity,
+      windows: new Map(),
+    };
     for (const window of windows) {
       counter.windows.set(window, { postCount: 0, communities: new Set() });
     }
@@ -253,6 +258,12 @@ export const getFilteredSortedFeeds = (
         continue;
       }
 
+      // The last page of a timeframe sort covers only that timeframe. A mixed
+      // feed can guarantee coverage only as far back as its shortest source.
+      if (counter && pageType === "posts") {
+        const seconds = getSortTimeframeSeconds(resolvedDefaultSortTypes[communityIndex]);
+        if (seconds) counter.maxCompleteWindow = Math.min(counter.maxCompleteWindow, seconds);
+      }
       const communityPosts = [];
       // Different refs (e.g. a name and its key) can read the same community and posts.
       const source =
