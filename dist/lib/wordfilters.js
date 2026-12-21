@@ -1,34 +1,14 @@
-// the wordfilter/v1 contract's own loop and limits (Unicode simple case folding, 32 passes, 250,000
-// replacements, 80,000 output length), imported rather than copied so the hooks cannot drift from it
-import { applyWordfilters, MAX_RULES } from "@bitsocial/wordfilter-challenge";
-const RULES_KEY = "wordfilter/v1/rules";
-const FIELD_NAMES_KEY = "wordfilter/v1/fieldNames";
-// every wordfilter/v1 path starts with the publication type and is resolved against
-// {[publicationType]: publication}, so a path for another type is simply absent and skipped
-const DEFAULT_FIELD_NAMES = [
-    "comment.content",
-    "comment.title",
-    "comment.author.displayName",
-    "commentEdit.content",
-    "commentEdit.reason",
-    "commentEdit.author.displayName",
-    "vote.author.displayName",
-];
-// user-authored text only: never let community configuration rewrite structural or
-// signing fields (addresses, CIDs, signer material), whatever paths it publishes
-const SUPPORTED_FIELD_NAMES = new Set([
-    ...DEFAULT_FIELD_NAMES,
-    "commentModeration.commentModeration.reason",
-    "communityEdit.communityEdit.title",
-    "communityEdit.communityEdit.description",
-]);
+import { applyWordfilters, DEFAULT_FIELD_NAMES, isWellFormed, MAX_RULES, WORDFILTER_V1_FIELD_NAMES_OPTION as FIELD_NAMES_KEY, WORDFILTER_V1_RULES_OPTION as RULES_KEY, } from "@bitsocial/wordfilter-challenge";
+// pkc-js omits these creation options from the signed publication. Never apply community
+// rules to local keys, challenge answers or the address used to load the community.
+const nonPublicationOptions = new Set(["signer", "challengeRequest", "communityAddress"]);
 const unsafePathParts = new Set(["__proto__", "constructor", "prototype"]);
 const parseStringArray = (value) => {
     if (typeof value !== "string")
         return;
     try {
         const parsed = JSON.parse(value);
-        if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string" || !item))
+        if (!Array.isArray(parsed) || parsed.some((item) => typeof item !== "string"))
             return;
         return parsed;
     }
@@ -47,7 +27,9 @@ const parseRules = (value) => {
                 Array.isArray(rule) ||
                 typeof rule.src !== "string" ||
                 !rule.src ||
-                typeof rule.dst !== "string")) {
+                !isWellFormed(rule.src) ||
+                typeof rule.dst !== "string" ||
+                !isWellFormed(rule.dst))) {
             return;
         }
         return parsed;
@@ -58,13 +40,17 @@ const parseRules = (value) => {
 };
 const getOwnStringAtPath = (value, path) => {
     const parts = path.split(".");
-    if (!parts.length || parts.some((part) => !part || unsafePathParts.has(part)))
+    if (nonPublicationOptions.has(parts[1]) ||
+        parts.some((part) => !part || unsafePathParts.has(part))) {
         return;
+    }
     let current = value;
     for (const part of parts) {
         if (!current ||
             typeof current !== "object" ||
-            !Object.prototype.hasOwnProperty.call(current, part)) {
+            (Array.isArray(current) &&
+                (!/^(0|[1-9]\d*)$/.test(part) || Number(part) >= current.length)) ||
+            !Object.prototype.propertyIsEnumerable.call(current, part)) {
             return;
         }
         current = current[part];
@@ -87,10 +73,12 @@ const setOwnPath = (value, path, replacement) => {
 };
 export const applyCommunityWordfilters = (publicationType, publication, challenges) => {
     var _a, _b;
-    const configs = [];
+    let output = { [publicationType]: publication };
+    const rulesByField = new Map();
+    let ruleCount = 0;
     for (const challenge of challenges || []) {
         const rules = parseRules((_a = challenge === null || challenge === void 0 ? void 0 : challenge.publicOptions) === null || _a === void 0 ? void 0 : _a[RULES_KEY]);
-        if (!rules)
+        if (!(rules === null || rules === void 0 ? void 0 : rules.length))
             continue;
         const configuredFieldNames = (_b = challenge.publicOptions) === null || _b === void 0 ? void 0 : _b[FIELD_NAMES_KEY];
         const fieldNames = configuredFieldNames === undefined
@@ -98,27 +86,24 @@ export const applyCommunityWordfilters = (publicationType, publication, challeng
             : parseStringArray(configuredFieldNames);
         if (!fieldNames)
             continue;
-        configs.push({ rules, fieldNames });
-    }
-    // wordfilter/v1 caps the rules across all of a community's challenges, since they are merged here.
-    // Over the cap the whole configuration is malformed: skip all of it and let the community reject
-    // the publication with its own error
-    if (configs.reduce((total, { rules }) => total + rules.length, 0) > MAX_RULES)
-        return publication;
-    const rulesByField = new Map();
-    for (const { rules, fieldNames } of configs) {
-        for (const fieldName of fieldNames) {
-            if (!SUPPORTED_FIELD_NAMES.has(fieldName))
-                continue;
-            // merge every challenge's rules per field so one apply call sees their interactions
-            rulesByField.set(fieldName, [...(rulesByField.get(fieldName) || []), ...rules]);
+        // Count each valid challenge once, even if none of its fields are present.
+        ruleCount += rules.length;
+        if (ruleCount > MAX_RULES)
+            return publication;
+        for (const fieldName of new Set(fieldNames)) {
+            // Combine each challenge once per published string, in challenge order.
+            const field = rulesByField.get(fieldName);
+            if (field) {
+                field.rules.push(...rules);
+            }
+            else {
+                const value = getOwnStringAtPath(output, fieldName);
+                if (value !== undefined)
+                    rulesByField.set(fieldName, { value, rules: [...rules] });
+            }
         }
     }
-    let output = { [publicationType]: publication };
-    for (const [fieldName, rules] of rulesByField) {
-        const value = getOwnStringAtPath(output, fieldName);
-        if (value === undefined)
-            continue;
+    for (const [fieldName, { value, rules }] of rulesByField) {
         const replacement = applyWordfilters(value, rules);
         if (replacement !== value)
             output = setOwnPath(output, fieldName, replacement);
