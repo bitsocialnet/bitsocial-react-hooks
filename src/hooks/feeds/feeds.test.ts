@@ -848,6 +848,269 @@ describe("feeds", () => {
       expect(Object.keys(feedsStore.getState().feedsOptions).join(" ")).toMatch("topAll");
     });
 
+    test("timeWindowCounts accepts positive seconds and Infinity, and omits empty requests", () => {
+      for (const timeWindows of [5, [0], [-1], [NaN], ["10"]]) {
+        expect(() => renderHook(() => useFeed({ timeWindows: timeWindows as any }))).toThrow(
+          /timeWindows/,
+        );
+      }
+      rendered.rerender({ timeWindows: [] });
+      expect(rendered.result.current.timeWindowCounts).toBeUndefined();
+      rendered.rerender({ communities: [], timeWindows: [Infinity, 5, 5] });
+      expect(rendered.result.current.timeWindowCounts).toEqual(
+        [Infinity, 5, 5].map((newerThan) => ({
+          newerThan,
+          postCount: 0,
+          communityCount: 0,
+          complete: true,
+        })),
+      );
+    });
+
+    test("timeWindowCounts refreshes when older posts are blocked and unblocked", async () => {
+      const day = 86400;
+      const address = "quiet.bso";
+      const now = Math.floor(Date.now() / 1000);
+      const getPage = vi.spyOn(Pages.prototype, "getPage").mockResolvedValue({
+        comments: [
+          {
+            cid: "older",
+            communityAddress: address,
+            author: { publicKey: "muted" },
+            timestamp: now - 3 * day,
+          },
+        ],
+      } as any);
+      try {
+        rendered.rerender({
+          communities: toCommunities([address]),
+          sortType: "new",
+          newerThan: day,
+          timeWindows: [7 * day],
+        });
+        const expectCount = async (expected: number) => {
+          await waitFor(
+            () =>
+              rendered.result.current.timeWindowCounts?.[0].complete &&
+              rendered.result.current.timeWindowCounts[0].postCount === expected,
+          );
+          expect(rendered.result.current.timeWindowCounts?.[0]).toMatchObject({
+            complete: true,
+            postCount: expected,
+            communityCount: expected,
+          });
+        };
+        await expectCount(1);
+        expect(rendered.result.current.bufferedFeed).toEqual([]);
+        await act(async () => {
+          await accountsActions.blockCid("older");
+        });
+        await expectCount(0);
+        await act(async () => {
+          await accountsActions.unblockCid("older");
+        });
+        await expectCount(1);
+        await act(async () => {
+          await accountsActions.blockAddress("muted");
+        });
+        await expectCount(0);
+        await act(async () => {
+          await accountsActions.unblockAddress("muted");
+        });
+        await expectCount(1);
+        expect(getPage).toHaveBeenCalledTimes(1);
+      } finally {
+        getPage.mockRestore();
+      }
+    });
+
+    test("timeWindowCounts refreshes when only the community cache freshness changes", async () => {
+      const address = "replayed.bso";
+      const now = Math.floor(Date.now() / 1000);
+      const getPage = vi
+        .spyOn(Pages.prototype, "getPage")
+        .mockResolvedValue({ comments: [] } as any);
+      try {
+        rendered.rerender({
+          communities: toCommunities([address]),
+          sortType: "new",
+          timeWindows: [Infinity],
+        });
+        const complete = () => rendered.result.current.timeWindowCounts?.[0].complete;
+        await waitFor(complete);
+        expect(complete()).toBe(true);
+        const setFetchedAt = async (fetchedAt: number) =>
+          act(async () => {
+            communitiesStore.setState(({ communities }) => ({
+              communities: { ...communities, [address]: { ...communities[address], fetchedAt } },
+            }));
+          });
+        await setFetchedAt(now - 7200);
+        await waitFor(() => !complete());
+        expect(complete()).toBe(false);
+        await setFetchedAt(now);
+        await waitFor(complete);
+        expect(complete()).toBe(true);
+      } finally {
+        getPage.mockRestore();
+      }
+    });
+
+    test.each([
+      ["topDay", "topDay"],
+      ["topDay", undefined],
+      ["hot", "topDay"],
+      ["controversialDay", "controversialDay"],
+    ])(
+      "the %s page with sort %s only covers windows up to its timeframe",
+      async (page, sortType) => {
+        const day = 86400;
+        const now = Math.floor(Date.now() / 1000);
+        const update = vi
+          .spyOn(Community.prototype, "simulateUpdateEvent")
+          .mockImplementation(async function (this: Community) {
+            const comments = [
+              { cid: "recent", communityAddress: this.address, timestamp: now - 30 },
+            ];
+            if (page === "hot")
+              comments.push({
+                cid: "older",
+                communityAddress: this.address,
+                timestamp: now - 2 * day,
+              });
+            this.posts.pages = { [page!]: { comments } };
+            this.posts.pageCids = {};
+            this.updatedAt = now;
+            this.emit("update", this);
+          });
+        try {
+          rendered.rerender({
+            communityAddresses: ["short.bso"],
+            sortType,
+            timeWindows: [3600, day, 7 * day, Infinity],
+          });
+          await waitFor(() => rendered.result.current.timeWindowCounts?.[0].complete);
+          expect(
+            rendered.result.current.timeWindowCounts?.map(({ postCount, complete }: any) => [
+              postCount,
+              complete,
+            ]),
+          ).toEqual([
+            [1, true],
+            [1, true],
+            [1, false],
+            [1, false],
+          ]);
+        } finally {
+          update.mockRestore();
+        }
+      },
+    );
+
+    test("changing only timeWindowCounts cannot drain an aging buffer and fetch another page", async () => {
+      const address = "aging.bso";
+      const realNow = Date.now;
+      const timestamp = Math.floor(realNow() / 1000);
+      const comments = Array.from({ length: 60 }, (_, i) => ({
+        cid: "post-" + i,
+        communityAddress: address,
+        timestamp,
+      }));
+      const getPage = vi
+        .spyOn(Pages.prototype, "getPage")
+        .mockResolvedValueOnce({ comments, nextCid: "another" } as any)
+        .mockResolvedValue({ comments: [] } as any);
+      const clock = vi.spyOn(Date, "now");
+      const options = {
+        communities: toCommunities([address]),
+        sortType: "new",
+        newerThan: 60,
+        postsPerPage: 1,
+      };
+      try {
+        rendered.rerender({ ...options, timeWindows: [60] });
+        await waitFor(() => rendered.result.current.bufferedFeed.length === 59);
+        // Let any queued initial feed calculation finish before advancing the clock.
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 220));
+        });
+        expect(rendered.result.current.bufferedFeed).toHaveLength(59);
+        expect(getPage).toHaveBeenCalledTimes(1);
+        clock.mockImplementation(() => realNow() + 120000);
+        rendered.rerender({ ...options, timeWindows: [60, 3600] });
+        await waitFor(() => rendered.result.current.timeWindowCounts?.[1]?.postCount === 60);
+        expect(rendered.result.current.timeWindowCounts?.map((w: any) => w.postCount)).toEqual([
+          0, 60,
+        ]);
+        expect(getPage).toHaveBeenCalledTimes(1);
+        expect(rendered.result.current.bufferedFeed).toHaveLength(59);
+      } finally {
+        clock.mockRestore();
+        getPage.mockRestore();
+      }
+    });
+
+    test("timeWindowCounts sees older posts in an empty feed and shares pagination across subscribers", async () => {
+      const day = 86400;
+      const now = Math.floor(Date.now() / 1000);
+      const getPage = vi
+        .spyOn(Pages.prototype, "getPage")
+        .mockImplementation(async function (this: Pages) {
+          return {
+            comments: [3, 10].map((age) => ({
+              cid: `${this.community.address}-${age}`,
+              communityAddress: this.community.address,
+              timestamp: now - age * day,
+            })),
+          };
+        });
+      const options = {
+        communities: toCommunities(["community 1", "community 2"]),
+        sortType: "new",
+        newerThan: day,
+        postsPerPage: 1,
+      };
+      try {
+        rendered.rerender({ ...options, timeWindows: [day, 7 * day] });
+        expect(rendered.result.current.timeWindowCounts?.[0].complete).toBe(false);
+        await waitFor(() => rendered.result.current.timeWindowCounts?.[0].complete);
+        expect(rendered.result.current.feed).toEqual([]);
+        expect(rendered.result.current.bufferedFeed).toEqual([]);
+        expect(rendered.result.current.timeWindowCounts).toEqual([
+          { newerThan: day, postCount: 0, communityCount: 0, complete: true },
+          { newerThan: 7 * day, postCount: 2, communityCount: 2, complete: true },
+        ]);
+        const counts = rendered.result.current.timeWindowCounts;
+        rendered.rerender({ ...options, timeWindows: [day, 7 * day] });
+        expect(rendered.result.current.timeWindowCounts).toBe(counts);
+
+        const other = renderHook(() => useFeed({ ...options, timeWindows: [Infinity] }));
+        await testUtils.createWaitFor(other)(
+          () => other.result.current.timeWindowCounts?.[0].complete,
+        );
+        expect(other.result.current.timeWindowCounts).toEqual([
+          { newerThan: Infinity, postCount: 4, communityCount: 2, complete: true },
+        ]);
+        rendered.rerender({ ...options, timeWindows: [7 * day] });
+        await waitFor(() => rendered.result.current.timeWindowCounts?.[0].complete);
+        expect(rendered.result.current.timeWindowCounts).toEqual([
+          { newerThan: 7 * day, postCount: 2, communityCount: 2, complete: true },
+        ]);
+        rendered.rerender(options);
+        expect(rendered.result.current.timeWindowCounts).toBeUndefined();
+        await act(async () => rendered.result.current.expandTimeWindow(7 * day));
+        await waitFor(() => rendered.result.current.feed.length === 1);
+        expect(other.result.current.feed).toEqual(rendered.result.current.feed);
+        expect(other.result.current.timeWindowCounts?.[0].postCount).toBe(4);
+        expect(Object.keys(feedsStore.getState().feedsOptions)).toHaveLength(1);
+        expect(getPage).toHaveBeenCalledTimes(2);
+        other.unmount();
+        expect(feedsStore.getState().timeWindowRequests).toEqual({});
+      } finally {
+        getPage.mockRestore();
+      }
+    });
+
     test("expandTimeWindow appends older active posts without creating a new feed key", async () => {
       const getPage = Pages.prototype.getPage;
       const now = Math.floor(Date.now() / 1000);
@@ -2355,12 +2618,19 @@ describe("feeds", () => {
       waitFor = testUtils.createWaitFor(rendered);
 
       // get feed with 1 sub with no posts
-      rendered.rerender({ communityAddresses: ["community address 1"] });
+      rendered.rerender({
+        communityAddresses: ["community address 1"],
+        timeWindows: [3600, Infinity],
+      });
       expect(rendered.result.current.feed.hasMore).toBe(true);
 
       await waitFor(() => rendered.result.current.feed.hasMore === false);
       expect(rendered.result.current.feed.hasMore).toBe(false);
       expect(rendered.result.current.feed.feed.length).toBe(0);
+      expect(rendered.result.current.feed.timeWindowCounts).toEqual([
+        { newerThan: 3600, postCount: 0, communityCount: 0, complete: true },
+        { newerThan: Infinity, postCount: 0, communityCount: 0, complete: true },
+      ]);
 
       Community.prototype.update = update;
     });

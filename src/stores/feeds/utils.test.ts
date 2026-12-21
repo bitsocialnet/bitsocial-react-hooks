@@ -1,4 +1,5 @@
 import {
+  createTimeWindowCounters,
   getFilteredSortedFeeds,
   getLoadedFeeds,
   addAccountsComments,
@@ -48,6 +49,212 @@ describe("feeds utils", () => {
   afterAll(() => {
     // @ts-ignore
     accountsStore.getState = accountsGetState;
+  });
+
+  describe("alternative time windows", () => {
+    const now = Math.floor(Date.now() / 1000);
+    const post = (cid: string, extra = {}) => ({
+      cid,
+      communityAddress: "a",
+      timestamp: now - 600,
+      ...extra,
+    });
+    const count = (communities: any, pages = {}, options = {}, account = {}, freshest = {}) => {
+      const counters = createTimeWindowCounters([{ feedName: "feed", windows: [60, Infinity] }]);
+      const feeds = getFilteredSortedFeeds(
+        {
+          feed: {
+            communities: toCommunities(Object.keys(communities)),
+            accountId: mockAccountId,
+            newerThan: 1,
+            ...options,
+          },
+        },
+        communities,
+        pages,
+        makeMockAccounts(account),
+        freshest,
+        counters,
+      );
+      const { complete, windows } = counters.get("feed")!;
+      return {
+        complete,
+        posts: feeds.feed,
+        counts: [...windows.values()].map(({ postCount, communities }) => [
+          postCount,
+          communities.size,
+        ]),
+      };
+    };
+
+    test("counts distinct CIDs and communities after active sort, aliases, pins, blocks and filter", () => {
+      const comments = [
+        post("first"),
+        post("second", { communityAddress: "key" }),
+        post("blocked"),
+        post("author", { author: { publicKey: "muted" } }),
+        post("filtered"),
+        post("pinned", { pinned: true }),
+      ];
+      const a = {
+        publicKey: "key",
+        name: "a",
+        updatedAt: now,
+        posts: { pages: { active: { comments } } },
+      };
+      const options = {
+        sortType: "active",
+        communities: [{ name: "a" }, { publicKey: "key" }, { name: "blocked-community" }],
+        filter: { filter: (post: any) => post.cid !== "filtered", key: "filter" },
+      };
+      const account = {
+        blockedCids: { blocked: true },
+        blockedAddresses: { muted: true, "blocked-community": true },
+      };
+      const freshest = { first: post("first", { updatedAt: now, lastReplyTimestamp: now - 10 }) };
+      const result = count({ a, key: a }, {}, options, account, freshest);
+      expect(result).toEqual({
+        complete: true,
+        posts: [],
+        counts: [
+          [1, 1],
+          [2, 1],
+        ],
+      });
+      expect(
+        count({ a, key: a }, {}, { ...options, includeBlockedCids: true }, account, freshest)
+          .counts,
+      ).toEqual([
+        [1, 1],
+        [3, 1],
+      ]);
+    });
+
+    test("keeps known counts partial until the last linked page arrives", () => {
+      const a = {
+        address: "a",
+        updatedAt: now,
+        posts: { pages: { new: { comments: [post("first")], nextCid: "page" } } },
+      };
+      const pages = { page: { comments: [post("second")], nextCid: "last" } };
+      expect(count({ a })).toMatchObject({
+        complete: false,
+        counts: [
+          [0, 0],
+          [1, 1],
+        ],
+      });
+      expect(count({ a }, pages)).toMatchObject({
+        complete: false,
+        counts: [
+          [0, 0],
+          [2, 1],
+        ],
+      });
+      expect(count({ a }, { ...pages, last: { comments: [post("last")] } })).toMatchObject({
+        complete: true,
+        counts: [
+          [0, 0],
+          [3, 1],
+        ],
+      });
+    });
+
+    test("each default sort uses the same time for counting and expanding with mixed sources", () => {
+      const bumped = post("bumped", { lastReplyTimestamp: now - 10 });
+      const a = {
+        address: "a",
+        updatedAt: now,
+        posts: { pages: { active: { comments: [bumped] } } },
+      };
+      const empty = { address: "empty", updatedAt: now };
+      const b = {
+        address: "b",
+        updatedAt: now,
+        posts: {
+          pages: {
+            new: {
+              comments: [post("created", { communityAddress: "b", lastReplyTimestamp: now - 10 })],
+            },
+          },
+        },
+      };
+      for (const communities of [{ a }, { a, empty }, { a, b }]) {
+        const result = count(communities, {}, { newerThan: 60 });
+        expect(result.complete).toBe(true);
+        expect(result.counts[0]).toEqual([1, 1]);
+        expect(result.posts.map((p: any) => p.cid)).toEqual(["bumped"]);
+      }
+    });
+
+    test("counts only the selected account's queue pages when a public sort shares its name", () => {
+      const pending = (cid: string) => post(cid, { pendingApproval: true });
+      const a = {
+        address: "a",
+        updatedAt: now,
+        posts: {
+          pages: {
+            pendingApproval: {
+              comments: [pending("public"), { ...pending("wrong"), communityAddress: "elsewhere" }],
+            },
+          },
+        },
+        modQueue: { pageCids: { pendingApproval: "queue" } },
+      };
+      const pages = { "other:queue": { comments: [pending("other")] } };
+      const options = { modQueue: ["pendingApproval"] };
+      expect(count({ a }, pages, options)).toMatchObject({
+        complete: false,
+        counts: [
+          [0, 0],
+          [0, 0],
+        ],
+      });
+      const mine = { [`${mockAccountId}:queue`]: { comments: [pending("mine")] } };
+      expect(count({ a }, { ...pages, ...mine }, options)).toMatchObject({
+        complete: true,
+        counts: [
+          [0, 0],
+          [1, 1],
+        ],
+      });
+    });
+
+    test("distinguishes an empty page from missing, expired or unavailable data", () => {
+      const a = { address: "a", updatedAt: now, posts: { pages: { new: { comments: [] } } } };
+      expect(count({ a })).toMatchObject({
+        complete: true,
+        counts: [
+          [0, 0],
+          [0, 0],
+        ],
+      });
+      expect(count({ a, b: undefined }).complete).toBe(false);
+      expect(count({ a: { ...a, updatedAt: undefined } }).complete).toBe(false);
+      expect(count({ a: { ...a, fetchedAt: now - 7200 } }).complete).toBe(false);
+      const nonempty = { ...a, posts: { pages: { new: { comments: [post("first")] } } } };
+      expect(count({ a: nonempty }, {}, { sortType: "unpublished" }).complete).toBe(false);
+      const paged = { ...a, posts: { pageCids: { new: "first" } } };
+      expect(count({ a: paged }).complete).toBe(false);
+    });
+
+    test("a fresh empty community or queue has no remaining pages", () => {
+      const a = { address: "a", updatedAt: now };
+      expect(count({ a }).complete).toBe(true);
+      expect(count({ a }, {}, { modQueue: ["pendingApproval"] }).complete).toBe(true);
+      const b = {
+        address: "b",
+        updatedAt: now,
+        posts: { pages: { new: { comments: [post("other", { communityAddress: "b" })] } } },
+      };
+      expect(count({ a, b })).toMatchObject({
+        complete: true,
+        counts: [
+          [0, 0],
+          [1, 1],
+        ],
+      });
+    });
   });
 
   describe("getFilteredSortedFeeds preloaded-page branches", () => {
