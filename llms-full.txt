@@ -446,7 +446,15 @@ Challenges are keyed by challenge index: the position of the challenge in `commu
 
 **Migrating to 0.3.0.** pkc-js 0.0.152 changed the challenge messages from arrays to records keyed by challenge index, with no compatibility path: a client on 0.3.0 cannot complete challenges with a community on an older pkc-js, and an older client cannot complete them with a community on pkc-js 0.0.152 or later. To migrate, read `challenge.challenges` as a record instead of an array (no more `challenges.length`, `challenges.map` or positional indexes), answer with `publishChallengeAnswers({[challengeIndex]: answer})` with one key per entry (a challenge your interface completes without input, such as an iframe that verifies on its own, answers `""` under its own key), and key any `challengeRequest.challengeAnswers` pre-answers by challenge index, leaving out `challengeAnswers` when there are none. `publishChallengeAnswers()` called without answers now rejects instead of publishing an empty list. Existing array answers keep working through the deprecated positional mapping, which TypeScript marks as deprecated.
 
-Before `publishComment`, `publishCommentEdit`, `publishVote`, `publishCommentModeration`, or `publishCommunityEdit` signs a publication, hooks load the community challenge configuration and apply compatible wordfilters. The current `@bitsocial/wordfilter-challenge` contract uses a JSON array of `{src, dst}` objects in `wordfilter/v1/rules` and an optional JSON array of dot-notation paths in `wordfilter/v1/fieldNames`, both published through `publicOptions`. Every path starts with the publication type and is resolved against the publication being signed, so a path for another type is simply skipped. Without configured paths the defaults apply: `comment.content`, `comment.title`, `comment.author.displayName`, `commentEdit.content`, `commentEdit.reason`, `commentEdit.author.displayName`, and `vote.author.displayName`. Moderator and owner text is opt-in through configured paths (`commentModeration.commentModeration.reason`, `communityEdit.communityEdit.title`, `communityEdit.communityEdit.description`); structural and signing fields are never rewritten by community configuration. Matching is literal and case-insensitive under Unicode simple case folding, the same comparison the community uses (so the Kelvin sign `K` matches `k`), not regular-expression or Unicode-evasion matching. The transformed values are the values signed, published, and stored as the pending account publication. Hooks apply the rules with the package's own `applyWordfilters`, so they follow the contract's limits: if the merged rules do not settle within 32 passes, make more than 250,000 replacements, or grow a value past 80,000 characters, publication stops before signing. A community whose wordfilter challenges publish more than 256 rules in total is misconfigured, so hooks skip all of its rules and the community rejects the publication with its own error.
+Before signing a comment, edit, vote, moderation or community edit, hooks apply the community’s [BSIP-25 wordfilters](https://github.com/bitsocialnet/BSIPs/blob/master/BSIPS/bsip-25.md). Each challenge publishes a JSON array of `{src, dst}` rules in `publicOptions["wordfilter/v1/rules"]`. Its optional `wordfilter/v1/fieldNames` option holds a JSON array of paths. Without it, the defaults are `comment.content`, `comment.title`, `comment.author.displayName`, `commentEdit.content`, `commentEdit.reason`, `commentEdit.author.displayName` and `vote.author.displayName`.
+
+Hooks filter every configured string in the publication, including nested fields such as `comment.flairs.0.text` and `commentModeration.commentModeration.reason`. They skip missing fields, non-strings, other publication types and paths containing `__proto__`, `constructor` or `prototype`. The local `signer`, `challengeRequest` and routing address `communityAddress` are outside the signed publication.
+
+**Community rules can change links and CIDs.** A rule on `comment.quotedCids.0` can change which comment the author quotes. Community owners should configure only fields people write. Hooks skip automatic preview requests when a rule changes a link. The filtered values are what the client signs, publishes and stores.
+
+If a rule changes `vote.commentCid`, cancel the pending vote with the original CID. If two different CIDs resolve to the same vote target for one account, `publishVote` rejects the second request until the first vote settles or is cancelled.
+
+Hooks combine rules for each path in challenge order. Matching is literal and uses Unicode simple case folding. The client skips a malformed challenge, including one with a lone surrogate in a rule, and skips all wordfilters if the remaining challenges total more than 256 rules. The community can still reject the publication. Filtering stops publication if the text contains a lone surrogate, if the 32nd pass still makes a replacement, if a field needs over 250,000 replacements or if any replacement takes the field past 80,000 UTF-8 bytes.
 
 #### States Hooks
 
@@ -4308,6 +4316,24 @@ Native references: [Codex hooks](https://learn.chatgpt.com/docs/hooks), [Claude 
 Source: https://github.com/bitsocialnet/bitsocial-react-hooks/blob/master/CHANGELOG.md
 
 ```markdown
+# [0.10.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.9.1...v0.10.0) (2026-12-21)
+
+
+### Bug Fixes
+
+* **accounts:** keep active selection valid during account removal ([#239](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/239)) ([bab5743](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/bab57433101eccccf375122393d2344414ad8323))
+* **cache:** preserve recent entries across tab rotations ([#242](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/242)) ([ad5655d](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/ad5655d82775ea853d3f6901511324e2a428f1da))
+* **communities:** preserve shared sync status when another load fails ([#238](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/238)) ([424336f](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/424336f6ef014b3b412dbb826fed205c2663d80c))
+* **notifications:** order watcher updates and target moderation events ([#241](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/241)) ([f520e8c](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/f520e8cacfe1c00874c3d5b6b773f9437914d22c))
+* **notifications:** preserve read state and reply edits across tabs ([#240](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/240)) ([e307a38](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/e307a38ae5a36053ce03cd26df4210cd50d2e644))
+
+
+### Features
+
+* **accounts:** retry a failed comment in its original history row ([#243](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/243)) ([5efe543](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/5efe5434b7d0546767d0f77470274d95389be64b))
+
+
+
 ## [0.9.1](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.9.0...v0.9.1) (2026-12-19)
 
 

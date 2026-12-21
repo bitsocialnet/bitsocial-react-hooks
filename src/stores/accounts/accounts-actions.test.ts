@@ -327,6 +327,10 @@ describe("accounts-actions", () => {
   });
 
   describe("publication wordfilters", () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
     beforeEach(() => {
       communitiesStore.setState({
         communities: {
@@ -678,7 +682,7 @@ describe("accounts-actions", () => {
       );
     });
 
-    test("publishComment leaves fields outside a configured fieldNames subset alone", async () => {
+    test("publishComment signs and stores configured flair text and leaves other fields alone", async () => {
       communitiesStore.setState({
         communities: {
           "sub.bso": {
@@ -688,7 +692,10 @@ describe("accounts-actions", () => {
               {
                 publicOptions: {
                   "wordfilter/v1/rules": JSON.stringify([{ src: "forbidden", dst: "allowed" }]),
-                  "wordfilter/v1/fieldNames": JSON.stringify(["comment.title"]),
+                  "wordfilter/v1/fieldNames": JSON.stringify([
+                    "comment.title",
+                    "comment.flairs.0.text",
+                  ]),
                 },
               },
             ],
@@ -699,19 +706,69 @@ describe("accounts-actions", () => {
       const createComment = vi.spyOn(account.pkc, "createComment");
       createComment.mockClear();
 
-      await accountsActions.publishComment({
+      const pending = await accountsActions.publishComment({
         communityAddress: "sub.bso",
         title: "forbidden title",
         content: "forbidden content",
+        flairs: [{ text: "forbidden flair" }],
         onChallenge: (_challenge: any, comment: any) =>
           comment.publishChallengeAnswers({ "0": "4" }),
         onChallengeVerification: () => {},
       });
 
-      expect(createComment).toHaveBeenCalledWith(
-        expect.objectContaining({ title: "allowed title", content: "forbidden content" }),
-      );
+      const filtered = {
+        title: "allowed title",
+        content: "forbidden content",
+        flairs: [{ text: "allowed flair" }],
+      };
+      expect(createComment).toHaveBeenCalledWith(expect.objectContaining(filtered));
+      expect(pending).toMatchObject(filtered);
     });
+
+    test.each([
+      ["comment.link", "old", "new", "https://new.example/post", undefined],
+      ["comment.linkHtmlTagName", "img", "video", "https://old.example/post", "video"],
+    ])(
+      "publishComment respects %s when preparing link metadata",
+      async (field, src, dst, link, tag) => {
+        const account = Object.values(accountsStore.getState().accounts)[0];
+        const createComment = vi.spyOn(account.pkc, "createComment");
+        const dimensions = vi
+          .spyOn(await import("./utils"), "fetchCommentLinkDimensions")
+          .mockResolvedValue({ linkHtmlTagName: "img" });
+        const community = communitiesStore.getState().communities["sub.bso"];
+        communitiesStore.setState({
+          communities: {
+            "sub.bso": {
+              ...community,
+              challenges: [
+                {
+                  publicOptions: {
+                    "wordfilter/v1/rules": JSON.stringify([{ src, dst }]),
+                    "wordfilter/v1/fieldNames": JSON.stringify([field]),
+                  },
+                },
+              ],
+            },
+          },
+        } as any);
+        const verified = vi.fn();
+        await accountsActions.publishComment({
+          communityAddress: "sub.bso",
+          link: "https://old.example/post",
+          onChallenge: (_challenge: any, comment: any) =>
+            comment.publishChallengeAnswers({ "0": "4" }),
+          onChallengeVerification: verified,
+        });
+        await vi.waitFor(() => expect(verified).toHaveBeenCalled());
+        if (field === "comment.link") expect(dimensions).not.toHaveBeenCalled();
+        // After verification the store may create a separate instance for loading the CID.
+        const signed = createComment.mock.calls.findLast(([options]) => options?.signer)![0];
+        expect(signed.link).toBe(link);
+        expect(signed.linkHtmlTagName).toBe(tag);
+        expect(verified.mock.calls[0][1].link).toBe(link);
+      },
+    );
 
     test("publishComment merges multiple wordfilter challenges through the publish path", async () => {
       communitiesStore.setState({
@@ -5890,6 +5947,71 @@ describe("accounts-actions", () => {
       expect(accountVote._optimisticVoteTransitions).toBeUndefined();
       const persistedVotes = await accountsDatabase.getAccountVotes(accountId);
       expect(persistedVotes["abandon cid"].vote).toBe(0);
+    });
+
+    test("abandoning a vote restores the target selected by the community wordfilter", async () => {
+      const accountId = accountsStore.getState().activeAccountId!;
+      communitiesStore.setState({
+        communities: {
+          "sub.bso": {
+            address: "sub.bso",
+            updatedAt: 1,
+            challenges: [
+              {
+                publicOptions: {
+                  "wordfilter/v1/rules": JSON.stringify([{ src: "original", dst: "filtered" }]),
+                  "wordfilter/v1/fieldNames": JSON.stringify(["vote.commentCid"]),
+                },
+              },
+            ],
+          },
+        },
+      } as any);
+      const createVote = vi.spyOn(accountsStore.getState().accounts[accountId].pkc, "createVote");
+      await publishUnansweredVote("original cid", 1);
+      expect(createVote).toHaveBeenCalledWith(
+        expect.objectContaining({ commentCid: "filtered cid" }),
+      );
+      expect(accountsStore.getState().accountsVotes[accountId]["filtered cid"]?.vote).toBe(1);
+      // Two independent sessions cannot both roll back the same optimistic vote.
+      await expect(
+        accountsActions.publishVote({
+          communityAddress: "sub.bso",
+          commentCid: "filtered cid",
+          vote: -1,
+          onChallenge: () => {},
+          onChallengeVerification: () => {},
+        }),
+      ).rejects.toThrow("vote target");
+      // Changing the rules cannot retarget a second vote in the same pending session.
+      communitiesStore.setState({
+        communities: { "sub.bso": { address: "sub.bso", updatedAt: 2, challenges: [] } },
+      } as any);
+      await expect(publishUnansweredVote("original cid", -1)).rejects.toThrow("vote target");
+      expect(createVote).toHaveBeenCalledOnce();
+      await accountsActions.abandonVote("original cid");
+      const votes = accountsStore.getState().accountsVotes[accountId];
+      expect(votes["original cid"]).toBeUndefined();
+      expect(votes["filtered cid"].vote).toBe(0);
+      expect((await accountsDatabase.getAccountVotes(accountId))["filtered cid"].vote).toBe(0);
+    });
+
+    test("a slow stop cannot overwrite a new vote or make it inherit an abandoned vote", async () => {
+      const accountId = accountsStore.getState().activeAccountId!;
+      const [first] = await publishUnansweredVote("slow stop cid", 1);
+      let release!: () => void;
+      const stop = vi
+        .spyOn(first, "stop")
+        .mockReturnValue(new Promise<void>((resolve) => (release = resolve)));
+      const abandoning = accountsActions.abandonVote("slow stop cid");
+      await vi.waitFor(() => expect(stop).toHaveBeenCalled());
+      await publishUnansweredVote("slow stop cid", -1);
+      release();
+      await abandoning;
+      expect(accountsStore.getState().accountsVotes[accountId]["slow stop cid"].vote).toBe(-1);
+      await accountsActions.abandonVote("slow stop cid");
+      expect(accountsStore.getState().accountsVotes[accountId]["slow stop cid"].vote).toBe(0);
+      expect((await accountsDatabase.getAccountVotes(accountId))["slow stop cid"].vote).toBe(0);
     });
 
     test("restores the vote the comment had before the abandoned publication", async () => {
