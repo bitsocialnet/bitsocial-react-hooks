@@ -804,3 +804,207 @@ test.each([
   expect(publish).not.toHaveBeenCalled();
   expect(await disk()).toEqual([original]);
 });
+
+describe("saving a canceled retry", () => {
+  async function start() {
+    const [earlier, failed, twin] = await seed("earlier", "draft", "draft");
+    const onChallenge = vi.fn();
+    const onError = vi.fn();
+    const hook = renderHook(() => usePublishComment({ ...options, onChallenge, onError }));
+    await act(async () => {
+      await hook.result.current.retryFailedComment(failed);
+      publish.mock.calls[0][0].emit("statechange", "publishing");
+      publish.mock.calls[0][0].emit("publishingstatechange", "waiting-challenge-answers");
+      publish.mock.calls[0][0].emit("challenge", { challenges: { 0: { challenge: "prompt" } } });
+    });
+    const cancel: () => Promise<void> = onChallenge.mock.calls[0][2];
+    return { hook, earlier, pending: (await disk())[1], twin, onError, cancel };
+  }
+
+  test("one rejected save retries only the write and waits for durability before offering Retry", async () => {
+    const { hook, pending, twin, onError, cancel } = await start();
+    const first = Promise.withResolvers<never>();
+    const write = vi
+      .spyOn(database, "addAccountComment")
+      .mockImplementationOnce(() => first.promise);
+    let during: string | undefined;
+    await act(async () => {
+      const saving = cancel();
+      during = history()[1].publishingState;
+      first.reject(Error("quota"));
+      await saving;
+    });
+    expect(during).not.toBe("failed");
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(onError).not.toHaveBeenCalled();
+    expect(publish).toHaveBeenCalledTimes(1);
+    expect(history()[1].publishingState).toBe("failed");
+    hook.unmount();
+    await resetAccountsStore();
+    expect(history()[1]).toMatchObject({ ...pending, state: "stopped", publishingState: "failed" });
+    expect(history()[2]).toEqual(twin);
+    vi.spyOn(store.getState().accounts[id].pkc, "createComment").mockImplementation(create);
+    const next = renderHook(() => usePublishComment(options));
+    await act(async () => {
+      await next.result.current.retryFailedComment(history()[1]);
+    });
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+
+  test("a persistent save error is visible after unmount and the cancel callback can retry just the save", async () => {
+    const { hook, pending, twin, onError, cancel } = await start();
+    hook.unmount();
+    const write = vi.spyOn(database, "addAccountComment").mockRejectedValue(Error("quota"));
+    await cancel();
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(onError).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ message: expect.stringMatching(/could not save/i) }),
+      undefined,
+      { final: true },
+    );
+    expect(history()[1].publishingState).not.toBe("failed");
+    expect(history()[1].state).toBe("stopped");
+    expect((await disk())[1]).toEqual(pending);
+    write.mockRestore();
+    await Promise.all([cancel(), cancel()]);
+    expect(history()[1].publishingState).toBe("failed");
+    expect((await disk())[1]).toMatchObject({
+      ...pending,
+      state: "stopped",
+      publishingState: "failed",
+    });
+    expect((await disk())[2]).toEqual(twin);
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  test("recovering a save clears only the cancellation error", async () => {
+    const { hook, cancel } = await start();
+    const prior = Error("recoverable");
+    await act(async () => {
+      publish.mock.calls[0][0].emit("error", prior);
+    });
+    expect(hook.result.current.error).toBe(prior);
+    const write = vi.spyOn(database, "addAccountComment").mockRejectedValue(Error("quota"));
+    await act(cancel);
+    expect(hook.result.current.error?.message).toMatch(/could not save/i);
+    write.mockRestore();
+    await act(cancel);
+    expect(hook.result.current.errors).toEqual([prior]);
+    expect(history()[1].publishingState).toBe("failed");
+  });
+
+  test("the latest abandon can recover a save without dispatching or reviving a replaced row", async () => {
+    const { hook, pending, onError } = await start();
+    const write = vi.spyOn(database, "addAccountComment").mockRejectedValue(Error("quota"));
+    await act(async () => {
+      await hook.result.current.abandonPublish();
+    });
+    expect(hook.result.current.error?.message).toMatch(/could not save/i);
+    expect(onError).toHaveBeenCalledTimes(1);
+    write.mockRestore();
+    const replacement = { ...pending, publishAttemptId: "other" };
+    await database.addAccountComment(id, replacement, 1);
+    await act(async () => {
+      await hook.result.current.abandonPublish();
+    });
+    expect((await disk())[1]).toEqual(replacement);
+    expect(history()[1].publishingState).not.toBe("failed");
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["already-published", "unconfirmed", "succeeded"])(
+    "preserves a stored %s verdict with no CID",
+    async (publishingState) => {
+      const { pending, cancel } = await start();
+      const terminal = { ...pending, state: "stopped", publishingState };
+      await database.addAccountComment(id, terminal, 1);
+      await act(cancel);
+      expect((await disk())[1]).toEqual(terminal);
+      expect(history()[1].publishingState).not.toBe("failed");
+    },
+  );
+
+  test("merges a cancellation into the current stored attempt after another tab compacts", async () => {
+    const { earlier, pending, twin, cancel } = await start();
+    await database.deleteAccountComment(id, 0, earlier);
+    const updated = { ...pending, index: 0, postCid: "learned" };
+    await database.addAccountComment(id, updated, 0);
+    await act(cancel);
+    expect(await disk()).toEqual([
+      { ...updated, state: "stopped", publishingState: "failed" },
+      { ...twin, index: 1 },
+    ]);
+    expect(history()[1].publishingState).toBe("failed");
+  });
+
+  test("a save that committed before reporting an error is already durable", async () => {
+    const { onError, cancel } = await start();
+    const add = database.addAccountComment;
+    vi.spyOn(database, "addAccountComment").mockImplementationOnce(async (...args) => {
+      await add(...args);
+      throw Error("lost acknowledgement");
+    });
+    await act(cancel);
+    expect(onError).not.toHaveBeenCalled();
+    expect((await disk())[1].publishingState).toBe("failed");
+    expect(history()[1].publishingState).toBe("failed");
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  test("a missing verdict stays unconfirmed even while cancellation storage is down", async () => {
+    const { hook, cancel, pending } = await start();
+    const write = vi.spyOn(database, "addAccountComment").mockRejectedValue(Error("quota"));
+    await act(async () => {
+      await hook.result.current.publishChallengeAnswers({ "0": "answer" });
+      await cancel();
+    });
+    expect(history()[1].publishingState).toBe("unconfirmed");
+    expect((await disk())[1]).toEqual(pending);
+    write.mockRestore();
+    await act(async () => {
+      await hook.result.current.abandonPublish();
+    });
+    expect(hook.result.current.error).toBeUndefined();
+    expect((await disk())[1].publishingState).toBe("unconfirmed");
+    await act(async () => {
+      await hook.result.current.retryFailedComment(history()[1]);
+    });
+    expect(publish).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["shift", "delete", "accept", "remove account"])(
+    "a %s during a rejected save cannot redirect recovery",
+    async (change) => {
+      const { pending, twin, cancel } = await start();
+      const first = Promise.withResolvers<never>();
+      const actions = store.getState().accountsActions;
+      const name = store.getState().accounts[id].name;
+      vi.spyOn(database, "addAccountComment").mockImplementationOnce(() => first.promise);
+      await act(async () => {
+        const saving = cancel();
+        if (change === "shift") await actions.deleteComment(0);
+        if (change === "delete") await actions.deleteComment(1);
+        if (change === "accept")
+          await database.addAccountComment(id, { ...pending, cid: "accepted" }, 1);
+        await actions.createAccount("other");
+        await actions.setActiveAccount("other");
+        if (change === "remove account") await actions.deleteAccount(name);
+        first.reject(Error("quota"));
+        await saving;
+      });
+      expect(await database.getAccountComments(store.getState().activeAccountId!)).toEqual([]);
+      expect(publish).toHaveBeenCalledTimes(1);
+      const rows = await disk();
+      if (change === "remove account") return expect(rows).toEqual([]);
+      expect(rows.at(-1)).toEqual({ ...twin, index: rows.length - 1 });
+      if (change === "delete") return expect(rows).toHaveLength(2);
+      if (change === "accept") {
+        expect(rows[1].cid).toBe("accepted");
+        expect(history()[1].publishingState).not.toBe("failed");
+      } else {
+        expect(rows[0]).toMatchObject({ ...pending, index: 0, publishingState: "failed" });
+        expect(history()[0].publishingState).toBe("failed");
+      }
+    },
+  );
+});

@@ -63,7 +63,7 @@ Use `useAccount()?.karmaByCommunity?.[address]` for a breakdown of votes on loca
 
 `useCommentMedia({ comment })` classifies the primary link and reads the thumbnail without fetching it. `useReplies` can show validated inbox replies before a page arrives. An empty nested list accepts its first replies automatically and buffers later arrivals. See the [comments reference](docs/reference.md#comments-hooks) for streaming options and optimistic edit metadata.
 
-Use [`retryFailedComment`](docs/reference.md#retry-a-failed-comment) from `usePublishComment` to retry a failed post or reply in place. Pass the row from the account hook and keep its original publish options.
+Use [`retryFailedComment`](docs/reference.md#retry-a-failed-comment) from `usePublishComment` to retry a failed post or reply in place. Pass the row from the account hook and keep its original publish options. If the user cancels an unanswered challenge during a retry, offer Retry again only after the draft is saved as failed.
 
 ## Built-in Ethereum wallets
 

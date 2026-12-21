@@ -1155,7 +1155,9 @@ const deleteAccountComment = (
     deleteAccountCommentUnqueued(accountId, accountCommentIndex, expected, pendingWrite),
   );
 
-type CommentIdentity = string | { publishAttemptId: string; claimFailed?: boolean };
+type CommentIdentity =
+  | string
+  | { publishAttemptId: string; claimFailed?: boolean; cancelRetry?: boolean };
 
 // Under the comments lock, verify the identity even if the row still exists. One
 // deletion in another tab shifts later rows back one slot. Scan only on a miss.
@@ -1192,7 +1194,7 @@ const addAccountCommentUnqueued = async (
   accountCommentIndex?: number,
   identity?: CommentIdentity,
   deriveModeration?: (stored: Comment) => AccountCommentModerationNotifications | undefined,
-) => {
+): Promise<Comment | undefined> => {
   const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
   await ensureAccountCommentsDatabaseLayout(accountId);
   const length = (await accountCommentsDatabase.getItem("length")) || 0;
@@ -1210,11 +1212,24 @@ const addAccountCommentUnqueued = async (
           index: accountCommentIndex,
           comment: await accountCommentsDatabase.getItem(String(accountCommentIndex)),
         };
-    if (typeof identity === "object" && identity.claimFailed) {
+    if (typeof identity === "object" && (identity.claimFailed || identity.cancelRetry)) {
       if (!canClaimAttempt(accountCommentsDatabase))
         throw Error("Retry requires Web Locks on shared storage");
-      if (!stored || !isFailedAttempt(stored.comment))
+      if (identity.claimFailed && (!stored || !isFailedAttempt(stored.comment)))
         throw Error("Failed comment is no longer available");
+      if (identity.cancelRetry && stored) {
+        // A pending claim has no persisted publishing state. Never replace a
+        // verdict or lose fields another writer added while the prompt was open.
+        if (stored.comment.publishingState) {
+          if (
+            stored.comment.publishingState === comment.publishingState &&
+            stored.comment.state === "stopped"
+          )
+            return stored.comment;
+          return;
+        }
+        comment = { ...stored.comment, state: "stopped", publishingState: comment.publishingState };
+      }
     }
     if (!stored) return;
     accountCommentIndex = stored.index;
