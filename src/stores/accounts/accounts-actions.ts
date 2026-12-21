@@ -2031,7 +2031,9 @@ const saveRetryCancellation = async (
         (row.publishingState !== "unconfirmed" || publishingState === "unconfirmed"),
     );
   };
-  const show = (state: "stopped" | "failed" | "unconfirmed") => {
+  const show = (
+    state: "cancellation-pending" | "failed" | "unconfirmed" | "succeeded" | "already-published",
+  ) => {
     const index = currentIndex();
     if (index < 0) return;
     accountsStore.setState(({ accountsComments }) =>
@@ -2041,7 +2043,7 @@ const saveRetryCancellation = async (
     );
   };
   // Stop showing the prompt immediately, but only offer Retry after a durable failure.
-  show(publishingState === "failed" ? "stopped" : "unconfirmed");
+  show(publishingState === "failed" ? "cancellation-pending" : "unconfirmed");
   for (let attempt = 0; attempt < 2; attempt++) {
     const index = currentIndex();
     if (index < 0) return;
@@ -2061,7 +2063,14 @@ const saveRetryCancellation = async (
         { cause },
       );
     }
-    if (saved && publishingState === "failed") show("failed");
+    // Use the verdict observed under the lock, including an earlier confirmation
+    // or a commit whose acknowledgement was lost. Never downgrade uncertainty.
+    const verdict = saved?.publishingState;
+    if (verdict === "already-published" || verdict === "succeeded" || verdict === "unconfirmed") {
+      show(verdict);
+    } else if (publishingState === "failed" && saved?.state === "stopped" && verdict === "failed") {
+      show("failed");
+    }
     return;
   }
 };

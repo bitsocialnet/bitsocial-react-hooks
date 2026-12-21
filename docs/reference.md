@@ -937,7 +937,7 @@ A successful claim replaces the row in place with a fresh attempt before dispatc
 
 When you abandon a retry before dispatch or leave a received challenge unanswered, the draft becomes retryable once the cancellation is saved. If no challenge has arrived or answer submission has started, abandoning or timing out leaves the draft unconfirmed and does not automatically replay it.
 
-If saving the cancellation fails, the hook retries the local write once. A second failure reaches `onError` with `final: true` and the latest hook result’s `error`. To try saving again, retain and call the same challenge’s abandon callback, or use `abandonPublish()` while this is still the latest request. Neither path resends the comment.
+Until a retryable cancellation is saved, the account hooks keep the draft pending with `publishingState` set to `"cancellation-pending"`. Earlier recoverable errors remain available. If saving the cancellation fails, the hook retries the local write once. A second failure reaches `onError` with `final: true` and the latest hook result’s `error`. To try saving again, retain and call the same challenge’s abandon callback, or use `abandonPublish()` while this is still the latest request. Neither path resends the comment.
 
 A crash or a failed final write can leave a pending row on disk. Reload never sends it. Check for acceptance before making another post. This protects one local history across cooperating tabs. It cannot establish peer delivery or deduplicate older backups, synced copies or older clients.
 

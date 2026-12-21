@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { act, cleanup, renderHook } from "@testing-library/react";
-import { setPkcJs, useAccountComment, usePublishComment } from "../..";
+import { setPkcJs, useAccountComment, useAccountComments, usePublishComment } from "../..";
 import PkcJsMock from "../../lib/pkc-js/pkc-js-mock";
 import store, {
   resetAccountsDatabaseAndStore,
@@ -879,17 +879,45 @@ describe("saving a canceled retry", () => {
 
   test("recovering a save clears only the cancellation error", async () => {
     const { hook, cancel } = await start();
+    const views = renderHook(() => [
+      useAccountComment({ commentIndex: 1 }),
+      useAccountComments({ commentIndices: [1] }).accountComments[0],
+    ]);
     const prior = Error("recoverable");
     await act(async () => {
       publish.mock.calls[0][0].emit("error", prior);
     });
     expect(hook.result.current.error).toBe(prior);
-    const write = vi.spyOn(database, "addAccountComment").mockRejectedValue(Error("quota"));
-    await act(cancel);
+    const first = Promise.withResolvers<never>();
+    const write = vi
+      .spyOn(database, "addAccountComment")
+      .mockImplementationOnce(() => first.promise)
+      .mockRejectedValue(Error("quota"));
+    let saving!: Promise<void>;
+    act(() => {
+      saving = cancel();
+    });
+    const statuses = () => views.result.current.map((row) => row.state);
+    const during = statuses();
+    await act(async () => {
+      first.reject(Error("quota"));
+      await saving;
+    });
     expect(hook.result.current.error?.message).toMatch(/could not save/i);
+    expect(during).toEqual(["pending", "pending"]);
+    expect(statuses()).toEqual(["pending", "pending"]);
+    const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 24 * 60 * 60 * 1000);
+    views.rerender();
+    clock.mockRestore();
+    expect(statuses()).toEqual(["pending", "pending"]);
+    for (const row of views.result.current) {
+      expect(row.error).toBe(prior);
+      expect(row.errors).toEqual([prior]);
+    }
     write.mockRestore();
     await act(cancel);
     expect(hook.result.current.errors).toEqual([prior]);
+    expect(statuses()).toEqual(["failed", "failed"]);
     expect(history()[1].publishingState).toBe("failed");
   });
 
@@ -920,7 +948,8 @@ describe("saving a canceled retry", () => {
       await database.addAccountComment(id, terminal, 1);
       await act(cancel);
       expect((await disk())[1]).toEqual(terminal);
-      expect(history()[1].publishingState).not.toBe("failed");
+      expect(history()[1]).toMatchObject({ state: "stopped", publishingState });
+      expect(publish).toHaveBeenCalledTimes(1);
     },
   );
 

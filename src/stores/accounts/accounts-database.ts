@@ -1220,14 +1220,7 @@ const addAccountCommentUnqueued = async (
       if (identity.cancelRetry && stored) {
         // A pending claim has no persisted publishing state. Never replace a
         // verdict or lose fields another writer added while the prompt was open.
-        if (stored.comment.publishingState) {
-          if (
-            stored.comment.publishingState === comment.publishingState &&
-            stored.comment.state === "stopped"
-          )
-            return stored.comment;
-          return;
-        }
+        if (stored.comment.publishingState) return stored.comment;
         comment = { ...stored.comment, state: "stopped", publishingState: comment.publishingState };
       }
     }
