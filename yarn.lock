@@ -319,7 +319,7 @@ __metadata:
   resolution: "@bitsocial/bitsocial-react-hooks@workspace:."
   dependencies:
     "@bitsocial/bso-resolver": "npm:0.3.2"
-    "@bitsocial/wordfilter-challenge": "npm:0.5.0"
+    "@bitsocial/wordfilter-challenge": "npm:0.5.4"
     "@noble/curves": "npm:2.4.0"
     "@noble/hashes": "npm:2.4.0"
     "@pkcprotocol/pkc-js": "npm:0.0.198"
@@ -385,15 +385,15 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@bitsocial/wordfilter-challenge@npm:0.5.0":
-  version: 0.5.0
-  resolution: "@bitsocial/wordfilter-challenge@npm:0.5.0"
+"@bitsocial/wordfilter-challenge@npm:0.5.4":
+  version: 0.5.4
+  resolution: "@bitsocial/wordfilter-challenge@npm:0.5.4"
   peerDependencies:
     "@pkcprotocol/pkc-js": ">=0.0.171"
   peerDependenciesMeta:
     "@pkcprotocol/pkc-js":
       optional: true
-  checksum: 10c0/6a8f1e79fd4f7c639e3d1bfe7bbadf820720897962ad5ce4ffe0b1975b709413ab857244131a64b56c78c1e8fd98b5d7cc4bdb62c07e782aca71c18142a266f6
+  checksum: 10c0/4a6efe5ae00619a7749e93f04ea621d07a2525f6e566c08423ad322ce3a0f5248f966ba70603bd00a223274a7c790b3cdafc087f702e41f896e3afe08f70299a
   languageName: node
   linkType: hard
 

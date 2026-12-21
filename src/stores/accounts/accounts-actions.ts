@@ -180,16 +180,22 @@ const loadCommentAuthor = async (
   }
 };
 
+const loadPublicationChallenges = async (communityAddress: unknown, account: Account) => {
+  if (typeof communityAddress !== "string" || !communityAddress) return;
+  const community = await loadPublicationCommunity(communityAddress, account);
+  return community?.challenges;
+};
+
 const applyPublicationWordfilters = async <T extends Record<string, any>>(
   publicationType: string,
   options: T,
   account: Account,
-) => {
-  const communityAddress = options.communityAddress;
-  if (typeof communityAddress !== "string" || !communityAddress) return options;
-  const community = await loadPublicationCommunity(communityAddress, account);
-  return applyCommunityWordfilters(publicationType, options, community?.challenges);
-};
+) =>
+  applyCommunityWordfilters(
+    publicationType,
+    options,
+    await loadPublicationChallenges(options.communityAddress, account),
+  );
 
 type PublishSession = {
   accountId: string;
@@ -207,10 +213,13 @@ const activePublishSessions = new Map<string, PublishSession>();
 const abandonedPublishSessionIds = new Set<string>();
 
 type VotePublishSession = {
+  // Callers cancel by the requested CID. The signed vote and its rollback use the filtered CID.
+  targetCid?: string;
   // Signing timestamps have second precision, so order rapid votes by invocation.
   sequence: number;
   latestVerified: number;
   latestStoredIndex?: number;
+  latestWrite?: Promise<void>;
   // the account vote restored when the burst is abandoned or one of its publications failed: the one
   // the first publication replaced, or the latest verified vote of the burst
   previousAccountVote: AccountVote | undefined;
@@ -415,11 +424,7 @@ const abandonAccountPublishSessions = (accountId: string) => {
   }
 };
 
-const startVotePublishSession = (
-  accountId: string,
-  commentCid: string,
-  previousAccountVote: AccountVote | undefined,
-) => {
+const startVotePublishSession = (accountId: string, commentCid: string) => {
   const key = getVotePublishSessionKey(accountId, commentCid);
   const session = activeVotePublishSessions.get(key);
   // a retry or a rapid second vote joins the running session so the revert target stays the vote the
@@ -428,7 +433,7 @@ const startVotePublishSession = (
   const startedSession: VotePublishSession = {
     sequence: 0,
     latestVerified: 0,
-    previousAccountVote,
+    previousAccountVote: undefined,
     publications: new Set(),
     creating: 0,
   };
@@ -440,12 +445,28 @@ const endVotePublishSession = (accountId: string, commentCid: string) => {
   activeVotePublishSessions.delete(getVotePublishSessionKey(accountId, commentCid));
 };
 
+// A community can rewrite vote.commentCid. Only one session can own the optimistic
+// write for the resulting CID, or cancelling either one could undo the other's vote.
+const bindVoteTarget = (accountId: string, session: VotePublishSession, targetCid: string) => {
+  if (session.targetCid === targetCid) return;
+  if (session.targetCid !== undefined) {
+    throw Error("The community changed the vote target while a vote was pending");
+  }
+  const prefix = getVotePublishSessionKey(accountId, "");
+  for (const [key, other] of activeVotePublishSessions) {
+    if (other.targetCid === targetCid && key.startsWith(prefix)) {
+      throw Error("Another pending vote has the same vote target after word filtering");
+    }
+  }
+  session.targetCid = targetCid;
+  session.previousAccountVote = accountsStore.getState().accountsVotes[accountId]?.[targetCid];
+};
+
 const restoreAccountVote = async (
   accountId: string,
-  commentCid: string,
-  { previousAccountVote, latestStoredIndex }: VotePublishSession,
+  { targetCid: commentCid, previousAccountVote, latestStoredIndex }: VotePublishSession,
 ) => {
-  if (isAccountDeleted(accountId)) return;
+  if (commentCid === undefined || isAccountDeleted(accountId)) return;
   const currentAccountVote = accountsStore.getState().accountsVotes[accountId]?.[commentCid];
   // nothing was written optimistically, so there is nothing to restore
   if (currentAccountVote === previousAccountVote) return;
@@ -2095,7 +2116,20 @@ const publishCommentForAccount = async (
       ...options,
       author: publicationAuthor,
     });
-    return applyPublicationWordfilters("comment", createCommentOptions, account);
+    const challenges = await loadPublicationChallenges(
+      createCommentOptions.communityAddress,
+      account,
+    );
+    const filtered = applyCommunityWordfilters("comment", createCommentOptions, challenges);
+    // Never fetch a community-supplied URL or attach the original URL's metadata to a different link.
+    // The preview can add linkHtmlTagName after the first validation, so filter that too.
+    const link = filtered.link;
+    const loadDimensions =
+      link && link === options.link
+        ? async () =>
+            applyCommunityWordfilters("comment", await getCommentLinkDimensions(link), challenges)
+        : undefined;
+    return { filtered, loadDimensions };
   };
   const createAccountComment = (createCommentOptions: any, author: Author, index: number) =>
     addShortAddressesToAccountComment(
@@ -2129,13 +2163,14 @@ const publishCommentForAccount = async (
 
   // the client's options, without callbacks, as last published: onBeforeRepublish receives them
   let publicationOptions = getCommentPublicationOptions(publishCommentOptions, retryAttemptId);
-  let createCommentOptions: any = await createPublishCommentOptions(publicationOptions);
+  const initial = await createPublishCommentOptions(publicationOptions);
+  let createCommentOptions: any = initial.filtered;
 
   const validatedComment = await account.pkc.createComment(createCommentOptions);
 
   // set fetching link dimensions state
   let fetchingLinkDimensionsStates: { state: string; publishingState: string };
-  if (publishCommentOptions.link) {
+  if (initial.loadDimensions) {
     publishCommentOptions.onPublishingStateChange?.("fetching-link-dimensions");
     fetchingLinkDimensionsStates = {
       state: "publishing",
@@ -2437,11 +2472,12 @@ const publishCommentForAccount = async (
       accountName,
       account,
     });
-    let nextCreateCommentOptions = await createPublishCommentOptions(nextPublicationOptions);
-    if (nextPublicationOptions.link) {
+    const refreshed = await createPublishCommentOptions(nextPublicationOptions);
+    let nextCreateCommentOptions = refreshed.filtered;
+    if (refreshed.loadDimensions) {
       nextCreateCommentOptions = {
         ...nextCreateCommentOptions,
-        ...(await getCommentLinkDimensions(nextPublicationOptions.link)),
+        ...(await refreshed.loadDimensions()),
       };
     }
     const validatedComment = await account.pkc.createComment(nextCreateCommentOptions);
@@ -2787,14 +2823,11 @@ const publishCommentForAccount = async (
   void withPublisher(account, async () => {
     if (!pendingPublishSession || isPublishSessionAbandoned(publishSessionId)) return;
     try {
-      if (publishCommentOptions.link) {
+      if (initial.loadDimensions) {
         const cancelled = new Promise<void>((resolve) => {
           pendingPublishSession.cancelPreview = resolve;
         });
-        const dimensions = await Promise.race([
-          getCommentLinkDimensions(publishCommentOptions.link),
-          cancelled,
-        ]);
+        const dimensions = await Promise.race([initial.loadDimensions(), cancelled]);
         delete pendingPublishSession.cancelPreview;
         if (!dimensions || isPublishSessionAbandoned(publishSessionId)) return;
         createCommentOptions = { ...createCommentOptions, ...dimensions };
@@ -2949,11 +2982,7 @@ const publishVoteForAccount = async (
   delete createVoteOptions._onVotePublishSession;
   const { commentCid } = createVoteOptions;
   // started before the community's wordfilters load, so abandoning the vote meanwhile ends it
-  const votePublishSession = startVotePublishSession(
-    account.id,
-    commentCid,
-    accountsStore.getState().accountsVotes[account.id]?.[commentCid],
-  );
+  const votePublishSession = startVotePublishSession(account.id, commentCid);
   const voteSequence = ++votePublishSession.sequence;
   const votePublishSessionKey = getVotePublishSessionKey(account.id, commentCid);
   const isVotePublishSessionActive = () =>
@@ -2962,19 +2991,35 @@ const publishVoteForAccount = async (
   publishVoteOptions._onVotePublishSession?.(() =>
     abandonVotePublishSession(account.id, commentCid, votePublishSession),
   );
+  const endVotePublishSessionIfSettled = async () => {
+    if (
+      votePublishSession.publications.size !== 0 ||
+      votePublishSession.creating !== 0 ||
+      !isVotePublishSessionActive()
+    ) {
+      return;
+    }
+    activeVotePublishSessions.delete(votePublishSessionKey);
+    if (!votePublishSession.failed) return;
+    try {
+      // the optimistic write may still be running when the publication fails fast
+      await votePublishSession.latestWrite;
+      await restoreAccountVote(account.id, votePublishSession);
+    } catch (error) {
+      log.error("accountsActions.publishVote restore failed vote error", { error });
+    }
+  };
+
   // counted as a vote being created, so the rest of the burst can't end the session meanwhile
   votePublishSession.creating++;
   try {
     createVoteOptions = await applyPublicationWordfilters("vote", createVoteOptions, account);
+    if (isVotePublishSessionActive() && !isAccountDeleted(account.id)) {
+      bindVoteTarget(account.id, votePublishSession, createVoteOptions.commentCid);
+    }
   } catch (error) {
     votePublishSession.creating--;
-    if (
-      votePublishSession.publications.size === 0 &&
-      votePublishSession.creating === 0 &&
-      isVotePublishSessionActive()
-    ) {
-      endVotePublishSession(account.id, commentCid);
-    }
+    await endVotePublishSessionIfSettled();
     throw error;
   }
   votePublishSession.creating--;
@@ -3019,8 +3064,6 @@ const publishVoteForAccount = async (
     }
   };
 
-  let resolveAccountVoteWritten!: () => void;
-  const accountVoteWritten = new Promise<void>((resolve) => (resolveAccountVoteWritten = resolve));
   // a publication is verified, rejected by the community, or failed to publish: it is no longer
   // abandonable. The session ends only once no other publication of the burst is waiting on its
   // challenge or still being created, and only if a newer session has not replaced it in the
@@ -3040,29 +3083,9 @@ const publishVoteForAccount = async (
     }
     await endVotePublishSessionIfSettled();
   };
-  const endVotePublishSessionIfSettled = async () => {
-    if (
-      votePublishSession.publications.size !== 0 ||
-      votePublishSession.creating !== 0 ||
-      !isVotePublishSessionActive()
-    ) {
-      return;
-    }
-    activeVotePublishSessions.delete(votePublishSessionKey);
-    if (!votePublishSession.failed) return;
-    try {
-      // the optimistic write may still be running when the publication fails fast
-      await accountVoteWritten;
-      await restoreAccountVote(account.id, createVoteOptions.commentCid, votePublishSession);
-    } catch (error) {
-      log.error("accountsActions.publishVote restore failed vote error", { error });
-    }
-  };
-
   let vote = await createSessionVote().catch(async (error) => {
     // nothing was published or written for this vote, but an earlier vote of the burst may have
     // failed while it was being created and left the session for this one to end
-    resolveAccountVoteWritten();
     await endVotePublishSessionIfSettled();
     throw error;
   });
@@ -3139,6 +3162,10 @@ const publishVoteForAccount = async (
     });
   };
 
+  let resolveAccountVoteWritten!: () => void;
+  votePublishSession.latestWrite = new Promise<void>(
+    (resolve) => (resolveAccountVoteWritten = resolve),
+  );
   publishAndRetryFailedChallengeVerification();
   try {
     votePublishSession.latestStoredIndex = await accountsDatabase.addAccountVote(
@@ -3198,6 +3225,9 @@ const abandonVotePublishSession = async (
   const account = accountsStore.getState().accounts[accountId];
   if (!account) return;
   await withPublisher(account, async () => {
+    // Queue the rollback behind the optimistic write, before a slow stop lets a new
+    // vote inherit the cancelled value or get overwritten when stop completes.
+    const rollback = session.latestWrite?.then(() => restoreAccountVote(accountId, session));
     for (const publication of session.publications) {
       try {
         const stop = publication?.stop?.bind(publication);
@@ -3214,7 +3244,7 @@ const abandonVotePublishSession = async (
         });
       }
     }
-    await restoreAccountVote(accountId, commentCid, session);
+    await rollback;
   });
   log("accountsActions.abandonVote", { accountId, commentCid });
 };
