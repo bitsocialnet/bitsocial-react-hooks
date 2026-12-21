@@ -49,6 +49,7 @@ import {
   getFeedsCommunitiesPostsPagesFirstUpdatedAts,
   getFilteredSortedFeeds,
   createTimeWindowCounters,
+  type TimeWindowCounter,
   getFeedsCommunityKeysWithNewerPosts,
   getFeedsCommunityKeysWithMore,
   getFeedsCommunityKeysWithUnavailableSort,
@@ -65,6 +66,33 @@ type TimeWindowRequest = {
   feedName: string;
   windows: readonly number[];
   counts?: FeedTimeWindowCount[];
+};
+
+const withWindowCounts = (
+  request: TimeWindowRequest,
+  counter: TimeWindowCounter,
+): TimeWindowRequest => {
+  const counts = request.windows.map((newerThan, index) => {
+    const { postCount, communities } = counter.windows.get(newerThan)!;
+    const previous = request.counts?.[index];
+    if (
+      previous &&
+      previous.postCount === postCount &&
+      previous.communityCount === communities.size &&
+      previous.complete === counter.complete
+    ) {
+      return previous;
+    }
+    return {
+      newerThan,
+      postCount,
+      communityCount: communities.size,
+      complete: counter.complete,
+    };
+  });
+  return counts.some((count, index) => count !== request.counts?.[index])
+    ? { ...request, counts }
+    : request;
 };
 
 type FeedsState = {
@@ -190,10 +218,25 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
 
   // Windows belong to a mounted hook, independently of shared feed pagination and auto-updates.
   watchTimeWindows(id, feedName, windows) {
+    // A change to the requested windows alone must not age the buffer or trigger prefetch.
+    // Read just this feed's cached candidates. Subsequent feed updates share the normal pass.
+    const options = getState().feedsOptions[feedName];
+    if (!options) return () => {};
+    const request = { feedName, windows };
+    const counters = createTimeWindowCounters([request]);
+    const { communitiesPages, comments } = communitiesPagesStore.getState();
+    getFilteredSortedFeeds(
+      { [feedName]: options },
+      communitiesStore.getState().communities,
+      communitiesPages,
+      accountsStore.getState().accounts,
+      comments,
+      counters,
+    );
+    const counted = withWindowCounts(request, counters.get(feedName)!);
     setState(({ timeWindowRequests }: FeedsState) => ({
-      timeWindowRequests: { ...timeWindowRequests, [id]: { feedName, windows } },
+      timeWindowRequests: { ...timeWindowRequests, [id]: counted },
     }));
-    getState().updateFeeds();
     return () =>
       setState(({ timeWindowRequests }: FeedsState) => ({
         timeWindowRequests: withoutFeed(timeWindowRequests, id),
@@ -625,27 +668,7 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
         const counter = counters.get(request.feedName);
         if (!counter || request !== timeWindowRequests[id] || !feedsOptions[request.feedName])
           continue;
-        const counts = request.windows.map((newerThan, index) => {
-          const { postCount, communities } = counter.windows.get(newerThan)!;
-          const previous = request.counts?.[index];
-          if (
-            previous &&
-            previous.postCount === postCount &&
-            previous.communityCount === communities.size &&
-            previous.complete === counter.complete
-          ) {
-            return previous;
-          }
-          return {
-            newerThan,
-            postCount,
-            communityCount: communities.size,
-            complete: counter.complete,
-          };
-        });
-        if (counts.some((count, index) => count !== request.counts?.[index])) {
-          timeWindowRequests[id] = { ...request, counts };
-        }
+        timeWindowRequests[id] = withWindowCounts(request, counter);
       }
       setState((state: FeedsState) => ({
         timeWindowRequests,
@@ -701,7 +724,15 @@ const initializeFeedsStore = async () => {
   // subscribe to communities store changes
   communitiesStore.subscribe(updateFeedsOnFeedsCommunitiesChange);
   // subscribe to bufferedFeedsCommunitiesPostCounts change
-  feedsStore.subscribe(addCommunitiesPagesOnLowBufferedFeedsCommunitiesPostCounts);
+  feedsStore.subscribe((state, previous) => {
+    // A count subscription starting or stopping does not change the feed buffers.
+    if (
+      state.timeWindowRequests !== previous.timeWindowRequests &&
+      state.bufferedFeedsCommunitiesPostCounts === previous.bufferedFeedsCommunitiesPostCounts
+    )
+      return;
+    addCommunitiesPagesOnLowBufferedFeedsCommunitiesPostCounts();
+  });
   // subscribe to communities pages store changes
   communitiesPagesStore.subscribe(updateFeedsOnFeedsCommunitiesPagesChange);
   // subscribe to accounts store change (for blocked addresses)

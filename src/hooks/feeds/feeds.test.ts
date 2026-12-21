@@ -956,6 +956,49 @@ describe("feeds", () => {
       }
     });
 
+    test("changing only timeWindowCounts cannot drain an aging buffer and fetch another page", async () => {
+      const address = "aging.bso";
+      const realNow = Date.now;
+      const timestamp = Math.floor(realNow() / 1000);
+      const comments = Array.from({ length: 60 }, (_, i) => ({
+        cid: "post-" + i,
+        communityAddress: address,
+        timestamp,
+      }));
+      const getPage = vi
+        .spyOn(Pages.prototype, "getPage")
+        .mockResolvedValueOnce({ comments, nextCid: "another" } as any)
+        .mockResolvedValue({ comments: [] } as any);
+      const clock = vi.spyOn(Date, "now");
+      const options = {
+        communities: toCommunities([address]),
+        sortType: "new",
+        newerThan: 60,
+        postsPerPage: 1,
+      };
+      try {
+        rendered.rerender({ ...options, timeWindows: [60] });
+        await waitFor(() => rendered.result.current.bufferedFeed.length === 59);
+        // Let any queued initial feed calculation finish before advancing the clock.
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 220));
+        });
+        expect(rendered.result.current.bufferedFeed).toHaveLength(59);
+        expect(getPage).toHaveBeenCalledTimes(1);
+        clock.mockImplementation(() => realNow() + 120000);
+        rendered.rerender({ ...options, timeWindows: [60, 3600] });
+        await waitFor(() => rendered.result.current.timeWindowCounts?.[1]?.postCount === 60);
+        expect(rendered.result.current.timeWindowCounts?.map((w: any) => w.postCount)).toEqual([
+          0, 60,
+        ]);
+        expect(getPage).toHaveBeenCalledTimes(1);
+        expect(rendered.result.current.bufferedFeed).toHaveLength(59);
+      } finally {
+        clock.mockRestore();
+        getPage.mockRestore();
+      }
+    });
+
     test("timeWindowCounts sees older posts in an empty feed and shares pagination across subscribers", async () => {
       const day = 86400;
       const now = Math.floor(Date.now() / 1000);

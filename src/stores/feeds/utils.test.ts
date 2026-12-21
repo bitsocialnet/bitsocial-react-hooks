@@ -160,12 +160,45 @@ describe("feeds utils", () => {
       });
     });
 
+    test("each default sort uses the same time for counting and expanding with mixed sources", () => {
+      const bumped = post("bumped", { lastReplyTimestamp: now - 10 });
+      const a = {
+        address: "a",
+        updatedAt: now,
+        posts: { pages: { active: { comments: [bumped] } } },
+      };
+      const empty = { address: "empty", updatedAt: now };
+      const b = {
+        address: "b",
+        updatedAt: now,
+        posts: {
+          pages: {
+            new: {
+              comments: [post("created", { communityAddress: "b", lastReplyTimestamp: now - 10 })],
+            },
+          },
+        },
+      };
+      for (const communities of [{ a }, { a, empty }, { a, b }]) {
+        const result = count(communities, {}, { newerThan: 60 });
+        expect(result.complete).toBe(true);
+        expect(result.counts[0]).toEqual([1, 1]);
+        expect(result.posts.map((p: any) => p.cid)).toEqual(["bumped"]);
+      }
+    });
+
     test("counts only the selected account's queue pages when a public sort shares its name", () => {
       const pending = (cid: string) => post(cid, { pendingApproval: true });
       const a = {
         address: "a",
         updatedAt: now,
-        posts: { pages: { pendingApproval: { comments: [pending("public")] } } },
+        posts: {
+          pages: {
+            pendingApproval: {
+              comments: [pending("public"), { ...pending("wrong"), communityAddress: "elsewhere" }],
+            },
+          },
+        },
         modQueue: { pageCids: { pendingApproval: "queue" } },
       };
       const pages = { "other:queue": { comments: [pending("other")] } };

@@ -143,7 +143,7 @@ const reconcileLoadedModQueueFeed = async (
 };
 
 // Share counters across callers requesting the same windows, only for the current calculation.
-type TimeWindowCounter = {
+export type TimeWindowCounter = {
   complete: boolean;
   windows: Map<number, { postCount: number; communities: Set<string> }>;
 };
@@ -168,12 +168,12 @@ const countTimeWindowPost = (
   timestamp: number,
   now: number,
 ) => {
+  const source = postSources.get(cid);
+  if (!source) return;
   if (!cid || !Number.isFinite(timestamp)) {
     counter.complete = false;
     return;
   }
-  const source = postSources.get(cid);
-  if (!source) return;
   postSources.delete(cid); // Count each CID once, even if multiple pages include it.
   for (const [seconds, window] of counter.windows) {
     if (timestamp > now - seconds) {
@@ -213,6 +213,22 @@ export const getFilteredSortedFeeds = (
       sortType = modQueue[0];
       pageType = "modQueue";
     }
+
+    const resolvedDefaultSortTypes = communityKeys.map((communityKey) =>
+      resolvePostSortType(communities[communityKey], feedsOptions[feedName].sortType),
+    );
+    const uniqueResolvedDefaultSortTypes = new Set(resolvedDefaultSortTypes);
+    const originalSortType =
+      feedsOptions[feedName].sortType ||
+      (uniqueResolvedDefaultSortTypes.size === 1 ? resolvedDefaultSortTypes[0] : undefined);
+    // With different defaults, each community still applies its own time filter.
+    // An empty source has no default and must not disable recent replies elsewhere.
+    const activePosts =
+      !originalSortType &&
+      (counter || newerThanTimestamp) &&
+      resolvedDefaultSortTypes.includes("active")
+        ? new Set<Comment>()
+        : undefined;
 
     // find all fetched posts, each community's in the order its pages list them
     const communityFeedPosts: { community: Community; posts: any[] }[] = [];
@@ -254,7 +270,7 @@ export const getFilteredSortedFeeds = (
           // posts are manually validated, could have fake communityAddress
           if (!doesCommentMatchCommunityRef(post, communityRef, community)) {
             if (hasLegacyCommunityAddress(post)) continue;
-            if (counter) counter.complete = false;
+            if (counter && pageType === "posts") counter.complete = false;
             break;
           }
           const nextPost = getFeedPost(post, communityRef, community, modQueue, freshestComments);
@@ -320,17 +336,13 @@ export const getFilteredSortedFeeds = (
           }
         } else if (counter) counter.complete = false;
       }
+      if (activePosts && resolvedDefaultSortTypes[communityIndex] === "active") {
+        for (const post of communityPosts) activePosts.add(post);
+      }
       communityFeedPosts.push({ community, posts: communityPosts });
     }
 
     // sort the feed before filtering to get more accurate results
-    const resolvedDefaultSortTypes = communityKeys.map((communityKey) =>
-      resolvePostSortType(communities[communityKey], feedsOptions[feedName].sortType),
-    );
-    const uniqueResolvedDefaultSortTypes = new Set(resolvedDefaultSortTypes);
-    const originalSortType =
-      feedsOptions[feedName].sortType ||
-      (uniqueResolvedDefaultSortTypes.size === 1 ? resolvedDefaultSortTypes[0] : undefined);
     // a community's pages of a sort file already arrive in its order; re-sorting them with the
     // built-in sorter of the same name would undo a sort the client cannot reproduce. A sort served
     // from another sort's complete page still needs the client sort. Feeds over several communities
@@ -387,7 +399,7 @@ export const getFilteredSortedFeeds = (
       if (newerThanTimestamp || counter) {
         // Alternative windows see the same candidates before applying this feed's cutoff.
         const timestamp =
-          originalSortType === "active"
+          originalSortType === "active" || activePosts?.has(post)
             ? post.lastReplyTimestamp || post.timestamp
             : post.timestamp;
         if (counter && postSources) {
