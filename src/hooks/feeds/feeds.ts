@@ -52,6 +52,7 @@ export function useFeed(options?: UseFeedOptions): UseFeedResult {
     postsPerPage,
     filter,
     newerThan,
+    timeWindows,
     accountComments,
     modQueue,
     includeBlockedCids,
@@ -65,6 +66,7 @@ export function useFeed(options?: UseFeedOptions): UseFeedResult {
     postsPerPage,
     filter,
     newerThan,
+    timeWindows,
     accountComments,
     includeBlockedCids,
   });
@@ -119,6 +121,31 @@ export function useFeed(options?: UseFeedOptions): UseFeedResult {
   const communityKeysWithUnavailableSort = useFeedsStore(
     (state) => state.feedsCommunityKeysWithUnavailableSort[feedName],
   );
+  // Keep the subscription stable for an inline array with the same durations.
+  const windows = useMemo(
+    () => (timeWindows?.length ? [...timeWindows] : undefined),
+    [timeWindows?.join(",")],
+  );
+  const subscriptionId = autoUpdateSubscriptionId.current;
+  const windowCounts = useFeedsStore((state) => {
+    // As with communityKeysWithMore, wait for the first calculation after a reset or expansion.
+    if (!windows || !state.feedsCommunityKeysWithMore[feedName]) return;
+    const request = state.timeWindowRequests[subscriptionId];
+    return request?.feedName === feedName && request.windows === windows
+      ? request.counts
+      : undefined;
+  });
+  const timeWindowCounts = useMemo(
+    () =>
+      windowCounts ??
+      windows?.map((newerThan) => ({
+        newerThan,
+        postCount: 0,
+        communityCount: 0,
+        complete: !uniqueCommunityRefs.length,
+      })),
+    [windowCounts, windows, uniqueCommunityRefs.length],
+  );
 
   // add feed to store
   useEffect(() => {
@@ -152,10 +179,15 @@ export function useFeed(options?: UseFeedOptions): UseFeedResult {
     if (!uniqueCommunityRefs.length || !account) {
       return;
     }
-    const subscriberId = autoUpdateSubscriptionId.current;
-    startFeedAutoUpdate(feedName, subscriberId);
-    return () => stopFeedAutoUpdate(feedName, subscriberId);
+    startFeedAutoUpdate(feedName, subscriptionId);
+    return () => stopFeedAutoUpdate(feedName, subscriptionId);
   }, [feedName]);
+
+  useEffect(() => {
+    if (windows && uniqueCommunityRefs.length && account) {
+      return useFeedsStore.getState().watchTimeWindows(subscriptionId, feedName, windows);
+    }
+  }, [feedName, windows, subscriptionId]);
 
   const feedKey = feedName;
   const feed = useFeedsStore((state) => state.loadedFeeds[feedKey]);
@@ -276,6 +308,7 @@ export function useFeed(options?: UseFeedOptions): UseFeedResult {
     () => ({
       feed: normalizedFeed,
       bufferedFeed: normalizedBufferedFeed,
+      ...(timeWindowCounts && { timeWindowCounts }),
       updatedFeed: normalizedUpdatedFeed,
       hasMore,
       communityKeysWithNewerPosts: communityKeysWithNewerPosts || [],
@@ -291,6 +324,7 @@ export function useFeed(options?: UseFeedOptions): UseFeedResult {
     [
       normalizedFeed,
       normalizedBufferedFeed,
+      timeWindowCounts,
       normalizedUpdatedFeed,
       feedName,
       hasMore,

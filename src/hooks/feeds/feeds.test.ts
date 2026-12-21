@@ -848,6 +848,86 @@ describe("feeds", () => {
       expect(Object.keys(feedsStore.getState().feedsOptions).join(" ")).toMatch("topAll");
     });
 
+    test("timeWindowCounts accepts positive seconds and Infinity, and omits empty requests", () => {
+      for (const timeWindows of [5, [0], [-1], [NaN], ["10"]]) {
+        expect(() => renderHook(() => useFeed({ timeWindows: timeWindows as any }))).toThrow(
+          /timeWindows/,
+        );
+      }
+      rendered.rerender({ timeWindows: [] });
+      expect(rendered.result.current.timeWindowCounts).toBeUndefined();
+      rendered.rerender({ communities: [], timeWindows: [Infinity, 5, 5] });
+      expect(rendered.result.current.timeWindowCounts).toEqual(
+        [Infinity, 5, 5].map((newerThan) => ({
+          newerThan,
+          postCount: 0,
+          communityCount: 0,
+          complete: true,
+        })),
+      );
+    });
+
+    test("timeWindowCounts sees older posts in an empty feed and shares pagination across subscribers", async () => {
+      const day = 86400;
+      const now = Math.floor(Date.now() / 1000);
+      const getPage = vi
+        .spyOn(Pages.prototype, "getPage")
+        .mockImplementation(async function (this: Pages) {
+          return {
+            comments: [3, 10].map((age) => ({
+              cid: `${this.community.address}-${age}`,
+              communityAddress: this.community.address,
+              timestamp: now - age * day,
+            })),
+          };
+        });
+      const options = {
+        communities: toCommunities(["community 1", "community 2"]),
+        sortType: "new",
+        newerThan: day,
+        postsPerPage: 1,
+      };
+      try {
+        rendered.rerender({ ...options, timeWindows: [day, 7 * day] });
+        expect(rendered.result.current.timeWindowCounts?.[0].complete).toBe(false);
+        await waitFor(() => rendered.result.current.timeWindowCounts?.[0].complete);
+        expect(rendered.result.current.feed).toEqual([]);
+        expect(rendered.result.current.bufferedFeed).toEqual([]);
+        expect(rendered.result.current.timeWindowCounts).toEqual([
+          { newerThan: day, postCount: 0, communityCount: 0, complete: true },
+          { newerThan: 7 * day, postCount: 2, communityCount: 2, complete: true },
+        ]);
+        const counts = rendered.result.current.timeWindowCounts;
+        rendered.rerender({ ...options, timeWindows: [day, 7 * day] });
+        expect(rendered.result.current.timeWindowCounts).toBe(counts);
+
+        const other = renderHook(() => useFeed({ ...options, timeWindows: [Infinity] }));
+        await testUtils.createWaitFor(other)(
+          () => other.result.current.timeWindowCounts?.[0].complete,
+        );
+        expect(other.result.current.timeWindowCounts).toEqual([
+          { newerThan: Infinity, postCount: 4, communityCount: 2, complete: true },
+        ]);
+        rendered.rerender({ ...options, timeWindows: [7 * day] });
+        await waitFor(() => rendered.result.current.timeWindowCounts?.[0].complete);
+        expect(rendered.result.current.timeWindowCounts).toEqual([
+          { newerThan: 7 * day, postCount: 2, communityCount: 2, complete: true },
+        ]);
+        rendered.rerender(options);
+        expect(rendered.result.current.timeWindowCounts).toBeUndefined();
+        await act(async () => rendered.result.current.expandTimeWindow(7 * day));
+        await waitFor(() => rendered.result.current.feed.length === 1);
+        expect(other.result.current.feed).toEqual(rendered.result.current.feed);
+        expect(other.result.current.timeWindowCounts?.[0].postCount).toBe(4);
+        expect(Object.keys(feedsStore.getState().feedsOptions)).toHaveLength(1);
+        expect(getPage).toHaveBeenCalledTimes(2);
+        other.unmount();
+        expect(feedsStore.getState().timeWindowRequests).toEqual({});
+      } finally {
+        getPage.mockRestore();
+      }
+    });
+
     test("expandTimeWindow appends older active posts without creating a new feed key", async () => {
       const getPage = Pages.prototype.getPage;
       const now = Math.floor(Date.now() / 1000);

@@ -233,13 +233,19 @@ The helpers exposed through the existing `@bitsocial/bitsocial-react-hooks/dist/
 #### Feeds Hooks
 
 ```
-useFeed({communities?: CommunityIdentifier[], sortType?: string, postsPerPage?: number, filter?: CommentsFilter, newerThan?: number, accountComments?: {newerThan: number, append?: boolean, limit?: number}, modQueue: ['pendingApproval'], includeBlockedCids?: boolean}): {feed: Comment[], loadMore: function, expandTimeWindow: function, hasMore: boolean, reset: function, updatedFeed: Comment[], bufferedFeed: Comment[], communityKeysWithNewerPosts: string[], communityKeysWithMore: string[], communityKeysWithUnavailableSort: string[]}
-useBufferedFeeds({feedsOptions: Omit<UseFeedOptions, "includeBlockedCids">[]}) // preload or buffer feeds in the background, so they load faster when you call `useFeed`
+useFeed({communities?: CommunityIdentifier[], sortType?: string, postsPerPage?: number, filter?: CommentsFilter, newerThan?: number, timeWindows?: readonly number[], accountComments?: {newerThan: number, append?: boolean, limit?: number}, modQueue: ['pendingApproval'], includeBlockedCids?: boolean}): {feed: Comment[], loadMore: function, expandTimeWindow: function, hasMore: boolean, reset: function, updatedFeed: Comment[], bufferedFeed: Comment[], timeWindowCounts?: FeedTimeWindowCount[], communityKeysWithNewerPosts: string[], communityKeysWithMore: string[], communityKeysWithUnavailableSort: string[]}
+useBufferedFeeds({feedsOptions: Omit<UseFeedOptions, "includeBlockedCids" | "timeWindows">[]}) // preload or buffer feeds in the background, so they load faster when you call `useFeed`
 ```
 
 `useFeed()` and `useBufferedFeeds()` keep their communities updating while mounted. A feed keeps its loaded posts after it unmounts, and stops fetching more pages 2 minutes later, until it is mounted again.
 `useFeed().reset()` clears the current feed and refreshes the latest community snapshots before rebuilding it.
 `useFeed().expandTimeWindow(newerThan)` broadens `newerThan` in place without constructing a different sort name, so older posts can be appended without replacing the feed instance.
+`useFeed({timeWindows})` accepts positive durations in seconds (`Infinity` for all time). Each entry in `timeWindowCounts` corresponds to a requested window in order and contains `{newerThan, postCount, communityCount, complete}`. Omitting `timeWindows` or passing `[]` leaves out the result. Different windows share the same feed and pagination. Requesting counts does not fetch additional pages.
+
+Counts cover distinct post CIDs and their distinct source communities on the pages available when the feed was last calculated. They respect the selected sort (including its own timeframe), pins, blocks and custom filter, and apply each window in place of the feed's `newerThan`. An `active` feed uses the last reply time when available. Counts include buffered candidates and older candidates outside the current window. They exclude local-only account comments and precede validation on load, so rejected posts can still appear in the counts.
+
+`complete` means every unblocked source has a fresh record and a page for this sort, and the last page of each chain has been fetched. It can be true while more posts are buffered. While a source is missing, stale, unavailable for this sort or still loading, treat the counts as partial. In particular, a partial zero does not rule out older posts.
+
 `useFeed().communityKeysWithMore` lists the feed's communities that still have posts to load: not loaded yet, a stale posts cache, a page not fetched yet, or posts buffered beyond the loaded pages. It holds every community until the feed is first calculated, and again right after `reset()` or `expandTimeWindow()`, so a client that needs a feed's complete set (to sort it locally, say) can wait until it is empty or only lists communities that failed to load.
 `useFeed().state` is `failed` when the feed has no posts and every community of the feed that isn't blocked failed to load a record non-retriably, the case where `useCommunity().state` is `failed`: its load threw, `community.update()` rejected, or `pkc-js` reported `failed`. A community that is only retrying, for example an unreachable one (`useCommunity().firstLoadFailed`), is still loading, and so is the feed. It goes back to `fetching-ipns` when one of its communities loads. A feed with posts, or with a community that is still loading, retrying or has loaded a record, even one without posts, is not `failed`. `error` and `errors` stay the feed's own errors from `loadMore()`, `reset()` and `expandTimeWindow()`; read a community's load errors from `useCommunity`, or from `useCommunities().communityLoadStatuses` for several communities. A feed only knows the communities passed to it, so an app that passes only the communities that already loaded a record gets its failed state from `communityLoadStatuses` instead.
 
@@ -1196,14 +1202,22 @@ const {feed, hasMore, loadMore} = useFeed({
   filter: imageOnlyFilter,
 })
 
-// widen a freshness window without replacing the current feed instance
-const {feed, expandTimeWindow} = useFeed({
+// Offer a wider window when a quiet day has older posts.
+const day = 86400
+const {feed, timeWindowCounts, expandTimeWindow} = useFeed({
   communities: [{name: 'news.bso'}],
   sortType: 'active',
-  newerThan: 60 * 60 * 24,
+  newerThan: day,
+  timeWindows: [7 * day],
 })
 
-await expandTimeWindow(60 * 60 * 24 * 7)
+const week = timeWindowCounts?.[0]
+if (!feed.length && week?.postCount) {
+  const label = week.complete ? 'posts' : 'posts so far'
+  return <button onClick={() => expandTimeWindow(week.newerThan)}>
+    Last week ({week.postCount} {label} in {week.communityCount} communities)
+  </button>
+}
 ```
 
 #### Get mod queue (pending approval)

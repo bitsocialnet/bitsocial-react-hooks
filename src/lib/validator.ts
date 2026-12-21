@@ -544,6 +544,7 @@ const validateUseFeedArguments = ({
   postsPerPage,
   filter,
   newerThan,
+  timeWindows,
   accountComments,
   includeBlockedCids,
 }: any) => {
@@ -576,6 +577,15 @@ const validateUseFeedArguments = ({
   }
   if (newerThan !== undefined && newerThan !== null) {
     assert(typeof newerThan === "number", `useFeed newerThan argument '${newerThan}' not a number`);
+  }
+  if (timeWindows !== undefined) {
+    assert(Array.isArray(timeWindows), "useFeed timeWindows must be an array");
+    for (const seconds of timeWindows) {
+      assert(
+        typeof seconds === "number" && seconds > 0,
+        "useFeed timeWindows must contain positive numbers",
+      );
+    }
   }
   if (accountComments) {
     assert(

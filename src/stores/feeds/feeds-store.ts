@@ -5,6 +5,7 @@ const log = Logger({ namespace: "bitsocial-react-hooks:feeds:stores" });
 import {
   Feed,
   Feeds,
+  FeedTimeWindowCount,
   Community,
   Communities,
   Account,
@@ -47,6 +48,7 @@ import {
   getFeedsCommunitiesLoadedCount,
   getFeedsCommunitiesPostsPagesFirstUpdatedAts,
   getFilteredSortedFeeds,
+  createTimeWindowCounters,
   getFeedsCommunityKeysWithNewerPosts,
   getFeedsCommunityKeysWithMore,
   getFeedsCommunityKeysWithUnavailableSort,
@@ -59,6 +61,12 @@ export const defaultPostsPerPage = 25;
 // keep large buffer because fetching cids is slow
 const communityPostsLeftBeforeNextPage = 50;
 
+type TimeWindowRequest = {
+  feedName: string;
+  windows: readonly number[];
+  counts?: FeedTimeWindowCount[];
+};
+
 type FeedsState = {
   feedsOptions: FeedsOptions;
   bufferedFeeds: Feeds;
@@ -69,6 +77,8 @@ type FeedsState = {
   feedsCommunityKeysWithNewerPosts: { [feedName: string]: string[] };
   feedsCommunityKeysWithMore: { [feedName: string]: string[] };
   feedsCommunityKeysWithUnavailableSort: { [feedName: string]: string[] };
+  timeWindowRequests: Record<string, TimeWindowRequest>;
+  watchTimeWindows: (id: string, feedName: string, windows: readonly number[]) => () => void;
   addFeedToStore: Function;
   startFeedAutoUpdate: Function;
   stopFeedAutoUpdate: Function;
@@ -176,6 +186,19 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
   feedsCommunityKeysWithNewerPosts: {},
   feedsCommunityKeysWithMore: {},
   feedsCommunityKeysWithUnavailableSort: {},
+  timeWindowRequests: {},
+
+  // Windows belong to a mounted hook, independently of shared feed pagination and auto-updates.
+  watchTimeWindows(id, feedName, windows) {
+    setState(({ timeWindowRequests }: FeedsState) => ({
+      timeWindowRequests: { ...timeWindowRequests, [id]: { feedName, windows } },
+    }));
+    getState().updateFeeds();
+    return () =>
+      setState(({ timeWindowRequests }: FeedsState) => ({
+        timeWindowRequests: withoutFeed(timeWindowRequests, id),
+      }));
+  },
 
   async addFeedToStore(
     feedName: string,
@@ -512,12 +535,14 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
       const { accounts } = accountsStore.getState();
 
       // calculate new feeds
+      const counters = createTimeWindowCounters(Object.values(previousState.timeWindowRequests));
       const filteredSortedFeeds = getFilteredSortedFeeds(
         feedsOptions,
         communities,
         communitiesPages,
         accounts,
         communitiesPagesStore.getState().comments,
+        counters,
       );
       const bufferedFeedsWithoutPreviousLoadedFeeds = getBufferedFeedsWithoutLoadedFeeds(
         filteredSortedFeeds,
@@ -594,7 +619,36 @@ const feedsStore = createStore<FeedsState>((setState: Function, getState: Functi
       // Publish only the calculated entries. Paused feeds keep their arrays and pagination.
       const merge = <T>(previous: Record<string, T>, next: Record<string, T>) =>
         feedsOptions === previousState.feedsOptions ? next : { ...previous, ...next };
+      // A subscriber can switch windows or leave while posts are being validated.
+      const timeWindowRequests = { ...getState().timeWindowRequests };
+      for (const [id, request] of Object.entries(previousState.timeWindowRequests)) {
+        const counter = counters.get(request.feedName);
+        if (!counter || request !== timeWindowRequests[id] || !feedsOptions[request.feedName])
+          continue;
+        const counts = request.windows.map((newerThan, index) => {
+          const { postCount, communities } = counter.windows.get(newerThan)!;
+          const previous = request.counts?.[index];
+          if (
+            previous &&
+            previous.postCount === postCount &&
+            previous.communityCount === communities.size &&
+            previous.complete === counter.complete
+          ) {
+            return previous;
+          }
+          return {
+            newerThan,
+            postCount,
+            communityCount: communities.size,
+            complete: counter.complete,
+          };
+        });
+        if (counts.some((count, index) => count !== request.counts?.[index])) {
+          timeWindowRequests[id] = { ...request, counts };
+        }
+      }
       setState((state: FeedsState) => ({
+        timeWindowRequests,
         bufferedFeeds: merge(state.bufferedFeeds, bufferedFeeds),
         loadedFeeds:
           loadedFeeds === previousLoaded

@@ -335,11 +335,20 @@ export interface UseResolvedCommunityAddressResult extends Result {
 }
 
 // useFeed(options): result
+export interface FeedTimeWindowCount {
+  newerThan: number;
+  postCount: number;
+  communityCount: number;
+  // All contributing page chains are loaded. Counts precede validation on load.
+  complete: boolean;
+}
 export interface UseFeedOptions extends Options {
   communities?: CommunityIdentifier[];
   sortType?: string;
   postsPerPage?: number;
   newerThan?: number;
+  // Also count matching community posts in these windows (seconds, Infinity for all time).
+  timeWindows?: readonly number[];
   accountComments?: FeedOptionsAccountComments;
   filter?: CommentsFilter;
   modQueue?: string[];
@@ -352,6 +361,8 @@ export interface UseFeedResult extends Result {
   updatedFeed: Comment[];
   // the posts fetched but not loaded yet, they join the feed on loadMore() or reset()
   bufferedFeed: Comment[];
+  // One entry per requested time window, in the same order. Omitted when no windows are requested.
+  timeWindowCounts?: FeedTimeWindowCount[];
   hasMore: boolean;
   loadMore(): Promise<void>;
   expandTimeWindow(newerThan?: number): Promise<void>;
@@ -366,7 +377,7 @@ export interface UseFeedResult extends Result {
 // useBufferedFeeds(options): result
 export interface UseBufferedFeedsOptions extends Options {
   // buffered feeds always leave out blocked cids, includeBlockedCids is a useFeed option
-  feedsOptions?: Omit<UseFeedOptions, "includeBlockedCids">[];
+  feedsOptions?: Omit<UseFeedOptions, "includeBlockedCids" | "timeWindows">[];
 }
 export interface UseBufferedFeedsResult extends Result {
   bufferedFeeds: Comment[][];
