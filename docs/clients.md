@@ -1,3 +1,11 @@
+#### Migrating to 0.11.0
+
+Existing publish callbacks and feed options still work. If you show a failure alert in `onChallengeVerification`, check the optional third argument first. When `info?.isRetrying` is true, wait for the [next challenge or verdict](reference.md#show-an-automatic-challenge-retry). To show activity over other periods, pass [`timeWindows` to `useFeed`](reference.md#feeds-hooks) and check each count’s `complete` flag.
+
+When a user cancels a [failed comment retry](reference.md#retry-a-failed-comment), wait for the account row to show a saved failure before offering Retry. If both local writes fail, the hook reports a save error. Keep the challenge’s abandon callback if you want to offer another save attempt without sending the comment again.
+
+Review community BSIP-25 wordfilters before upgrading. Rules can now rewrite nested strings and array entries, including links and quoted CIDs, before signing. Limit rules to fields people write. If a filter rewrites a vote target, keep using the original CID to cancel. The same account cannot submit a second vote for the rewritten target while the first is pending.
+
 #### Migrating to 0.10.0
 
 Existing calls to `publishComment()` work unchanged. If you implement the full `UsePublishCommentResult` type, including in test doubles, add `retryFailedComment(failed: AccountComment): Promise<void>`.
