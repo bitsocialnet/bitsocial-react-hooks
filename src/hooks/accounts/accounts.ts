@@ -581,6 +581,9 @@ const getAccountCommentsStates = (accountComments: AccountComment[]) => {
         state = "succeeded";
       } else if (ac.publishingState === "unconfirmed") {
         state = "unconfirmed";
+      } else if (ac.publishingState === "cancellation-pending") {
+        // A recoverable error before cancellation is not a durable failure.
+        state = "pending";
       } else if (resolvedPublishFailed) {
         state = "failed";
       } else if (accountComment.timestamp > expiryTime) {
@@ -833,7 +836,11 @@ export function useAccountComment(options?: UseAccountCommentOptions): UseAccoun
   // rerender when a pending comment expires, even if no store update rerenders the hook
   const [, setPendingExpiryRerenders] = useState(0);
   useTimeoutAt(
-    state === "pending" ? storedAccountComment!.timestamp + pendingExpirySeconds : undefined,
+    state === "pending" &&
+      storedAccountComment &&
+      storedAccountComment.publishingState !== "cancellation-pending"
+      ? storedAccountComment.timestamp + pendingExpirySeconds
+      : undefined,
     () => setPendingExpiryRerenders((rerenders) => rerenders + 1),
   );
 

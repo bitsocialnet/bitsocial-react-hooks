@@ -101,7 +101,7 @@ Use `useAccount()?.karmaByCommunity?.[address]` for a breakdown of votes on loca
 
 `useCommentMedia({ comment })` classifies the primary link and reads the thumbnail without fetching it. `useReplies` can show validated inbox replies before a page arrives. An empty nested list accepts its first replies automatically and buffers later arrivals. See the [comments reference](docs/reference.md#comments-hooks) for streaming options and optimistic edit metadata.
 
-Use [`retryFailedComment`](docs/reference.md#retry-a-failed-comment) from `usePublishComment` to retry a failed post or reply in place. Pass the row from the account hook and keep its original publish options.
+Use [`retryFailedComment`](docs/reference.md#retry-a-failed-comment) from `usePublishComment` to retry a failed post or reply in place. Pass the row from the account hook and keep its original publish options. If the user cancels an unanswered challenge during a retry, offer Retry again only after the draft is saved as failed.
 
 ## Built-in Ethereum wallets
 
@@ -1093,7 +1093,11 @@ For replies, keep the same `parentCid`. Supply `postCid` only if the original pu
 
 A successful claim replaces the row in place with a fresh attempt before dispatch. Do not also call `deleteComment` or `publishComment`. For retries, `onPendingComment` runs after the claim. The promise and callbacks follow the ordinary publish lifecycle. The index is local to the current view and can change on reload after another tab deletes an earlier row. Never persist it as a retry identity.
 
-Abandoning before dispatch or leaving a received challenge unanswered retains a failed draft. If no challenge has arrived or answer submission has started, abandoning or timing out leaves the draft unconfirmed and does not automatically replay it. A crash or a failed final write can leave a pending row on disk. Reload never sends it. Check for acceptance before making another post. This protects one local history across cooperating tabs. It cannot establish peer delivery or deduplicate older backups, synced copies or older clients.
+When you abandon a retry before dispatch or leave a received challenge unanswered, the draft becomes retryable once the cancellation is saved. If no challenge has arrived or answer submission has started, abandoning or timing out leaves the draft unconfirmed and does not automatically replay it.
+
+Until a retryable cancellation is saved, the account hooks keep the draft pending with `publishingState` set to `"cancellation-pending"`. Earlier recoverable errors remain available. If saving the cancellation fails, the hook retries the local write once. A second failure reaches `onError` with `final: true` and the latest hook result’s `error`. To try saving again, retain and call the same challenge’s abandon callback, or use `abandonPublish()` while this is still the latest request. Neither path resends the comment.
+
+A crash or a failed final write can leave a pending row on disk. Reload never sends it. Check for acceptance before making another post. This protects one local history across cooperating tabs. It cannot establish peer delivery or deduplicate older backups, synced copies or older clients.
 
 #### Show an automatic challenge retry
 

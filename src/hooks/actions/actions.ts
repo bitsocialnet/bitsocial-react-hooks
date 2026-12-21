@@ -400,7 +400,7 @@ export function usePublishComment(options?: UsePublishCommentOptions): UsePublis
   // the latest publication, until it is abandoned or the store rejects it. Only its events write the
   // hook state, and abandonPublish() abandons it.
   const activePublishRequestIdRef = useRef<number | undefined>(undefined);
-  const abandonActivePublishRef = useRef<() => Promise<void>>(async () => {});
+  const abandonActivePublishRef = useRef<(() => Promise<void>) | undefined>(undefined);
   const mountedRef = useRef(true);
   useEffect(() => {
     mountedRef.current = true;
@@ -447,22 +447,42 @@ export function usePublishComment(options?: UsePublishCommentOptions): UsePublis
       deferredAbandon?.resolve();
       deferredAbandon = undefined;
     };
-    const abandon = async () => {
-      if (abandoned) return;
-      abandoned = true;
-      if (isActive()) {
-        activePublishRequestIdRef.current = undefined;
-        if (mountedRef.current) resetPublishState();
-      }
-      if (abandonPendingComment) {
-        await abandonPendingComment();
-        return;
-      }
+    const cancelPending = async () => {
+      if (abandonPendingComment) return abandonPendingComment();
       if (settled) return;
       // abandon the comment once the store reports it, or resolve if the store never does
       await new Promise<void>((resolve, reject) => {
         deferredAbandon = { resolve, reject };
       });
+    };
+    let saveError: Error | undefined;
+    const abandon = async () => {
+      if (abandoned && !saveError) return;
+      abandoned = true;
+      const previous = saveError;
+      saveError = undefined;
+      if (isActive()) {
+        activePublishRequestIdRef.current = undefined;
+        if (mountedRef.current) resetPublishState();
+      }
+      try {
+        await cancelPending();
+        if (publishRequestIdRef.current === requestId) {
+          abandonActivePublishRef.current = undefined;
+          if (mountedRef.current && previous)
+            setErrors((errors) => errors.filter((error) => error !== previous));
+        }
+      } catch (cause) {
+        if (!retry) throw cause;
+        // This is the result of the user's cancel action, not a late
+        // publication event. The challenge may outlive the publisher.
+        const error = cause instanceof Error ? cause : Error(String(cause));
+        saveError = error;
+        if (mountedRef.current && publishRequestIdRef.current === requestId) {
+          setErrors((errors) => [...errors.filter((item) => item !== previous), error]);
+        }
+        originalOnError?.(error, undefined, { final: true });
+      }
     };
     abandonActivePublishRef.current = abandon;
 
@@ -576,13 +596,14 @@ export function usePublishComment(options?: UsePublishCommentOptions): UsePublis
       } finally {
         if (isActive()) {
           activePublishRequestIdRef.current = undefined;
+          abandonActivePublishRef.current = undefined;
         }
       }
     }
   };
 
   const abandonPublish = async () => {
-    if (activePublishRequestIdRef.current !== undefined) {
+    if (abandonActivePublishRef.current) {
       await abandonActivePublishRef.current();
       return;
     }

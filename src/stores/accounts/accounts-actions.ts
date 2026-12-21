@@ -2012,6 +2012,69 @@ const preserveRetryDraft = (
   return failed.postCid ? { ...next, postCid: failed.postCid } : next;
 };
 
+// Only the local status write can be repeated. The session has already
+// stopped, so use its durable identity even if deletion shifted the row.
+const saveRetryCancellation = async (
+  accountId: string,
+  publishAttemptId: string,
+  publishingState: "failed" | "unconfirmed",
+) => {
+  const currentIndex = () => {
+    if (isAccountDeleted(accountId)) return -1;
+    const comments = accountsStore.getState().accountsComments[accountId] ?? [];
+    return comments.findIndex(
+      (row) =>
+        row.publishAttemptId === publishAttemptId &&
+        !row.cid &&
+        row.publishingState !== "already-published" &&
+        row.publishingState !== "succeeded" &&
+        (row.publishingState !== "unconfirmed" || publishingState === "unconfirmed"),
+    );
+  };
+  const show = (
+    state: "cancellation-pending" | "failed" | "unconfirmed" | "succeeded" | "already-published",
+  ) => {
+    const index = currentIndex();
+    if (index < 0) return;
+    accountsStore.setState(({ accountsComments }) =>
+      maybeUpdateAccountComment(accountsComments, accountId, index, (rows, row) => {
+        rows[index] = { ...row, state: "stopped", publishingState: state };
+      }),
+    );
+  };
+  // Stop showing the prompt immediately, but only offer Retry after a durable failure.
+  show(publishingState === "failed" ? "cancellation-pending" : "unconfirmed");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const index = currentIndex();
+    if (index < 0) return;
+    let saved;
+    try {
+      saved = await accountsDatabase.addAccountComment(accountId, { publishingState }, index, {
+        publishAttemptId,
+        cancelRetry: true,
+      });
+    } catch (cause) {
+      if (attempt === 0) continue;
+      if (currentIndex() < 0) return;
+      throw Object.assign(
+        Error(
+          "Could not save the cancellation. Your draft is still stored, but retry is unavailable.",
+        ),
+        { cause },
+      );
+    }
+    // Use the verdict observed under the lock, including an earlier confirmation
+    // or a commit whose acknowledgement was lost. Never downgrade uncertainty.
+    const verdict = saved?.publishingState;
+    if (verdict === "already-published" || verdict === "succeeded" || verdict === "unconfirmed") {
+      show(verdict);
+    } else if (publishingState === "failed" && saved?.state === "stopped" && verdict === "failed") {
+      show("failed");
+    }
+    return;
+  }
+};
+
 const failedAttempt = (accountId: string, attemptId: string) => {
   const row = accountsStore
     .getState()
@@ -2358,21 +2421,18 @@ const publishCommentForAccount = async (
   // deletion of an earlier account comment shifts it
   let deliveryUncertain = false;
   let accepted = false;
+  let cancellation: "failed" | "unconfirmed" | undefined;
   const abandonPendingComment = async () => {
-    const session = getPublishSession(publishSessionId);
-    if (!session || accepted) return;
-    const index = session.currentIndex;
-    if (accountsStore.getState().accountsComments[account.id]?.[index]?.cid) return;
-    if (!retryAttemptId) return abandonPublishSession(publishSessionId);
-    abandonAndStopPublishSession(account.id, index);
-    const publishingState = deliveryUncertain ? "unconfirmed" : "failed";
-    accountsStore.setState(({ accountsComments }) =>
-      maybeUpdateAccountComment(accountsComments, account.id, index, (rows, row) => {
-        if (row.publishAttemptId === publishSessionId && !row.cid)
-          rows[index] = { ...row, state: "stopped", publishingState };
-      }),
-    );
-    await saveTerminalAccountComment(index, publishingState);
+    if (!cancellation) {
+      const session = getPublishSession(publishSessionId);
+      if (!session || accepted) return;
+      const index = session.currentIndex;
+      if (accountsStore.getState().accountsComments[account.id]?.[index]?.cid) return;
+      if (!retryAttemptId) return abandonPublishSession(publishSessionId);
+      abandonAndStopPublishSession(account.id, index);
+      cancellation = deliveryUncertain ? "unconfirmed" : "failed";
+    }
+    await saveRetryCancellation(account.id, publishSessionId, cancellation);
   };
   const onPendingCommentIndex = publishCommentOptions._onPendingCommentIndex;
   onPendingCommentIndex?.(pendingCommentIndex, createdAccountComment, abandonPendingComment);
