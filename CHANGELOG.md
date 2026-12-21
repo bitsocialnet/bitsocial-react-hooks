@@ -1,3 +1,21 @@
+# [0.10.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.9.1...v0.10.0) (2026-12-21)
+
+
+### Bug Fixes
+
+* **accounts:** keep active selection valid during account removal ([#239](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/239)) ([bab5743](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/bab57433101eccccf375122393d2344414ad8323))
+* **cache:** preserve recent entries across tab rotations ([#242](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/242)) ([ad5655d](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/ad5655d82775ea853d3f6901511324e2a428f1da))
+* **communities:** preserve shared sync status when another load fails ([#238](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/238)) ([424336f](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/424336f6ef014b3b412dbb826fed205c2663d80c))
+* **notifications:** order watcher updates and target moderation events ([#241](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/241)) ([f520e8c](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/f520e8cacfe1c00874c3d5b6b773f9437914d22c))
+* **notifications:** preserve read state and reply edits across tabs ([#240](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/240)) ([e307a38](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/e307a38ae5a36053ce03cd26df4210cd50d2e644))
+
+
+### Features
+
+* **accounts:** retry a failed comment in its original history row ([#243](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/243)) ([5efe543](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/5efe5434b7d0546767d0f77470274d95389be64b))
+
+
+
 ## [0.9.1](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.9.0...v0.9.1) (2026-12-19)
 
 
