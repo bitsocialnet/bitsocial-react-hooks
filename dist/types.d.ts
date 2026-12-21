@@ -281,11 +281,18 @@ export interface UseResolvedCommunityAddressResult extends Result {
     resolvedAddress: string | undefined;
     chainProvider: ChainProvider | undefined;
 }
+export interface FeedTimeWindowCount {
+    newerThan: number;
+    postCount: number;
+    communityCount: number;
+    complete: boolean;
+}
 export interface UseFeedOptions extends Options {
     communities?: CommunityIdentifier[];
     sortType?: string;
     postsPerPage?: number;
     newerThan?: number;
+    timeWindows?: readonly number[];
     accountComments?: FeedOptionsAccountComments;
     filter?: CommentsFilter;
     modQueue?: string[];
@@ -295,6 +302,7 @@ export interface UseFeedResult extends Result {
     feed: Comment[];
     updatedFeed: Comment[];
     bufferedFeed: Comment[];
+    timeWindowCounts?: FeedTimeWindowCount[];
     hasMore: boolean;
     loadMore(): Promise<void>;
     expandTimeWindow(newerThan?: number): Promise<void>;
@@ -304,7 +312,7 @@ export interface UseFeedResult extends Result {
     reset(): Promise<void>;
 }
 export interface UseBufferedFeedsOptions extends Options {
-    feedsOptions?: Omit<UseFeedOptions, "includeBlockedCids">[];
+    feedsOptions?: Omit<UseFeedOptions, "includeBlockedCids" | "timeWindows">[];
 }
 export interface UseBufferedFeedsResult extends Result {
     bufferedFeeds: Comment[][];

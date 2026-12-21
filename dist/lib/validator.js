@@ -231,7 +231,7 @@ const validateFeedSortType = (sortType) => {
     assert(sortType === undefined || (typeof sortType === "string" && sortType.length > 0), `invalid feed sort type '${sortType}'`);
 };
 const isValidAccountCommentsLimit = (limit) => limit === undefined || limit === null || (Number.isInteger(limit) && limit >= 0);
-const validateUseFeedArguments = ({ communities, communityRefs, communityAddresses, sortType, accountName, postsPerPage, filter, newerThan, accountComments, includeBlockedCids, }) => {
+const validateUseFeedArguments = ({ communities, communityRefs, communityAddresses, sortType, accountName, postsPerPage, filter, newerThan, timeWindows, accountComments, includeBlockedCids, }) => {
     validateCommunitiesArguments(communities, communityRefs, communityAddresses, "useFeed");
     assert(sortType === undefined || (typeof sortType === "string" && sortType.length > 0), `useFeed sortType argument '${sortType}' invalid`);
     if (accountName) {
@@ -246,6 +246,12 @@ const validateUseFeedArguments = ({ communities, communityRefs, communityAddress
     }
     if (newerThan !== undefined && newerThan !== null) {
         assert(typeof newerThan === "number", `useFeed newerThan argument '${newerThan}' not a number`);
+    }
+    if (timeWindows !== undefined) {
+        assert(Array.isArray(timeWindows), "useFeed timeWindows must be an array");
+        for (const seconds of timeWindows) {
+            assert(typeof seconds === "number" && seconds > 0, "useFeed timeWindows must contain positive numbers");
+        }
     }
     if (accountComments) {
         assert(typeof accountComments === "object", `useFeed accountComments argument '${accountComments}' not an object`);

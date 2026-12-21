@@ -90,41 +90,110 @@ const reconcileLoadedModQueueFeed = (feedOptions, loadedFeed, filteredSortedFeed
     }
     return changed ? nextLoadedFeed : loadedFeed;
 });
+export const createTimeWindowCounters = (requests) => {
+    var _a;
+    const counters = new Map();
+    for (const { feedName, windows } of requests) {
+        const counter = (_a = counters.get(feedName)) !== null && _a !== void 0 ? _a : {
+            complete: true,
+            maxCompleteWindow: Infinity,
+            windows: new Map(),
+        };
+        for (const window of windows) {
+            counter.windows.set(window, { postCount: 0, communities: new Set() });
+        }
+        counters.set(feedName, counter);
+    }
+    return counters;
+};
+const countTimeWindowPost = (counter, postSources, cid, timestamp, now) => {
+    const source = postSources.get(cid);
+    if (!source)
+        return;
+    if (!cid || !Number.isFinite(timestamp)) {
+        counter.complete = false;
+        return;
+    }
+    postSources.delete(cid); // Count each CID once, even if multiple pages include it.
+    for (const [seconds, window] of counter.windows) {
+        if (timestamp > now - seconds) {
+            window.postCount++;
+            window.communities.add(source);
+        }
+    }
+};
 /**
  * Calculate the feeds from all the loaded community pages, filter and sort them
  */
-export const getFilteredSortedFeeds = (feedsOptions, communities, communitiesPages, accounts, freshestComments) => {
-    var _a, _b, _c;
+export const getFilteredSortedFeeds = (feedsOptions, communities, communitiesPages, accounts, freshestComments, timeWindowCounters) => {
+    var _a, _b, _c, _d;
     // calculate each feed
     let feeds = {};
+    const now = Math.floor(Date.now() / 1000);
     for (const feedName in feedsOptions) {
         const communityRefs = getFeedCommunityRefs(feedsOptions[feedName]);
         const communityKeys = getFeedCommunityKeys(feedsOptions[feedName]);
         let { sortType, accountId, filter, newerThan, modQueue, includeBlockedCids } = feedsOptions[feedName];
-        const newerThanTimestamp = newerThan ? Math.floor(Date.now() / 1000) - newerThan : undefined;
+        const counter = timeWindowCounters === null || timeWindowCounters === void 0 ? void 0 : timeWindowCounters.get(feedName);
+        const newerThanTimestamp = newerThan ? now - newerThan : undefined;
+        const postSources = counter && new Map();
+        if (counter && !accounts[accountId])
+            counter.complete = false;
         let pageType = "posts";
         if (modQueue === null || modQueue === void 0 ? void 0 : modQueue[0]) {
             // TODO: allow multiple modQueue at once, fow now only use first in array
             sortType = modQueue[0];
             pageType = "modQueue";
         }
+        const resolvedDefaultSortTypes = communityKeys.map((communityKey) => resolvePostSortType(communities[communityKey], feedsOptions[feedName].sortType));
+        const uniqueResolvedDefaultSortTypes = new Set(resolvedDefaultSortTypes);
+        const originalSortType = feedsOptions[feedName].sortType ||
+            (uniqueResolvedDefaultSortTypes.size === 1 ? resolvedDefaultSortTypes[0] : undefined);
+        // With different defaults, each community still applies its own time filter.
+        // An empty source has no default and must not disable recent replies elsewhere.
+        const activePosts = !originalSortType &&
+            (counter || newerThanTimestamp) &&
+            resolvedDefaultSortTypes.includes("active")
+            ? new Set()
+            : undefined;
         // find all fetched posts, each community's in the order its pages list them
         const communityFeedPosts = [];
         // add each comment from each page, do not filter at this stage, filter after sorting
         for (const [communityIndex, communityKey] of communityKeys.entries()) {
             const communityRef = communityRefs[communityIndex];
-            // community hasn't loaded yet
             const community = communities[communityKey];
-            if (!community ||
-                !communityRef ||
-                isCommunityRefBlocked((_a = accounts[accountId]) === null || _a === void 0 ? void 0 : _a.blockedAddresses, communityRef, community)) {
+            if (!community && !counter)
+                continue;
+            if (isCommunityRefBlocked((_a = accounts[accountId]) === null || _a === void 0 ? void 0 : _a.blockedAddresses, communityRef, community)) {
+                continue;
+            }
+            if (!community || !communityRef) {
+                if (counter)
+                    counter.complete = false;
                 continue;
             }
             // if cache is expired and has internet access, don't use, wait for next community update
-            if (communityPostsCacheExpired(community) && isOnline()) {
+            const expired = communityPostsCacheExpired(community);
+            if (counter && (expired || !community.updatedAt))
+                counter.complete = false;
+            if (expired && isOnline()) {
                 continue;
             }
+            // The last page of a timeframe sort covers only that timeframe. A mixed
+            // feed can guarantee coverage only as far back as its shortest source.
+            if (counter && pageType === "posts") {
+                const seconds = getSortTimeframeSeconds(resolvedDefaultSortTypes[communityIndex]);
+                if (seconds)
+                    counter.maxCompleteWindow = Math.min(counter.maxCompleteWindow, seconds);
+            }
             const communityPosts = [];
+            // Different refs (e.g. a name and its key) can read the same community and posts.
+            const source = counter &&
+                (((_b = community.anchor) === null || _b === void 0 ? void 0 : _b.publicKey) ||
+                    community.publicKey ||
+                    community.address ||
+                    community.name ||
+                    communityKey);
             // use community preloaded posts if any
             const preloadedPosts = getPreloadedPosts(community, sortType);
             if (preloadedPosts) {
@@ -134,6 +203,8 @@ export const getFilteredSortedFeeds = (feedsOptions, communities, communitiesPag
                     if (!doesCommentMatchCommunityRef(post, communityRef, community)) {
                         if (hasLegacyCommunityAddress(post))
                             continue;
+                        if (counter && pageType === "posts")
+                            counter.complete = false;
                         break;
                     }
                     const nextPost = getFeedPost(post, communityRef, community, modQueue, freshestComments);
@@ -149,10 +220,29 @@ export const getFilteredSortedFeeds = (feedsOptions, communities, communitiesPag
                         continue;
                     }
                     communityPosts.push(nextPost);
+                    // Mod queues publish only account-scoped page CIDs. A public post sort can share
+                    // a queue's name but its preloaded posts do not belong to the queue.
+                    if (pageType === "posts")
+                        postSources === null || postSources === void 0 ? void 0 : postSources.set(nextPost.cid, source);
                 }
             }
             // add all posts from community pages
             const communityPages = getCommunityPages(community, sortType, communitiesPages, pageType, accountId);
+            if (counter) {
+                const lastPage = communityPages[communityPages.length - 1];
+                // A fresh empty community or queue has no page to load. A missing sort on
+                // a community with posts cannot establish a complete zero.
+                const missingPage = lastPage
+                    ? lastPage.nextCid
+                    : getCommunityFirstPageCid(community, sortType, pageType);
+                if (missingPage ||
+                    (pageType === "posts" &&
+                        !lastPage &&
+                        !preloadedPosts &&
+                        isPostSortTypeUnavailable(community, sortType))) {
+                    counter.complete = false;
+                }
+            }
             for (const communityPage of communityPages) {
                 if (communityPage === null || communityPage === void 0 ? void 0 : communityPage.comments) {
                     for (const post of communityPage.comments) {
@@ -160,22 +250,27 @@ export const getFilteredSortedFeeds = (feedsOptions, communities, communitiesPag
                         if (!doesCommentMatchCommunityRef(post, communityRef, community)) {
                             if (hasLegacyCommunityAddress(post))
                                 continue;
+                            if (counter)
+                                counter.complete = false;
                             break;
                         }
                         const nextPost = getFeedPost(post, communityRef, community, modQueue, freshestComments);
                         if (nextPost) {
                             communityPosts.push(nextPost);
+                            postSources === null || postSources === void 0 ? void 0 : postSources.set(nextPost.cid, source);
                         }
                     }
                 }
+                else if (counter)
+                    counter.complete = false;
+            }
+            if (activePosts && resolvedDefaultSortTypes[communityIndex] === "active") {
+                for (const post of communityPosts)
+                    activePosts.add(post);
             }
             communityFeedPosts.push({ community, posts: communityPosts });
         }
         // sort the feed before filtering to get more accurate results
-        const resolvedDefaultSortTypes = communityKeys.map((communityKey) => resolvePostSortType(communities[communityKey], feedsOptions[feedName].sortType));
-        const uniqueResolvedDefaultSortTypes = new Set(resolvedDefaultSortTypes);
-        const originalSortType = feedsOptions[feedName].sortType ||
-            (uniqueResolvedDefaultSortTypes.size === 1 ? resolvedDefaultSortTypes[0] : undefined);
         // a community's pages of a sort file already arrive in its order; re-sorting them with the
         // built-in sorter of the same name would undo a sort the client cannot reproduce. A sort served
         // from another sort's complete page still needs the client sort. Feeds over several communities
@@ -206,30 +301,28 @@ export const getFilteredSortedFeeds = (feedsOptions, communities, communitiesPag
         const filteredSortedBufferedFeedPosts = [];
         for (const post of sortedBufferedFeedPosts) {
             // address is blocked
-            if (((_b = accounts[accountId]) === null || _b === void 0 ? void 0 : _b.blockedAddresses[getCommentCommunityAddress(post) || ""]) ||
+            if (((_c = accounts[accountId]) === null || _c === void 0 ? void 0 : _c.blockedAddresses[getCommentCommunityAddress(post) || ""]) ||
                 authorIsBlocked(post.author, (value) => { var _a; return !!((_a = accounts[accountId]) === null || _a === void 0 ? void 0 : _a.blockedAddresses[value]); })) {
                 continue;
             }
             // comment cid is blocked, unless the feed opted out of hiding blocked cids
-            if (!includeBlockedCids && ((_c = accounts[accountId]) === null || _c === void 0 ? void 0 : _c.blockedCids[post.cid])) {
+            if (!includeBlockedCids && ((_d = accounts[accountId]) === null || _d === void 0 ? void 0 : _d.blockedCids[post.cid])) {
                 continue;
             }
             // feedOptions filter function
             if (filter && !filter.filter(post)) {
                 continue;
             }
-            // filter posts older than newerThan option
-            if (newerThanTimestamp) {
-                if (originalSortType === "active") {
-                    if ((post.lastReplyTimestamp || post.timestamp) <= newerThanTimestamp) {
-                        continue;
-                    }
+            if (newerThanTimestamp || counter) {
+                // Alternative windows see the same candidates before applying this feed's cutoff.
+                const timestamp = originalSortType === "active" || (activePosts === null || activePosts === void 0 ? void 0 : activePosts.has(post))
+                    ? post.lastReplyTimestamp || post.timestamp
+                    : post.timestamp;
+                if (counter && postSources) {
+                    countTimeWindowPost(counter, postSources, post.cid, timestamp, now);
                 }
-                else {
-                    if (post.timestamp <= newerThanTimestamp) {
-                        continue;
-                    }
-                }
+                if (newerThanTimestamp && timestamp <= newerThanTimestamp)
+                    continue;
             }
             filteredSortedBufferedFeedPosts.push(post);
         }

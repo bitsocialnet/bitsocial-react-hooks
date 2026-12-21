@@ -35,7 +35,7 @@ const emptyCommunityKeys = [];
 export function useFeed(options) {
     assert(!options || typeof options === "object", `useFeed options argument '${options}' not an object`);
     const opts = options || {};
-    let { communities, sortType, accountName, postsPerPage, filter, newerThan, accountComments, modQueue, includeBlockedCids, } = opts;
+    let { communities, sortType, accountName, postsPerPage, filter, newerThan, timeWindows, accountComments, modQueue, includeBlockedCids, } = opts;
     validator.validateUseFeedArguments({
         communities,
         communityRefs: opts.communityRefs,
@@ -45,6 +45,7 @@ export function useFeed(options) {
         postsPerPage,
         filter,
         newerThan,
+        timeWindows,
         accountComments,
         includeBlockedCids,
     });
@@ -77,6 +78,24 @@ export function useFeed(options) {
     const communityKeysWithNewerPosts = useFeedsStore((state) => state.feedsCommunityKeysWithNewerPosts[feedName]);
     const feedCommunityKeysWithMore = useFeedsStore((state) => state.feedsCommunityKeysWithMore[feedName]);
     const communityKeysWithUnavailableSort = useFeedsStore((state) => state.feedsCommunityKeysWithUnavailableSort[feedName]);
+    // Keep the subscription stable for an inline array with the same durations.
+    const windows = useMemo(() => ((timeWindows === null || timeWindows === void 0 ? void 0 : timeWindows.length) ? [...timeWindows] : undefined), [timeWindows === null || timeWindows === void 0 ? void 0 : timeWindows.join(",")]);
+    const subscriptionId = autoUpdateSubscriptionId.current;
+    const windowCounts = useFeedsStore((state) => {
+        // As with communityKeysWithMore, wait for the first calculation after a reset or expansion.
+        if (!windows || !state.feedsCommunityKeysWithMore[feedName])
+            return;
+        const request = state.timeWindowRequests[subscriptionId];
+        return (request === null || request === void 0 ? void 0 : request.feedName) === feedName && request.windows === windows
+            ? request.counts
+            : undefined;
+    });
+    const timeWindowCounts = useMemo(() => windowCounts !== null && windowCounts !== void 0 ? windowCounts : windows === null || windows === void 0 ? void 0 : windows.map((newerThan) => ({
+        newerThan,
+        postCount: 0,
+        communityCount: 0,
+        complete: !uniqueCommunityRefs.length,
+    })), [windowCounts, windows, uniqueCommunityRefs.length]);
     // add feed to store
     useEffect(() => {
         if (!uniqueCommunityRefs.length || !account) {
@@ -93,10 +112,21 @@ export function useFeed(options) {
         if (!uniqueCommunityRefs.length || !account) {
             return;
         }
-        const subscriberId = autoUpdateSubscriptionId.current;
-        startFeedAutoUpdate(feedName, subscriberId);
-        return () => stopFeedAutoUpdate(feedName, subscriberId);
+        startFeedAutoUpdate(feedName, subscriptionId);
+        return () => stopFeedAutoUpdate(feedName, subscriptionId);
     }, [feedName]);
+    // A window can count posts outside the buffer watched for block changes by the feed store.
+    useEffect(() => {
+        if (windows && uniqueCommunityRefs.length && account) {
+            return useFeedsStore.getState().watchTimeWindows(subscriptionId, feedName, windows);
+        }
+    }, [
+        feedName,
+        windows,
+        subscriptionId,
+        account === null || account === void 0 ? void 0 : account.blockedAddresses,
+        includeBlockedCids ? undefined : account === null || account === void 0 ? void 0 : account.blockedCids,
+    ]);
     const feedKey = feedName;
     const feed = useFeedsStore((state) => state.loadedFeeds[feedKey]);
     const updatedFeed = useFeedsStore((state) => state.updatedFeeds[feedKey]);
@@ -199,23 +229,13 @@ export function useFeed(options) {
     const normalizedFeed = useMemo(() => addOptimisticVoteCountsToComments(addCommentModerationToComments(feed), accountVotes), [feed, accountVotes]);
     const normalizedBufferedFeed = useMemo(() => addOptimisticVoteCountsToComments(addCommentModerationToComments(bufferedFeed), accountVotes), [bufferedFeed, accountVotes]);
     const normalizedUpdatedFeed = useMemo(() => addOptimisticVoteCountsToComments(addCommentModerationToComments(updatedFeed), accountVotes), [updatedFeed, accountVotes]);
-    return useMemo(() => ({
-        feed: normalizedFeed,
-        bufferedFeed: normalizedBufferedFeed,
-        updatedFeed: normalizedUpdatedFeed,
-        hasMore,
-        communityKeysWithNewerPosts: communityKeysWithNewerPosts || [],
-        communityKeysWithMore,
-        communityKeysWithUnavailableSort: communityKeysWithUnavailableSort || emptyCommunityKeys,
-        loadMore,
+    return useMemo(() => (Object.assign(Object.assign({ feed: normalizedFeed, bufferedFeed: normalizedBufferedFeed }, (timeWindowCounts && { timeWindowCounts })), { updatedFeed: normalizedUpdatedFeed, hasMore, communityKeysWithNewerPosts: communityKeysWithNewerPosts || [], communityKeysWithMore, communityKeysWithUnavailableSort: communityKeysWithUnavailableSort || emptyCommunityKeys, loadMore,
         expandTimeWindow,
         reset,
-        state,
-        error: errors[errors.length - 1],
-        errors,
-    }), [
+        state, error: errors[errors.length - 1], errors })), [
         normalizedFeed,
         normalizedBufferedFeed,
+        timeWindowCounts,
         normalizedUpdatedFeed,
         feedName,
         hasMore,

@@ -1,5 +1,10 @@
-import { Feeds, FeedsOptions, FeedsCommunitiesPostCounts } from "../../types.js";
+import { Feeds, FeedTimeWindowCount, FeedsOptions, FeedsCommunitiesPostCounts } from "../../types.js";
 export declare const defaultPostsPerPage = 25;
+type TimeWindowRequest = {
+    feedName: string;
+    windows: readonly number[];
+    counts?: FeedTimeWindowCount[];
+};
 type FeedsState = {
     feedsOptions: FeedsOptions;
     bufferedFeeds: Feeds;
@@ -18,6 +23,8 @@ type FeedsState = {
     feedsCommunityKeysWithUnavailableSort: {
         [feedName: string]: string[];
     };
+    timeWindowRequests: Record<string, TimeWindowRequest>;
+    watchTimeWindows: (id: string, feedName: string, windows: readonly number[]) => () => void;
     addFeedToStore: Function;
     startFeedAutoUpdate: Function;
     stopFeedAutoUpdate: Function;

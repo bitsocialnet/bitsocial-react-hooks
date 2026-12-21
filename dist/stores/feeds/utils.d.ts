@@ -1,10 +1,22 @@
 import { Comment, Feeds, FeedsOptions, Community, Communities, Accounts, CommunitiesPages, FeedsCommunitiesPostCounts } from "../../types.js";
+export type TimeWindowCounter = {
+    complete: boolean;
+    maxCompleteWindow: number;
+    windows: Map<number, {
+        postCount: number;
+        communities: Set<string>;
+    }>;
+};
+export declare const createTimeWindowCounters: (requests: {
+    feedName: string;
+    windows: readonly number[];
+}[]) => Map<string, TimeWindowCounter>;
 /**
  * Calculate the feeds from all the loaded community pages, filter and sort them
  */
 export declare const getFilteredSortedFeeds: (feedsOptions: FeedsOptions, communities: Communities, communitiesPages: CommunitiesPages, accounts: Accounts, freshestComments?: {
     [commentCid: string]: Comment;
-}) => Feeds;
+}, timeWindowCounters?: Map<string, TimeWindowCounter>) => Feeds;
 export declare const getLoadedFeeds: (feedsOptions: FeedsOptions, filteredSortedFeeds: Feeds, loadedFeeds: Feeds, bufferedFeeds: Feeds, accounts: Accounts) => Promise<Feeds>;
 /**
  * Keep the `limit` newest account comments (greatest timestamp, then greatest index), in their
