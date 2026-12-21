@@ -4,96 +4,160 @@ import localForage from "localforage";
 // reload finds the active database even after removeItem changed how many items each one holds
 const activeGenerationKey = "__localForageLruActiveGeneration";
 
+// A promotion or rotation can touch either database. Use the same lock as older
+// notification writers, including for clears of an instance that isn't open here.
+// Without Web Locks only calls within this module can be serialized.
+const pending = new Map<string, Promise<unknown>>();
+async function withCacheLock<T>(name: string, work: () => Promise<T>, shared = false): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.locks?.request) {
+    return shared
+      ? navigator.locks.request(name, { mode: "shared" }, work)
+      : navigator.locks.request(name, work);
+  }
+  const previous = pending.get(name);
+  const next = (previous ?? Promise.resolve()).then(work, work);
+  pending.set(name, next);
+  try {
+    return await next;
+  } finally {
+    if (pending.get(name) === next) pending.delete(name);
+  }
+}
+
 function createLocalForageInstance(localForageLruOptions: any): any {
   if (typeof localForageLruOptions?.size !== "number") {
     throw Error(
       `LocalForageLru.createInstance localForageLruOptions.size '${localForageLruOptions?.size}' not a number`,
     );
   }
-  const localForageOptions = { ...localForageLruOptions };
-  delete localForageOptions.size;
-  let database1: any,
-    database2: any,
-    databaseSize: number,
-    activeGeneration: number,
-    initialized = false;
+  const { size, ...options } = localForageLruOptions;
+  const { name } = options;
+  const first = localForage.createInstance(options);
+  const second = localForage.createInstance({ ...options, name: name + "2" });
 
-  const localForage1 = localForage.createInstance({
-    ...localForageOptions,
-    name: localForageLruOptions.name,
-  });
-  const localForage2 = localForage.createInstance({
-    ...localForageOptions,
-    name: localForageLruOptions.name + "2",
-  });
+  // Counts and generation belong to the operation holding the lock. A different
+  // tab can fill, rotate or clear the cache between any two operations here.
   async function loadGeneration() {
-    const [localForage1Size, localForage2Size, localForage1Generation, localForage2Generation] =
-      await Promise.all([
-        localForage1.length(),
-        localForage2.length(),
-        localForage1.getItem(activeGenerationKey),
-        localForage2.getItem(activeGenerationKey),
-      ]);
-    const generation1 = typeof localForage1Generation === "number" ? localForage1Generation : -1;
-    const generation2 = typeof localForage2Generation === "number" ? localForage2Generation : -1;
-    let localForage1IsActive: boolean;
-    if (generation1 !== -1 || generation2 !== -1) {
-      localForage1IsActive = generation1 > generation2;
-    } else {
-      // databases that never rotated with the generation key:
-      // largest db is always active db, unless is max size, because max sized db is always inactive
-      localForage1IsActive =
-        (localForage1Size >= localForage2Size && localForage1Size !== localForageLruOptions.size) ||
-        localForage2Size === localForageLruOptions.size;
-    }
-    if (localForage1IsActive) {
-      database2 = localForage2;
-      database1 = localForage1;
-      databaseSize = localForage1Size - (generation1 !== -1 ? 1 : 0);
-    } else {
-      database2 = localForage1;
-      database1 = localForage2;
-      databaseSize = localForage2Size - (generation2 !== -1 ? 1 : 0);
-    }
-    activeGeneration = Math.max(generation1, generation2, 0);
-    initialized = true;
+    const [firstSize, secondSize, firstMarker, secondMarker] = await Promise.all([
+      first.length(),
+      second.length(),
+      first.getItem(activeGenerationKey),
+      second.getItem(activeGenerationKey),
+    ]);
+    const a = typeof firstMarker === "number" ? firstMarker : -1;
+    const b = typeof secondMarker === "number" ? secondMarker : -1;
+    // Legacy caches have no marker. The full database is the previous one.
+    const useFirst =
+      a !== -1 || b !== -1
+        ? a > b
+        : (firstSize >= secondSize && firstSize !== size) || secondSize === size;
+    return {
+      active: useFirst ? first : second,
+      previous: useFirst ? second : first,
+      count: useFirst ? firstSize - Number(a !== -1) : secondSize - Number(b !== -1),
+      generation: Math.max(a, b, 0),
+      unmarkedPrevious: a === -1 && b === -1 && (useFirst ? secondSize : firstSize) > 0,
+    };
   }
-  const initializationPromise = loadGeneration();
+  type Generation = Awaited<ReturnType<typeof loadGeneration>>;
+
+  async function loadWritableGeneration() {
+    const cache = await loadGeneration();
+    if (cache.count < size) return cache;
+    // The last write filled its database but clearing or marking the next
+    // one failed. Finish that rotation before admitting any more rows.
+    await rotateIfFull(cache, true);
+    return loadGeneration();
+  }
+
+  async function readRow<T>(key: string) {
+    const cache = await loadWritableGeneration();
+    const [active, previous] = await Promise.all([
+      cache.active.getItem<T>(key),
+      cache.previous.getItem<T>(key),
+    ]);
+    return { cache, active, previous };
+  }
+
+  async function rotateIfFull(cache: Generation, recovering = false) {
+    if (cache.count + 1 < size) return;
+    await cache.previous.clear();
+    try {
+      await cache.previous.setItem(activeGenerationKey, cache.generation + 1);
+    } catch (error: any) {
+      if (recovering) throw error;
+      console.error("localforageLru updateDatabases setItem active generation error", {
+        error,
+        errorMessage: error?.message,
+      });
+    }
+  }
+
+  async function insert(cache: Generation, key: string, value: any) {
+    try {
+      await cache.active.setItem(key, value);
+    } catch (error: any) {
+      console.error("localforageLru updateDatabases setItem error", {
+        error,
+        errorMessage: error?.message,
+        key,
+        value,
+      });
+      if (error?.message?.includes?.("unit storage quota has been exceeded")) return;
+      throw error;
+    }
+    await rotateIfFull(cache);
+  }
+
+  async function listKeys() {
+    const [cache, a, b] = await Promise.all([loadGeneration(), first.keys(), second.keys()]);
+    const keys = new Set(cache.active === first ? [...a, ...b] : [...b, ...a]);
+    keys.delete(activeGenerationKey);
+    return { cache, keys: [...keys] };
+  }
 
   return {
     getItem: async function (key: string) {
-      await initialization();
-      const [value, value2] = await Promise.all([database1.getItem(key), database2.getItem(key)]);
+      // Allow parallel cache hits and misses. Only a previous-generation hit writes.
+      const row = await withCacheLock(
+        name,
+        async () => {
+          const [a, b] = await Promise.all([first.getItem(key), second.getItem(key)]);
+          if (a == null && b == null) return;
+          const cache = await loadGeneration();
+          if (cache.count >= size) return null; // finish the rotation under an exclusive lock
+          return cache.active === first ? a : b;
+        },
+        true,
+      );
+      if (row !== null) return row;
 
-      let returnValue = value;
-      if (returnValue !== null && returnValue !== undefined) return returnValue;
-      if ((returnValue = value2) !== null && (returnValue = value2) !== undefined) {
-        await updateDatabases(key, returnValue);
-        return returnValue;
-      }
+      // Another writer can win between the shared read and this exclusive lock.
+      return withCacheLock(name, async () => {
+        const { cache, active, previous } = await readRow(key);
+        if (active != null) return active;
+        if (previous != null) {
+          await insert(cache, key, previous);
+          return previous;
+        }
+      });
     },
-    // The caller serializes writers across tabs. Reload the generation under that lock:
-    // another tab can rotate the cache while this instance is idle. Reading via getItem
-    // would promote an old row before the merged value is ready.
-    updateItem: async function <T>(key: string, update: (current: T | null) => T) {
-      await initialization();
-      const [, first, second] = await Promise.all([
-        loadGeneration(),
-        localForage1.getItem<T>(key),
-        localForage2.getItem<T>(key),
-      ]);
-      const [active, previous] = database1 === localForage1 ? [first, second] : [second, first];
-      const next = update(active ?? previous);
-      await database1.setItem(key, next);
-      if (active == null) await rotateIfFull();
-      return next;
+    updateItem: function <T>(key: string, update: (current: T | null) => T) {
+      return withCacheLock(name, async () => {
+        const { cache, active, previous } = await readRow<T>(key);
+        const next = update(active ?? previous);
+        // Unlike best-effort cache inserts, a caller merging a row needs write failures.
+        await cache.active.setItem(key, next);
+        if (active == null) await rotateIfFull(cache);
+        return next;
+      });
     },
-    setItem: async function (key: string, value: any) {
-      await initialization();
-      const databaseValue = await database1.getItem(key);
-      if (databaseValue !== null && databaseValue !== undefined) {
+    setItem: function (key: string, value: any) {
+      return withCacheLock(name, async () => {
+        const cache = await loadWritableGeneration();
+        if ((await cache.active.getItem(key)) == null) return insert(cache, key, value);
         try {
-          await database1.setItem(key, value);
+          await cache.active.setItem(key, value);
         } catch (error: any) {
           console.error("localforageLru.setItem setItem error", {
             error,
@@ -103,100 +167,63 @@ function createLocalForageInstance(localForageLruOptions: any): any {
           });
           throw error;
         }
-      } else {
-        await updateDatabases(key, value);
-      }
+      });
     },
-    removeItem: async function (key: string) {
-      await initialization();
-      await Promise.all([database1.removeItem(key), database2.removeItem(key)]);
+    removeItem: function (key: string) {
+      return withCacheLock(name, async () => {
+        const cache = await loadGeneration();
+        try {
+          await cleanBoth(first.removeItem(key), second.removeItem(key));
+        } finally {
+          // Pin the generation inferred before deletion changed the counts, but
+          // let both removals free space before allocating a missing marker.
+          if (cache.count >= size) await rotateIfFull(cache, true);
+          else if (cache.unmarkedPrevious) await cache.active.setItem(activeGenerationKey, 1);
+        }
+      });
     },
-    clear: async function () {
-      await initialization();
-      await Promise.all([database1.clear(), database2.clear()]);
+    clear: function () {
+      return clearDatabases(name, first, second);
     },
     key: async function (keyIndex: number) {
       throw Error("not implemented");
     },
-    // don't use for init react state, use entries() instead
-    keys: async function () {
-      await initialization();
-      const [keys1, keys2] = await Promise.all([database1.keys(), database2.keys()]);
-      return [...new Set([...keys1, ...keys2])].filter((key) => key !== activeGenerationKey);
+    keys: function () {
+      return withCacheLock(name, async () => (await listKeys()).keys, true);
     },
-    // useful to init a react state on load
-    entries: async function () {
-      await initialization();
-      const [keys1, keys2] = await Promise.all([database1.keys(), database2.keys()]);
-      const keys = [...new Set([...keys1, ...keys2])].filter((key) => key !== activeGenerationKey);
-      const entries: any[] = [];
-      const getItem = async (key: string) => {
-        const [value, value2] = await Promise.all([database1.getItem(key), database2.getItem(key)]);
-        if (value !== null && value !== undefined) {
-          return value;
-        }
-        return value2;
-      };
-      await Promise.all(
-        keys.map((key, i) =>
-          getItem(key).then((value) => {
-            entries[i] = [key, value];
-          }),
-        ),
+    entries: function () {
+      return withCacheLock(
+        name,
+        async () => {
+          const { cache, keys } = await listKeys();
+          return Promise.all(
+            keys.map(async (key) => {
+              const [active, previous] = await Promise.all([
+                cache.active.getItem(key),
+                cache.previous.getItem(key),
+              ]);
+              return [key, active ?? previous];
+            }),
+          );
+        },
+        true,
       );
-      return entries;
     },
     length: async function () {
       throw Error("not implemented");
     },
   };
+}
 
-  async function updateDatabases(key: string, value: any) {
-    try {
-      await database1.setItem(key, value);
-    } catch (error: any) {
-      console.error("localforageLru updateDatabases setItem error", {
-        error,
-        errorMessage: error?.message,
-        key,
-        value,
-      });
+// Keep the lock until both stores settle, even when one operation rejects.
+async function cleanBoth(first: Promise<void>, second: Promise<void>) {
+  const results = await Promise.allSettled([first, second]);
+  const failure = results.find((result) => result.status === "rejected");
+  if (failure) throw failure.reason;
+}
 
-      // ignore this error, don't know why it happens
-      if (error?.message?.includes?.("unit storage quota has been exceeded")) {
-        return;
-      }
-      throw error;
-    }
-    await rotateIfFull();
-  }
-
-  async function rotateIfFull() {
-    databaseSize++;
-    if (databaseSize >= localForageLruOptions.size) {
-      databaseSize = 0;
-      const database1Temp = database1;
-      const database2Temp = database2;
-      database2 = database1Temp;
-      database1 = database2Temp;
-      await database1.clear();
-      try {
-        await database1.setItem(activeGenerationKey, ++activeGeneration);
-      } catch (error: any) {
-        console.error("localforageLru updateDatabases setItem active generation error", {
-          error,
-          errorMessage: error?.message,
-        });
-      }
-    }
-  }
-
-  async function initialization() {
-    if (initialized) {
-      return;
-    }
-    return initializationPromise;
-  }
+function clearDatabases(name: string, first: LocalForage, second: LocalForage) {
+  return withCacheLock(name, () => cleanBoth(first.clear(), second.clear()));
 }
 
 export const instances: any = {};
@@ -226,10 +253,11 @@ const clearInstance = async (name: string) => {
     await instances[name].clear();
     return;
   }
-  await Promise.all([
-    localForage.createInstance({ name }).clear(),
-    localForage.createInstance({ name: name + "2" }).clear(),
-  ]);
+  await clearDatabases(
+    name,
+    localForage.createInstance({ name }),
+    localForage.createInstance({ name: name + "2" }),
+  );
 };
 
 export default { createInstance, clearInstance };

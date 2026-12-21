@@ -2490,14 +2490,14 @@ describe("accounts-database", () => {
           accountsDatabase.addAccountCommentReply(id, { ...reply, markedAsRead: true }, "read"),
           accountsDatabase.addAccountCommentReply(id, { ...reply, content: "edited" }, "refresh"),
         ]);
-        expect(await accountsDatabase.getAccountCommentsReplies(id)).toMatchObject({
-          r: { content: "edited", markedAsRead: true },
-        });
         expect(request).toHaveBeenCalledTimes(2);
         expect(locks.size).toBe(1);
       } finally {
         vi.unstubAllGlobals();
       }
+      expect(await accountsDatabase.getAccountCommentsReplies(id)).toMatchObject({
+        r: { content: "edited", markedAsRead: true },
+      });
     });
 
     test("a read change rejects if promoting a previous-generation reply exceeds quota", async () => {
