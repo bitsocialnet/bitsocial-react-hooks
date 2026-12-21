@@ -380,6 +380,10 @@ export interface CommentGalleryItem {
 export interface PublishErrorInfo {
     final: boolean;
 }
+/** The decision for this verification, before the consumer can abandon the publication. */
+export interface PublishVerificationInfo {
+    isRetrying: boolean;
+}
 export interface UsePublishCommentOptions extends Options {
     /**
      * Called with each publish error, the publication it came from (undefined when the publish failed
@@ -396,7 +400,7 @@ export interface UsePublishCommentOptions extends Options {
      * latest one, which differs once publishComment() was called again before this challenge was answered.
      */
     onChallenge?(challenge: Challenge, comment?: Comment, abandonPublish?: () => Promise<void>): Promise<void>;
-    onChallengeVerification?(challengeVerification: ChallengeVerification, comment?: Comment): Promise<void>;
+    onChallengeVerification?(challengeVerification: ChallengeVerification, comment?: Comment, info?: PublishVerificationInfo): Promise<void>;
     /**
      * Called before each automatic republish after a failed challenge answer, with the options about to be
      * republished: the last published options, without callbacks, with timestamp set to the current time
@@ -409,6 +413,8 @@ export interface UsePublishCommentOptions extends Options {
     [publishOption: string]: any;
 }
 export interface UsePublishCommentResult extends Result {
+    /** Waiting for a new challenge or verdict after an automatically retried verification. */
+    isRetrying?: boolean;
     index: number | undefined;
     challenge: Challenge | undefined;
     challengeVerification: ChallengeVerification | undefined;
@@ -422,10 +428,12 @@ export interface UsePublishVoteOptions extends Options {
     /** Called like `UsePublishCommentOptions.onError`. */
     onError?(error: Error, vote?: Vote, info?: PublishErrorInfo): void;
     onChallenge?(challenge: Challenge, comment?: Comment): Promise<void>;
-    onChallengeVerification?(challengeVerification: ChallengeVerification, comment?: Comment): Promise<void>;
+    onChallengeVerification?(challengeVerification: ChallengeVerification, comment?: Comment, info?: PublishVerificationInfo): Promise<void>;
     [publishOption: string]: any;
 }
 export interface UsePublishVoteResult extends Result {
+    /** Waiting for a new challenge or verdict after an automatically retried verification. */
+    isRetrying?: boolean;
     challenge: Challenge | undefined;
     challengeVerification: ChallengeVerification | undefined;
     publishVote(): Promise<void>;
@@ -436,10 +444,12 @@ export interface UsePublishCommentEditOptions extends Options {
     /** Called like `UsePublishCommentOptions.onError`. */
     onError?(error: Error, commentEdit?: CommentEdit, info?: PublishErrorInfo): void;
     onChallenge?(challenge: Challenge, comment?: Comment): Promise<void>;
-    onChallengeVerification?(challengeVerification: ChallengeVerification, comment?: Comment): Promise<void>;
+    onChallengeVerification?(challengeVerification: ChallengeVerification, comment?: Comment, info?: PublishVerificationInfo): Promise<void>;
     [publishOption: string]: any;
 }
 export interface UsePublishCommentEditResult extends Result {
+    /** Waiting for a new challenge or verdict after an automatically retried verification. */
+    isRetrying?: boolean;
     challenge: Challenge | undefined;
     challengeVerification: ChallengeVerification | undefined;
     publishCommentEdit(): Promise<void>;
@@ -449,10 +459,12 @@ export interface UsePublishCommentModerationOptions extends Options {
     /** Called like `UsePublishCommentOptions.onError`. */
     onError?(error: Error, commentModeration?: CommentModeration, info?: PublishErrorInfo): void;
     onChallenge?(challenge: Challenge, comment?: Comment): Promise<void>;
-    onChallengeVerification?(challengeVerification: ChallengeVerification, comment?: Comment): Promise<void>;
+    onChallengeVerification?(challengeVerification: ChallengeVerification, comment?: Comment, info?: PublishVerificationInfo): Promise<void>;
     [publishOption: string]: any;
 }
 export interface UsePublishCommentModerationResult extends Result {
+    /** Waiting for a new challenge or verdict after an automatically retried verification. */
+    isRetrying?: boolean;
     challenge: Challenge | undefined;
     challengeVerification: ChallengeVerification | undefined;
     publishCommentModeration(): Promise<void>;
@@ -463,10 +475,12 @@ export interface UsePublishCommunityEditOptions extends Options {
     /** Called like `UsePublishCommentOptions.onError`. */
     onError?(error: Error, communityEdit?: CommunityEdit, info?: PublishErrorInfo): void;
     onChallenge?(challenge: Challenge, comment?: Comment): Promise<void>;
-    onChallengeVerification?(challengeVerification: ChallengeVerification, comment?: Comment): Promise<void>;
+    onChallengeVerification?(challengeVerification: ChallengeVerification, comment?: Comment, info?: PublishVerificationInfo): Promise<void>;
     [publishOption: string]: any;
 }
 export interface UsePublishCommunityEditResult extends Result {
+    /** Waiting for a new challenge or verdict after an automatically retried verification. */
+    isRetrying?: boolean;
     challenge: Challenge | undefined;
     challengeVerification: ChallengeVerification | undefined;
     publishCommunityEdit(): Promise<void>;
