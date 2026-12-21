@@ -3071,31 +3071,93 @@ describe("actions", () => {
     );
 
     test.each(publishHooks)(
-      "$name drops the previous attempt's failed challengeVerification when a new challenge arrives",
+      "$name exposes automatic challenge retries without replacing the verification or state",
       async ({ useHook, publish, options }) => {
         const publication = { publishChallengeAnswers: async () => {} };
-        const firstChallenge = { type: "CHALLENGE", challenges: { "0": { type: "text" } } };
+        const failed = { type: "CHALLENGEVERIFICATION", challengeSuccess: false };
         const retryChallenge = { type: "CHALLENGE", challenges: { "0": { type: "text" } } };
+        const onChallengeVerification = vi.fn();
         const originalAction = (useAccountsStore.getState().accountsActions as any)[publish];
-        // the store publishes again automatically after a failed challenge verification
+        let current: any;
         await setStoreAction(publish, async (...args: any[]) => {
-          const publishOptions = args.find((arg) => typeof arg?.onChallenge === "function");
-          publishOptions.onChallenge(firstChallenge, publication);
-          publishOptions.onChallengeVerification(
-            { type: "CHALLENGEVERIFICATION", challengeSuccess: false },
-            publication,
-          );
-          publishOptions.onChallenge(retryChallenge, publication);
+          current = args.find((arg) => typeof arg?.onChallenge === "function");
         });
         try {
-          const rendered = renderHook<any, any>(() => (useHook as any)(options));
+          const rendered = renderHook<any, any>(() =>
+            (useHook as any)({ ...options, onChallengeVerification }),
+          );
           const waitFor = testUtils.createWaitFor(rendered);
           await waitFor(() => rendered.result.current.state === "ready");
+          const result = () => rendered.result.current;
+          const retry = () =>
+            current.onChallengeVerification(failed, publication, { isRetrying: true });
           await act(async () => {
-            await rendered.result.current[publish]();
+            await result()[publish]();
           });
-          expect(rendered.result.current.challenge).toBe(retryChallenge);
-          expect(rendered.result.current.challengeVerification).toBe(undefined);
+          expect(result().isRetrying).toBe(false);
+          await act(async () => {
+            current.onChallenge({ type: "CHALLENGE" }, publication);
+            current.onPublishingStateChange("failed", publication);
+            await retry();
+          });
+          expect(onChallengeVerification).toHaveBeenCalledWith(failed, publication, {
+            isRetrying: true,
+          });
+          expect(result().isRetrying).toBe(true);
+          expect(result().state).toBe("failed");
+          expect(result().challengeVerification).toBe(failed);
+          await act(async () => {
+            await current.onError(Error("recoverable"), publication, { final: false });
+          });
+          expect(result().isRetrying).toBe(true);
+          await act(async () => {
+            await current.onChallenge(retryChallenge, publication);
+          });
+          expect(result().isRetrying).toBe(false);
+          expect(result().challenge).toBe(retryChallenge);
+          expect(result().challengeVerification).toBeUndefined();
+          await act(async () => {
+            await retry();
+          });
+          await act(async () => {
+            await current.onError(Error("republish failed"), publication, { final: true });
+          });
+          expect(result().isRetrying).toBe(false);
+          expect(result().challengeVerification).toBe(failed);
+          await act(async () => {
+            await result()[publish]();
+          });
+          await act(async () => {
+            await retry();
+          });
+          expect(result().isRetrying).toBe(true);
+          const previous = current;
+          await act(async () => {
+            await result()[publish]();
+          });
+          expect(result().isRetrying).toBe(false);
+          await act(async () => {
+            await previous.onChallengeVerification(failed, publication, { isRetrying: true });
+          });
+          expect(result().isRetrying).toBe(false);
+          await act(async () => {
+            await retry();
+          });
+          await act(async () => {
+            await current.onChallengeVerification({ challengeSuccess: true }, publication, {
+              isRetrying: false,
+            });
+          });
+          expect(result().isRetrying).toBe(false);
+          if (result().abandonPublish) {
+            await act(async () => {
+              await retry();
+            });
+            await act(async () => {
+              await result().abandonPublish();
+            });
+            expect(result().isRetrying).toBe(false);
+          }
         } finally {
           await setStoreAction(publish, originalAction);
         }

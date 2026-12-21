@@ -741,7 +741,8 @@ const onChallenge = async (challenge, comment, abandonPublish) => {
   }
 }
 
-const onChallengeVerification = (challengeVerification, comment) => {
+const onChallengeVerification = (challengeVerification, comment, info) => {
+  if (info?.isRetrying) return // wait for the next challenge or verification
   // A failed verification with a reason or nonempty challengeErrors is terminal.
   // Other failures retry automatically only if a challenge was received.
   // Call abandonPublish() when the user cancels the challenge flow.
@@ -834,17 +835,20 @@ const {
   publishComment,
   challenge,
   challengeVerification,
+  isRetrying,
   publishChallengeAnswers,
   abandonPublish,
   error,
 } = usePublishComment(publishCommentOptions);
 
-if (challenge) {
+if (isRetrying) {
+  // show a retry indicator while waiting for the next challenge or verification
+} else if (challenge) {
   // display Object.entries(challenge.challenges) sorted by numeric key, then call
   // publishChallengeAnswers({[challengeIndex]: answer}) with one key per entry
 }
 
-if (challengeVerification) {
+if (challengeVerification && !isRetrying) {
   // display challengeVerification.challengeSuccess to user
   // on success, redirect once challengeVerification.commentUpdate?.cid is defined
 }
@@ -926,6 +930,12 @@ For replies, keep the same `parentCid`. Supply `postCid` only if the original pu
 A successful claim replaces the row in place with a fresh attempt before dispatch. Do not also call `deleteComment` or `publishComment`. For retries, `onPendingComment` runs after the claim. The promise and callbacks follow the ordinary publish lifecycle. The index is local to the current view and can change on reload after another tab deletes an earlier row. Never persist it as a retry identity.
 
 Abandoning before dispatch or leaving a received challenge unanswered retains a failed draft. If no challenge has arrived or answer submission has started, abandoning or timing out leaves the draft unconfirmed and does not automatically replay it. A crash or a failed final write can leave a pending row on disk. Reload never sends it. Check for acceptance before making another post. This protects one local history across cooperating tabs. It cannot establish peer delivery or deduplicate older backups, synced copies or older clients.
+
+#### Show an automatic challenge retry
+
+`usePublishComment`, `usePublishVote`, `usePublishCommentEdit`, `usePublishCommentModeration` and `usePublishCommunityEdit` expose `isRetrying`. Check the third argument of `onChallengeVerification(verification, publication, info)` for the same decision immediately, before React renders. The first two arguments and the hook's `state` and `challengeVerification` retain their usual meaning. Code that collects callback arguments with `...args` now receives the extra argument.
+
+`isRetrying` starts false. It becomes true when the hooks automatically republish after a failed verification following a challenge. A reason, nonempty `challengeErrors` or a rejection without a challenge prevents this retry. The next challenge clears the flag and the previous verification. A new verification reports its own decision. A final error, abandonment or new submission also clears the flag. Recoverable errors leave it unchanged. Calling `retryFailedComment` or replaying a request after a timeout does not by itself set the flag.
 
 #### Re-sign a comment before an automatic republish
 
