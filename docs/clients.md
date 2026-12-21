@@ -1,3 +1,9 @@
+#### Migrating to 0.10.0
+
+Existing calls to `publishComment()` work unchanged. If you implement the full `UsePublishCommentResult` type, including in test doubles, add `retryFailedComment(failed: AccountComment): Promise<void>`.
+
+For a user-requested retry, pass the original account row to [`retryFailedComment`](reference.md#retry-a-failed-comment) with the original publish options on the hook. Remove the separate delete and publish steps. A row index can change after deletion. The hook uses the stored attempt ID to replace only the selected failed draft. Shared browser storage requires Web Locks. If the outcome is unconfirmed, check for acceptance before posting again.
+
 #### Migrating to 0.9.0
 
 Upgrade Node before installing. This package requires `^22.23.5 || ^24.22.3 || >=26.15.1`; direct pkc-js 0.0.194 installations support `^22.23.5 || ^24.22.3 || >=26.13.1`. The pkc-js RPC server listens on loopback by default; configure `listenAddress` explicitly only when a board host must accept remote RPC connections.
