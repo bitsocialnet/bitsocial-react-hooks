@@ -1,3 +1,19 @@
+# [0.11.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.10.0...v0.11.0) (2026-12-21)
+
+
+### Bug Fixes
+
+* **accounts:** save canceled comment retries before offering Retry ([#248](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/248)) ([5b15c3c](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/5b15c3c1dd56be5dd9d0d6d851fbddaf2ff2a6b5))
+* **stores:** apply BSIP-25 wordfilters to every configured publication string ([#245](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/245)) ([85253d1](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/85253d12d23fce2aee00d87d0dbd993433a46f32)), closes [#227](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/227)
+
+
+### Features
+
+* **actions:** expose automatic challenge retries in publish hooks ([#246](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/246)) ([e293ea9](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/e293ea9731e3ab8126a02d0ed8f6764677a25c55)), closes [#143](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/143)
+* **feeds:** count posts and communities in alternative time windows ([#247](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/247)) ([e26d88e](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/e26d88e757ef9a1c8683c8b0789ff9c6d596c944)), closes [#133](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/133)
+
+
+
 # [0.10.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.9.1...v0.10.0) (2026-12-21)
 
 
