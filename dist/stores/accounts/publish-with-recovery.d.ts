@@ -20,6 +20,7 @@ type PublishAttempt = {
     account: Account;
     type: keyof typeof duplicateReasons;
     isReplay: boolean;
+    onUnconfirmed?: (error: Error) => Promise<void>;
     createFromSigned: (signed: any) => Promise<any>;
     onReplay: (publication: any) => void;
     canReplay?: (timeout: unknown) => boolean;

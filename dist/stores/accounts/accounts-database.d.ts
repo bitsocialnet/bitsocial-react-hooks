@@ -10,6 +10,10 @@ type AddAccountOptions = {
     previousAccount?: Account;
     rotationSource?: Account;
 };
+type CommentIdentity = string | {
+    publishAttemptId: string;
+    claimFailed?: boolean;
+};
 type ImportedAccountHistory = {
     accountComments?: Comment[];
     accountVotes?: CreateCommentOptions[];
@@ -23,7 +27,7 @@ declare const database: {
     addAccountVote: (accountId: string, createVoteOptions: CreateCommentOptions, expectedIndex?: number) => Promise<any>;
     getAccountsComments: (accountIds: string[]) => Promise<AccountsComments>;
     getAccountComments: (accountId: string) => Promise<any[]>;
-    addAccountComment: (accountId: string, comment: CreateCommentOptions | Comment, accountCommentIndex?: number, watchedCid?: string, deriveModeration?: (stored: Comment) => AccountCommentModerationNotifications | undefined) => Promise<Comment | undefined>;
+    addAccountComment: (accountId: string, comment: CreateCommentOptions | Comment, accountCommentIndex?: number, identity?: CommentIdentity, deriveModeration?: (stored: Comment) => AccountCommentModerationNotifications | undefined) => Promise<Comment | undefined>;
     updateAccountCommentModerationNotifications: (accountId: string, accountCommentIndex: number, commentCid: string, updateModerationNotifications: (moderationNotifications: AccountCommentModerationNotifications) => AccountCommentModerationNotifications) => Promise<void>;
     deleteAccountComment: (accountId: string, accountCommentIndex: number, expected?: Comment, pendingWrite?: Comment) => Promise<void>;
     applyCommentDeletions: (accountId: string, deleted: Set<string>) => Promise<void>;

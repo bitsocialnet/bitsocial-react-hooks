@@ -389,7 +389,7 @@ export interface UsePublishCommentOptions extends Options {
     onError?(error: Error, comment?: Comment, info?: PublishErrorInfo): void;
     /** Requires the community to enable maxPostGalleryItems or maxReplyGalleryItems. */
     gallery?: CommentGalleryItem[];
-    /** Called immediately with the provisional comment, then again if persistence shifts its index. */
+    /** Called with the provisional comment, then again if persistence shifts its index. Manual retries wait for the durable claim. */
     onPendingComment?(accountCommentIndex: number, comment: AccountComment): void;
     /**
      * abandonPublish abandons this publication only, while the result's abandonPublish() abandons the
@@ -413,6 +413,8 @@ export interface UsePublishCommentResult extends Result {
     challenge: Challenge | undefined;
     challengeVerification: ChallengeVerification | undefined;
     publishComment(): Promise<void>;
+    /** Explicitly retry the original failed account row in place, using this hook's options. */
+    retryFailedComment(failed: AccountComment): Promise<void>;
     abandonPublish(): Promise<void>;
     publishChallengeAnswers: PublishChallengeAnswers;
 }
@@ -721,6 +723,8 @@ export type AccountNamesToAccountIds = {
     [accountName: string]: string;
 };
 export interface AccountComment extends Comment {
+    /** Local identity of this CID-less publication attempt. Changes on each manual retry. */
+    publishAttemptId?: string;
     index: number;
     accountId: string;
     moderationNotifications?: AccountCommentModerationNotifications;

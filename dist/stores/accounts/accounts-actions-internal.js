@@ -595,16 +595,25 @@ export const addCidToAccountComment = (comment) => __awaiter(void 0, void 0, voi
     if (deletingNotificationAccountIds.has(accountComment.accountId))
         return;
     const commentWithCid = utils.merge(accountComment, comment);
-    yield accountsDatabase.addAccountComment(accountComment.accountId, commentWithCid, accountComment.index);
-    if (!accountsStore.getState().accounts[accountComment.accountId])
+    const { accountId, publishAttemptId } = accountComment;
+    delete commentWithCid.publishAttemptId;
+    const saved = yield accountsDatabase.addAccountComment(accountId, commentWithCid, accountComment.index, publishAttemptId ? { publishAttemptId } : undefined);
+    const current = accountsStore.getState();
+    if (!current.accounts[accountId] || (publishAttemptId && !saved))
         return;
+    const index = publishAttemptId
+        ? current.accountsComments[accountId].findIndex((row) => row.publishAttemptId === publishAttemptId)
+        : accountComment.index;
+    if (index < 0)
+        return;
+    commentWithCid.index = index;
     log("accountsActions.addCidToAccountComment", {
         commentCid: comment.cid,
-        accountCommentIndex: accountComment.index,
+        accountCommentIndex: index,
     });
     accountsStore.setState(({ accountsComments, accountsCommentsIndexes, commentCidsToAccountsComments }) => {
         const updatedAccountComments = [...accountsComments[accountComment.accountId]];
-        updatedAccountComments[accountComment.index] = commentWithCid;
+        updatedAccountComments[index] = commentWithCid;
         const newAccountsComments = Object.assign(Object.assign({}, accountsComments), { [accountComment.accountId]: updatedAccountComments });
         return {
             accountsComments: newAccountsComments,
@@ -613,16 +622,16 @@ export const addCidToAccountComment = (comment) => __awaiter(void 0, void 0, voi
                 })[accountComment.accountId] }),
             commentCidsToAccountsComments: Object.assign(Object.assign({}, commentCidsToAccountsComments), { [comment.cid]: {
                     accountId: accountComment.accountId,
-                    accountCommentIndex: accountComment.index,
+                    accountCommentIndex: index,
                 } }),
         };
     });
     // The live comment can belong to the public comments store. Give account history
     // its own instance so retiring its client never stops another store's updates.
-    startUpdatingAccountCommentOnCommentUpdateEvents(sanitizeStoredAccountComment(commentWithCid), accounts[accountComment.accountId], accountComment.index).catch((error) => log.error("accountsActions.addCidToAccountComment startUpdatingAccountCommentOnCommentUpdateEvents error", {
+    startUpdatingAccountCommentOnCommentUpdateEvents(sanitizeStoredAccountComment(commentWithCid), accounts[accountComment.accountId], index).catch((error) => log.error("accountsActions.addCidToAccountComment startUpdatingAccountCommentOnCommentUpdateEvents error", {
         commentCid: comment.cid,
         accountId: accountComment.accountId,
-        accountCommentIndex: accountComment.index,
+        accountCommentIndex: index,
         errorCode: getLogErrorCode(error),
     }));
 });

@@ -36,7 +36,7 @@ import validator from "../../lib/validator.js";
 import assert from "../../lib/assert.js";
 const log = Logger({ namespace: "bitsocial-react-hooks:accounts:stores" });
 import * as accountsActionsInternal from "./accounts-actions-internal.js";
-import { backfillPublicationCommunityAddress, createPkcCommunity, createPkcCommunityEdit, getPkcCommunityAddresses, normalizeCommunityEditOptionsForPkc, normalizePublicationOptionsForStore, normalizePublicationOptionsForPkc, withPublishChallengeAnswersCompat, } from "../../lib/pkc-compat.js";
+import { backfillPublicationCommunityAddress, createPkcCommunity, createPkcCommunityEdit, getPkcCommunityAddresses, normalizeCommunityEditOptionsForPkc, normalizePublicationOptionsForStore, normalizePublicationOptionsForPkc, getChallengeIndexes, withPublishChallengeAnswersCompat, } from "../../lib/pkc-compat.js";
 import { getAccountCommentsIndex, getAccountCommunities, getCommentCidsToAccountsComments, COMMENT_MODERATION_AUTHOR_SUMMARY_KEY, getAccountEditPropertySummary, fetchCommentLinkDimensions, getAccountCommentDepth, getAccountCommentPostCid, addShortAddressesToAccountComment, sanitizeAccountCommentForState, sanitizeStoredAccountComment, getFreshestLoadedComment, getInitAccountCommentsToUpdate, isSameAccountComment, } from "./utils.js";
 import isEqual from "../../lib/is-equal.js";
 import { v4 as uuid } from "uuid";
@@ -1348,8 +1348,29 @@ const publishCommentCallbackNames = [
     "onBeforeRepublish",
     "_onPendingCommentIndex",
 ];
-const omitPublishCommentCallbacks = (options) => {
+const getCommentPublicationOptions = (options, retryAttemptId) => {
     const publicationOptions = Object.assign({}, options);
+    delete publicationOptions.publishAttemptId;
+    // A caller copying the failed row must not restore a retryable state on the claim.
+    if (retryAttemptId) {
+        // The pending callback can run between validation and the actual signing.
+        for (const key of ["gallery", "quotedCids", "crosspost", "flairs", "author"]) {
+            if (publicationOptions[key])
+                publicationOptions[key] = structuredClone(publicationOptions[key]);
+        }
+        for (const key of [
+            "accountId",
+            "index",
+            "cid",
+            "state",
+            "publishingState",
+            "error",
+            "errors",
+            "clients",
+        ]) {
+            delete publicationOptions[key];
+        }
+    }
     for (const callbackName of publishCommentCallbackNames) {
         delete publicationOptions[callbackName];
     }
@@ -1379,7 +1400,67 @@ export const publishComment = (publishCommentOptions, accountName) => __awaiter(
     }
     return withPublisher(account, () => publishCommentForAccount(account, publishCommentOptions, accountName));
 });
-const publishCommentForAccount = (account, publishCommentOptions, accountName) => __awaiter(void 0, void 0, void 0, function* () {
+const preparingRetries = new Set();
+// Identity comes from the persisted attempt. Separately check that refreshed
+// timestamps and proofs haven't changed what the user is retrying.
+const preserveRetryDraft = (failed, next, publishedPostCid) => {
+    const fields = [
+        "communityAddress",
+        "parentCid",
+        "content",
+        "title",
+        "link",
+        "spoiler",
+        "nsfw",
+        "flairs",
+        "gallery",
+        "quotedCids",
+        "crosspost",
+    ];
+    if (fields.some((key) => !isEqual(failed[key], next[key])) ||
+        (publishedPostCid !== undefined && publishedPostCid !== failed.postCid) ||
+        getStoredAuthorKey(failed.author) !== getStoredAuthorKey(next.author)) {
+        throw Error("Retry must preserve the original draft and signer");
+    }
+    // Unlike a caller-supplied postCid, the root inferred from a cached parent
+    // is local metadata. Keep it across reloads without adding it to the publication.
+    return failed.postCid ? Object.assign(Object.assign({}, next), { postCid: failed.postCid }) : next;
+};
+const failedAttempt = (accountId, attemptId) => {
+    var _a;
+    const row = (_a = accountsStore
+        .getState()
+        .accountsComments[accountId]) === null || _a === void 0 ? void 0 : _a.find((item) => item.publishAttemptId === attemptId);
+    if (!row ||
+        row.cid ||
+        row.state !== "stopped" ||
+        row.publishingState !== "failed" ||
+        getPublishSessionByCurrentIndex(accountId, row.index)) {
+        throw Error("Failed comment is no longer available");
+    }
+    return row;
+};
+export const retryFailedComment = (failed, options, accountName) => __awaiter(void 0, void 0, void 0, function* () {
+    const { accountId, publishAttemptId } = failed || {};
+    const { accounts, accountNamesToAccountIds } = accountsStore.getState();
+    const account = accounts === null || accounts === void 0 ? void 0 : accounts[accountId];
+    if (!account ||
+        !publishAttemptId ||
+        (accountName && accountNamesToAccountIds[accountName] !== accountId)) {
+        throw Error("Retry requires the original account and failed comment");
+    }
+    failedAttempt(accountId, publishAttemptId);
+    if (preparingRetries.has(publishAttemptId))
+        throw Error("Retry already in progress");
+    preparingRetries.add(publishAttemptId);
+    try {
+        return yield withPublisher(account, () => publishCommentForAccount(account, options, accountName, publishAttemptId));
+    }
+    finally {
+        preparingRetries.delete(publishAttemptId);
+    }
+});
+const publishCommentForAccount = (account, publishCommentOptions, accountName, retryAttemptId) => __awaiter(void 0, void 0, void 0, function* () {
     var _a;
     const { accountsComments } = accountsStore.getState();
     validator.validateAccountsActionsPublishCommentArguments({
@@ -1449,7 +1530,7 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
         // try to get the post cid so a pending reply can link to its thread
         postCid: getAccountCommentPostCid(createCommentOptions, 
         // the parent can be a comment of a local account that only the accounts store has so far
-        getAccountCommentByCid(createCommentOptions.parentCid)), index, accountId: account.id })));
+        getAccountCommentByCid(createCommentOptions.parentCid)), index, accountId: account.id, publishAttemptId: publishSessionId })));
     const commentLinkDimensionsPromises = new Map();
     const getCommentLinkDimensions = (link) => {
         if (!commentLinkDimensionsPromises.has(link)) {
@@ -1458,7 +1539,7 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
         return commentLinkDimensionsPromises.get(link);
     };
     // the client's options, without callbacks, as last published: onBeforeRepublish receives them
-    let publicationOptions = omitPublishCommentCallbacks(publishCommentOptions);
+    let publicationOptions = getCommentPublicationOptions(publishCommentOptions, retryAttemptId);
     let createCommentOptions = yield createPublishCommentOptions(publicationOptions);
     const validatedComment = yield account.pkc.createComment(createCommentOptions);
     // set fetching link dimensions state
@@ -1475,11 +1556,11 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
     let publishSessionId;
     let savedOnce = false;
     const saveCreatedAccountComment = (accountComment) => __awaiter(void 0, void 0, void 0, function* () {
-        var _a;
+        var _a, _b;
         if (isPublishSessionAbandoned(publishSessionId)) {
             return;
         }
-        const isUpdate = savedOnce;
+        const isUpdate = savedOnce || !!retryAttemptId;
         const session = getPublishSession(publishSessionId);
         const currentIndex = (_a = session === null || session === void 0 ? void 0 : session.currentIndex) !== null && _a !== void 0 ? _a : accountCommentIndex;
         const persistedAccountComment = addShortAddressesToAccountComment(sanitizeStoredAccountComment(accountComment));
@@ -1493,7 +1574,16 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
         if (session && isUpdate)
             session.pendingWrite = persistedAccountComment;
         try {
-            yield accountsDatabase.addAccountComment(account.id, persistedAccountComment, isUpdate ? currentIndex : undefined);
+            if (isUpdate) {
+                const saved = yield accountsDatabase.addAccountComment(account.id, persistedAccountComment, currentIndex, !savedOnce && retryAttemptId
+                    ? { publishAttemptId: retryAttemptId, claimFailed: true }
+                    : { publishAttemptId: publishSessionId });
+                if (!saved)
+                    throw Error("Comment attempt is no longer available");
+            }
+            else {
+                yield accountsDatabase.addAccountComment(account.id, persistedAccountComment, undefined);
+            }
         }
         finally {
             if (session)
@@ -1504,6 +1594,13 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
             return;
         }
         const persistedIndex = currentSession.currentIndex;
+        if (isUpdate) {
+            const current = (_b = accountsStore.getState().accountsComments[account.id]) === null || _b === void 0 ? void 0 : _b[persistedIndex];
+            if ((current === null || current === void 0 ? void 0 : current.cid) ||
+                (current === null || current === void 0 ? void 0 : current.publishAttemptId) !== (savedOnce ? publishSessionId : retryAttemptId)) {
+                throw Error("Comment attempt changed during save");
+            }
+        }
         savedOnce = true;
         accountsStore.setState(({ accountsComments, accountsCommentsIndexes }) => {
             const accountComments = [...accountsComments[account.id]];
@@ -1527,7 +1624,9 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
         }
         const terminalAccountComment = addShortAddressesToAccountComment(sanitizeStoredAccountComment(Object.assign(Object.assign({}, createdAccountComment), { state: "stopped", publishingState })));
         return accountsDatabase
-            .addAccountComment(account.id, terminalAccountComment, index)
+            .addAccountComment(account.id, terminalAccountComment, index, {
+            publishAttemptId: publishSessionId,
+        })
             .catch((error) => log.error("accountsActions.publishComment save terminal account comment error", {
             accountId: account.id,
             accountCommentIndex: index,
@@ -1552,27 +1651,61 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
             reportOnPendingCommentError(error, pendingCommentIndex);
         }
     };
-    const pendingCommentIndex = yield queueAccountCommentAppend(account.id, () => {
+    const pendingCommentIndex = yield queueAccountCommentAppend(account.id, () => __awaiter(void 0, void 0, void 0, function* () {
+        var _a;
         if (isAccountDeleted(account.id)) {
             throw Error(`accountsActions.publishComment account '${account.id}' was deleted`);
         }
-        // read the live list, not the state from before the awaits above
-        accountCommentIndex = accountsStore.getState().accountsComments[account.id].length;
+        // Look up the selected attempt again after validation. Compaction can move it,
+        // and another tab may have claimed it even if it still looks failed here.
+        const failed = retryAttemptId ? failedAttempt(account.id, retryAttemptId) : undefined;
+        accountCommentIndex =
+            (_a = failed === null || failed === void 0 ? void 0 : failed.index) !== null && _a !== void 0 ? _a : accountsStore.getState().accountsComments[account.id].length;
         publishSessionId = createPublishSession(account.id, accountCommentIndex);
         createdAccountComment = createAccountComment(createCommentOptions, validatedComment.author, accountCommentIndex);
-        notifyPendingComment(accountCommentIndex, createdAccountComment);
-        return saveCreatedAccountComment(createdAccountComment);
-    });
+        try {
+            if (failed) {
+                createdAccountComment = preserveRetryDraft(failed, createdAccountComment, createCommentOptions.postCid);
+            }
+            else {
+                notifyPendingComment(accountCommentIndex, createdAccountComment);
+            }
+            return yield saveCreatedAccountComment(createdAccountComment);
+        }
+        catch (error) {
+            cleanupPublishSessionOnTerminal(publishSessionId);
+            throw error;
+        }
+    }));
     if (pendingCommentIndex === undefined) {
         return createdAccountComment;
     }
     createdAccountComment = Object.assign(Object.assign({}, createdAccountComment), { index: pendingCommentIndex });
-    if (pendingCommentIndex !== accountCommentIndex) {
+    if (retryAttemptId || pendingCommentIndex !== accountCommentIndex) {
         notifyPendingComment(pendingCommentIndex, createdAccountComment);
     }
     // the hooks abandon the pending comment with abandonPendingComment, and learn its new index when a
     // deletion of an earlier account comment shifts it
-    const abandonPendingComment = () => abandonPublishSession(publishSessionId);
+    let deliveryUncertain = false;
+    let accepted = false;
+    const abandonPendingComment = () => __awaiter(void 0, void 0, void 0, function* () {
+        var _a, _b;
+        const session = getPublishSession(publishSessionId);
+        if (!session || accepted)
+            return;
+        const index = session.currentIndex;
+        if ((_b = (_a = accountsStore.getState().accountsComments[account.id]) === null || _a === void 0 ? void 0 : _a[index]) === null || _b === void 0 ? void 0 : _b.cid)
+            return;
+        if (!retryAttemptId)
+            return abandonPublishSession(publishSessionId);
+        abandonAndStopPublishSession(account.id, index);
+        const publishingState = deliveryUncertain ? "unconfirmed" : "failed";
+        accountsStore.setState(({ accountsComments }) => maybeUpdateAccountComment(accountsComments, account.id, index, (rows, row) => {
+            if (row.publishAttemptId === publishSessionId && !row.cid)
+                rows[index] = Object.assign(Object.assign({}, row), { state: "stopped", publishingState });
+        }));
+        yield saveTerminalAccountComment(index, publishingState);
+    });
     const onPendingCommentIndex = publishCommentOptions._onPendingCommentIndex;
     onPendingCommentIndex === null || onPendingCommentIndex === void 0 ? void 0 : onPendingCommentIndex(pendingCommentIndex, createdAccountComment, abandonPendingComment);
     const pendingPublishSession = getPublishSession(publishSessionId);
@@ -1584,13 +1717,30 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
     let lastReportedPublishError;
     const normalizePublishError = (error) => error instanceof Error ? error : new Error(String(error));
     const getActiveSessionForComment = (activeComment) => {
+        var _a;
         const session = getPublishSession(publishSessionId);
         if (!session ||
             isPublishSessionAbandoned(publishSessionId) ||
-            session.comment !== activeComment) {
-            return undefined;
-        }
+            session.comment !== activeComment)
+            return;
+        const row = (_a = accountsStore.getState().accountsComments[account.id]) === null || _a === void 0 ? void 0 : _a[session.currentIndex];
+        if (row && row.publishAttemptId !== publishSessionId)
+            return;
         return session;
+    };
+    // CID discovery can finish while the publication is still waiting for a verdict.
+    // A terminal event must release its own session without rewriting the confirmed row.
+    const getSessionForVerdict = (activeComment) => {
+        var _a, _b, _c;
+        const active = getActiveSessionForComment(activeComment);
+        if (active)
+            return active;
+        const session = getPublishSession(publishSessionId);
+        if (!session || session.comment !== activeComment)
+            return;
+        cleanupPublishSessionOnTerminal(publishSessionId);
+        if ((_b = (_a = accountsStore.getState().accountsComments[account.id]) === null || _a === void 0 ? void 0 : _a[session.currentIndex]) === null || _b === void 0 ? void 0 : _b.cid)
+            (_c = publishCommentOptions.onPublishingStateChange) === null || _c === void 0 ? void 0 : _c.call(publishCommentOptions, "succeeded", activeComment);
     };
     const queueCleanupFailedPublishSession = (activeComment) => {
         if (!getActiveSessionForComment(activeComment))
@@ -1626,7 +1776,7 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
     };
     const reportActivePublishCommentError = (rawError, activeComment, final) => {
         var _a;
-        if (!getActiveSessionForComment(activeComment))
+        if (!(final ? getSessionForVerdict(activeComment) : getActiveSessionForComment(activeComment)))
             return;
         const error = normalizePublishError(rawError);
         const saved = recordPublishCommentError(error, activeComment, final);
@@ -1646,7 +1796,7 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
             return false;
         }
         assert(nextOptions && typeof nextOptions === "object", "publishComment publishCommentOptions.onBeforeRepublish did not return an object");
-        const nextPublicationOptions = omitPublishCommentCallbacks(nextOptions);
+        const nextPublicationOptions = getCommentPublicationOptions(nextOptions, retryAttemptId);
         validator.validateAccountsActionsPublishCommentArguments({
             publishCommentOptions: Object.assign(Object.assign({}, nextPublicationOptions), { onChallenge: publishCommentOptions.onChallenge, onChallengeVerification: publishCommentOptions.onChallengeVerification }),
             accountName,
@@ -1659,7 +1809,10 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
         const validatedComment = yield account.pkc.createComment(nextCreateCommentOptions);
         publicationOptions = nextPublicationOptions;
         createCommentOptions = nextCreateCommentOptions;
-        createdAccountComment = createAccountComment(createCommentOptions, validatedComment.author, createdAccountComment.index);
+        const next = createAccountComment(createCommentOptions, validatedComment.author, createdAccountComment.index);
+        createdAccountComment = retryAttemptId
+            ? preserveRetryDraft(createdAccountComment, next, nextCreateCommentOptions.postCid)
+            : next;
         return true;
     });
     // Preparation can fail before the first exchange or between attempts.
@@ -1682,15 +1835,42 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
                 return;
             }
             const activeComment = comment;
+            if (retryAttemptId &&
+                getStoredAuthorKey(activeComment.author) !== getStoredAuthorKey(createdAccountComment.author)) {
+                return failCommentPreparation(Error("Retry signer changed before dispatch"), activeComment);
+            }
             updatePublishSessionComment(publishSessionId, activeComment);
             activeComment.once("challenge", (challenge) => __awaiter(this, void 0, void 0, function* () {
+                if (!getActiveSessionForComment(activeComment))
+                    return;
                 lastChallenge = challenge;
-                publishCommentOptions.onChallenge(challenge, withPublishChallengeAnswersCompat(activeComment, challenge));
+                // An unanswered prompt requires another action before acceptance is possible.
+                // Once an answer starts, even a rejected RPC call can have reached the peer.
+                if (retryAttemptId && getChallengeIndexes(challenge).length)
+                    deliveryUncertain = false;
+                const beforeSubmit = retryAttemptId
+                    ? () => {
+                        if (accepted || !getActiveSessionForComment(activeComment))
+                            throw Error("Challenge exchange ended");
+                        deliveryUncertain = true;
+                    }
+                    : undefined;
+                publishCommentOptions.onChallenge(challenge, withPublishChallengeAnswersCompat(activeComment, challenge, beforeSubmit));
             }));
             const onVerification = (challengeVerification_1, ...args_1) => __awaiter(this, [challengeVerification_1, ...args_1], void 0, function* (challengeVerification, alreadyPublished = false) {
-                var _a;
+                var _a, _b;
+                if (retryAttemptId && ((_a = getPublishSession(publishSessionId)) === null || _a === void 0 ? void 0 : _a.comment) !== activeComment)
+                    return;
+                // The callback may close the challenge synchronously. A rejection is
+                // definitive until the next dispatch, even if republish preparation awaits.
+                if (challengeVerification.challengeSuccess)
+                    accepted = true;
+                else if (challengeVerification.challengeSuccess === false)
+                    deliveryUncertain = false;
                 applyChallengeVerificationCommentUpdateToPublication(challengeVerification, activeComment);
                 publishCommentOptions.onChallengeVerification(challengeVerification, activeComment);
+                if (!getSessionForVerdict(activeComment))
+                    return;
                 // a verification with challengeErrors/reason is a terminal rejection of the publication
                 // (e.g. stale wordfilter rules); republishing the same signed content would loop forever,
                 // so fall through to the terminal path instead of retrying
@@ -1717,11 +1897,15 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
                         createCommentOptions = Object.assign(Object.assign({}, createCommentOptions), { timestamp });
                         createdAccountComment = Object.assign(Object.assign({}, createdAccountComment), { timestamp });
                     }
-                    yield saveCreatedAccountComment(createdAccountComment);
-                    if (isPublishSessionAbandoned(publishSessionId)) {
-                        return;
+                    try {
+                        yield saveCreatedAccountComment(createdAccountComment);
+                        if (isPublishSessionAbandoned(publishSessionId))
+                            return;
+                        comment = backfillPublicationCommunityAddress(yield account.pkc.createComment(createCommentOptions), createCommentOptions);
                     }
-                    comment = backfillPublicationCommunityAddress(yield account.pkc.createComment(createCommentOptions), createCommentOptions);
+                    catch (error) {
+                        return failCommentPreparation(error, activeComment);
+                    }
                     syncCommentClientsSnapshot(publishSessionId, account.id, comment);
                     lastChallenge = undefined;
                     publishAndRetryFailedChallengeVerification();
@@ -1732,7 +1916,12 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
                     const session = getPublishSession(publishSessionId);
                     if (!session || isPublishSessionAbandoned(publishSessionId))
                         return;
-                    const hasCid = !!((_a = challengeVerification === null || challengeVerification === void 0 ? void 0 : challengeVerification.commentUpdate) === null || _a === void 0 ? void 0 : _a.cid);
+                    const hasCid = !!((_b = challengeVerification === null || challengeVerification === void 0 ? void 0 : challengeVerification.commentUpdate) === null || _b === void 0 ? void 0 : _b.cid);
+                    if (retryAttemptId && !hasCid && challengeVerification.challengeSuccess) {
+                        onPublishingStateChange("succeeded", true);
+                        cleanupPublishSessionOnTerminal(publishSessionId);
+                        return saveTerminalAccountComment(session.currentIndex, "already-published");
+                    }
                     if (alreadyPublished) {
                         saveTerminalAccountComment(session.currentIndex, "already-published");
                     }
@@ -1758,10 +1947,30 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
                         delete liveCommentWithCid.errors;
                         let savedSession;
                         try {
-                            yield accountsDatabase.addAccountComment(account.id, persistedCommentWithCid, session.currentIndex);
+                            const saved = yield accountsDatabase.addAccountComment(account.id, persistedCommentWithCid, session.currentIndex, { publishAttemptId: publishSessionId });
+                            if (!saved)
+                                return;
                             savedSession = isPublishSessionAbandoned(publishSessionId)
                                 ? undefined
                                 : getPublishSession(publishSessionId);
+                        }
+                        catch (error) {
+                            // The community already accepted it. The durable claim must never
+                            // revert to a failed row on a local CID write error.
+                            log.error("Could not persist published comment CID", {
+                                accountId: account.id,
+                                errorCode: getLogErrorCode(error),
+                            });
+                            const current = getPublishSession(publishSessionId);
+                            if (retryAttemptId && current) {
+                                const index = current.currentIndex;
+                                accountsStore.setState(({ accountsComments }) => maybeUpdateAccountComment(accountsComments, account.id, index, (rows, row) => {
+                                    if (row.publishAttemptId === publishSessionId && !row.cid)
+                                        rows[index] = Object.assign(Object.assign({}, row), { state: "stopped", publishingState: "already-published" });
+                                }));
+                                yield saveTerminalAccountComment(index, "already-published");
+                            }
+                            return;
                         }
                         finally {
                             cleanupPublishSessionOnTerminal(publishSessionId);
@@ -1771,14 +1980,16 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
                             return;
                         const currentIndex = savedSession.currentIndex;
                         accountsStore.setState(({ accountsComments, accountsCommentsIndexes, commentCidsToAccountsComments }) => {
-                            var _a;
+                            var _a, _b;
                             const updatedAccountComments = [...accountsComments[account.id]];
+                            if (((_a = updatedAccountComments[currentIndex]) === null || _a === void 0 ? void 0 : _a.publishAttemptId) !== publishSessionId)
+                                return {};
                             const updatedAccountComment = Object.assign(Object.assign({}, liveCommentWithCid), { index: currentIndex, accountId: account.id });
                             updatedAccountComments[currentIndex] = updatedAccountComment;
                             return {
                                 accountsComments: Object.assign(Object.assign({}, accountsComments), { [account.id]: updatedAccountComments }),
                                 accountsCommentsIndexes: Object.assign(Object.assign({}, accountsCommentsIndexes), { [account.id]: getAccountCommentsIndex(updatedAccountComments) }),
-                                commentCidsToAccountsComments: Object.assign(Object.assign({}, commentCidsToAccountsComments), { [(_a = challengeVerification === null || challengeVerification === void 0 ? void 0 : challengeVerification.commentUpdate) === null || _a === void 0 ? void 0 : _a.cid]: {
+                                commentCidsToAccountsComments: Object.assign(Object.assign({}, commentCidsToAccountsComments), { [(_b = challengeVerification === null || challengeVerification === void 0 ? void 0 : challengeVerification.commentUpdate) === null || _b === void 0 ? void 0 : _b.cid]: {
                                         accountId: account.id,
                                         accountCommentIndex: currentIndex,
                                     } }),
@@ -1845,12 +2056,30 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName) =
                     ac[currentIndex] = Object.assign(Object.assign({}, acc), { clients });
                 }));
             });
+            deliveryUncertain = true;
             yield publishWithRecovery(activeComment, {
                 account,
                 type: "comment",
+                onUnconfirmed: retryAttemptId
+                    ? (error) => __awaiter(this, void 0, void 0, function* () {
+                        var _a;
+                        if (!deliveryUncertain) {
+                            yield reportActivePublishCommentError(error, activeComment, true);
+                            return;
+                        }
+                        const session = getSessionForVerdict(activeComment);
+                        if (!session)
+                            return;
+                        onPublishingStateChange("unconfirmed");
+                        const saved = saveTerminalAccountComment(session.currentIndex, "unconfirmed");
+                        cleanupPublishSessionOnTerminal(publishSessionId);
+                        (_a = publishCommentOptions.onError) === null || _a === void 0 ? void 0 : _a.call(publishCommentOptions, error, activeComment, { final: true });
+                        yield saved;
+                    })
+                    : undefined,
                 isReplay,
                 createFromSigned: (signed) => account.pkc.createComment(signed),
-                canReplay: () => Boolean(getActiveSessionForComment(activeComment)),
+                canReplay: () => Boolean(getSessionForVerdict(activeComment)),
                 onReplay: (replay) => {
                     comment = replay;
                     lastChallenge = undefined;

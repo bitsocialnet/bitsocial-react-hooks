@@ -284,7 +284,14 @@ export function usePublishComment(options) {
     if (accountId && options)
         initialState = "ready";
     const resetPublishState = () => clearPublicationResult(setChallenge, setChallengeVerification, setPublishChallengeAnswers, setIndex, setPublishingState);
-    const publishComment = () => __awaiter(this, void 0, void 0, function* () {
+    const retrying = useRef(undefined);
+    const submit = (retry) => __awaiter(this, void 0, void 0, function* () {
+        var _a;
+        // Repeated clicks must not replace the first request's challenge and abandon handlers.
+        const attemptId = (_a = retry === null || retry === void 0 ? void 0 : retry.failed) === null || _a === void 0 ? void 0 : _a.publishAttemptId;
+        if (attemptId && retrying.current === attemptId)
+            return;
+        retrying.current = attemptId;
         const requestId = publishRequestIdRef.current + 1;
         publishRequestIdRef.current = requestId;
         activePublishRequestIdRef.current = requestId;
@@ -333,7 +340,13 @@ export function usePublishComment(options) {
                     return;
                 if (updatesHookState()) {
                     setErrors((errors) => [...errors, error]);
-                    setFailedStateOnFinalError(setPublishingState, publishFailedRef, info);
+                    if (retry && (info === null || info === void 0 ? void 0 : info.final)) {
+                        publishFailedRef.current = true;
+                        setPublishingState((state) => (state === "unconfirmed" ? state : "failed"));
+                    }
+                    else {
+                        setFailedStateOnFinalError(setPublishingState, publishFailedRef, info);
+                    }
                 }
                 (originalOnError !== null && originalOnError !== void 0 ? originalOnError : noop)(error, comment, info);
             }), onChallenge: (challenge, comment) => __awaiter(this, void 0, void 0, function* () {
@@ -368,13 +381,20 @@ export function usePublishComment(options) {
                 }
             }, onPendingComment: withGuardActive(isActive, (pendingIndex, pendingComment) => originalOnPendingComment === null || originalOnPendingComment === void 0 ? void 0 : originalOnPendingComment(pendingIndex, pendingComment)) });
         try {
-            yield accountsActions.publishComment(activePublishCommentOptions, accountName);
+            if (retry) {
+                yield accountsActions.retryFailedComment(retry.failed, activePublishCommentOptions, accountName);
+            }
+            else {
+                yield accountsActions.publishComment(activePublishCommentOptions, accountName);
+            }
             settled = true;
             // the comment was deleted before the store reported it, so there is nothing left to abandon
             resolveDeferredAbandon();
         }
         catch (e) {
             settled = true;
+            if (publishRequestIdRef.current === requestId)
+                retrying.current = undefined;
             resolveDeferredAbandon();
             try {
                 if (!mountedRef.current && isActive()) {
@@ -407,7 +427,8 @@ export function usePublishComment(options) {
         index,
         challenge,
         challengeVerification,
-        publishComment,
+        publishComment: () => submit(),
+        retryFailedComment: (failed) => submit({ failed }),
         abandonPublish,
         publishChallengeAnswers: publishChallengeAnswers || publishChallengeAnswersNotReady,
         state: publishingState || initialState,

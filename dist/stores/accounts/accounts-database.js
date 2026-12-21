@@ -7,6 +7,7 @@ var __awaiter = (this && this.__awaiter) || function (thisArg, _arguments, P, ge
         step((generator = generator.apply(thisArg, _arguments || [])).next());
     });
 };
+import { v4 as uuid } from "uuid";
 import { commentDeletionKeys, getSyncMetadata, mergeSyncMetadata, trackListChanges, wasDeleted, } from "./sync-metadata.js";
 import { isClientRetired, retireClient } from "./client-lifecycle.js";
 import { getLogErrorCode } from "../../lib/log-tags.js";
@@ -317,6 +318,8 @@ const getExportedAccountJson = (accountId) => __awaiter(void 0, void 0, void 0, 
     ]);
     if (hasFailedRollbacks(accountId))
         throw Error("Account history awaiting rollback");
+    for (const row of accountComments)
+        delete row.publishAttemptId;
     return JSON.stringify({ account, accountComments, accountVotes, accountEdits });
 });
 // accountVotes, accountComments and accountEdits are indexeddb
@@ -812,11 +815,42 @@ const queueAccountCommentsMutation = (accountId, mutation) => queueAccountMutati
         return navigator.locks.request(getPerAccountDatabaseName("accountComments", accountId), mutation);
     return mutation();
 });
+// A queue within this JS realm cannot exclude another tab using shared storage.
+const canClaimAttempt = (database) => {
+    var _a;
+    return (typeof navigator !== "undefined" && !!((_a = navigator.locks) === null || _a === void 0 ? void 0 : _a.request)) ||
+        ![localForage.INDEXEDDB, localForage.LOCALSTORAGE, localForage.WEBSQL].includes(database.driver());
+};
+const isFailedAttempt = (comment) => !comment.cid && comment.state === "stopped" && comment.publishingState === "failed";
 // Reads can migrate legacy rows. Keep that write and the snapshot under the
 // same lock, and never take the lock again from a queued mutation.
 const getStoredAccountComments = (accountId) => queueAccountCommentsMutation(accountId, () => __awaiter(void 0, void 0, void 0, function* () {
     yield ensureAccountCommentsDatabaseLayout(accountId);
-    return getDatabaseAsArray(getAccountCommentsDatabase(accountId));
+    const database = getAccountCommentsDatabase(accountId);
+    const rows = yield getDatabaseAsArray(database);
+    // Legacy twins need distinct durable identities before either can be selected.
+    // If storage is full, keep the drafts readable without offering an unsafe retry.
+    if (canClaimAttempt(database)) {
+        const writes = [];
+        for (const [index, row] of rows.entries()) {
+            if (row && !row.publishAttemptId && isFailedAttempt(row)) {
+                writes.push([String(index), Object.assign(Object.assign({}, row), { publishAttemptId: uuid() })]);
+            }
+        }
+        if (writes.length) {
+            try {
+                yield writeHistoryBatch(database, writes);
+                for (const [key, row] of writes)
+                    rows[Number(key)] = row;
+            }
+            catch (error) {
+                log.error("Could not assign failed comment identities", {
+                    errorCode: getLogErrorCode(error),
+                });
+            }
+        }
+    }
+    return rows;
 }));
 // a vote or an edit is appended at the length that was read and the indexes are rebuilt from the
 // rows that were read, so an account's vote writes, and its edit writes, also run one at a time
@@ -851,8 +885,9 @@ const deleteAccountCommentUnqueued = (accountId, accountCommentIndex, expected, 
     const length = (yield accountCommentsDatabase.getItem("length")) || 0;
     const items = yield getDatabaseAsArray(accountCommentsDatabase);
     // A different tab may already have deleted this row or shifted it to another index.
-    const matches = (item) => isSameAccountComment(item, expected) ||
-        (pendingWrite !== undefined && isSameAccountComment(item, pendingWrite));
+    const matches = (item) => [expected, pendingWrite].some((target) => (target === null || target === void 0 ? void 0 : target.publishAttemptId)
+        ? (item === null || item === void 0 ? void 0 : item.publishAttemptId) === target.publishAttemptId
+        : target && isSameAccountComment(item, target));
     if (expected && !matches(items[accountCommentIndex])) {
         accountCommentIndex = items.findIndex(matches);
         if (accountCommentIndex < 0)
@@ -883,20 +918,23 @@ const deleteAccountCommentUnqueued = (accountId, accountCommentIndex, expected, 
     yield Promise.all(promises);
 });
 const deleteAccountComment = (accountId, accountCommentIndex, expected, pendingWrite) => queueAccountCommentsMutation(accountId, () => deleteAccountCommentUnqueued(accountId, accountCommentIndex, expected, pendingWrite));
-// Under the comments lock, verify the CID even if the row still exists. One
+// Under the comments lock, verify the identity even if the row still exists. One
 // deletion in another tab shifts later rows back one slot. Scan only on a miss.
-const findStoredAccountComment = (database, index, cid, storedLength) => __awaiter(void 0, void 0, void 0, function* () {
+const findStoredAccountComment = (database, index, identity, storedLength) => __awaiter(void 0, void 0, void 0, function* () {
     var _a;
+    const matches = (comment) => typeof identity === "string"
+        ? (comment === null || comment === void 0 ? void 0 : comment.cid) === identity
+        : (comment === null || comment === void 0 ? void 0 : comment.publishAttemptId) === identity.publishAttemptId && !(comment === null || comment === void 0 ? void 0 : comment.cid);
     const length = (_a = storedLength !== null && storedLength !== void 0 ? storedLength : (yield database.getItem("length"))) !== null && _a !== void 0 ? _a : 0;
     for (const candidate of [index, index - 1]) {
         if (candidate < 0 || candidate >= length)
             continue;
         const comment = yield database.getItem(String(candidate));
-        if ((comment === null || comment === void 0 ? void 0 : comment.cid) === cid)
+        if (comment && matches(comment))
             return { index: candidate, comment };
     }
     return database.iterate((comment, key) => {
-        if ((comment === null || comment === void 0 ? void 0 : comment.cid) !== cid)
+        if (!matches(comment))
             return;
         const candidate = Number(key);
         if (Number.isInteger(candidate) && candidate >= 0 && candidate < length) {
@@ -904,19 +942,26 @@ const findStoredAccountComment = (database, index, cid, storedLength) => __await
         }
     });
 });
-const addAccountCommentUnqueued = (accountId, comment, accountCommentIndex, watchedCid, deriveModeration) => __awaiter(void 0, void 0, void 0, function* () {
+const addAccountCommentUnqueued = (accountId, comment, accountCommentIndex, identity, deriveModeration) => __awaiter(void 0, void 0, void 0, function* () {
     var _a, _b;
     const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
     yield ensureAccountCommentsDatabaseLayout(accountId);
     const length = (yield accountCommentsDatabase.getItem("length")) || 0;
     comment = sanitizeStoredAccountComment(comment);
     if (typeof accountCommentIndex === "number") {
-        const stored = watchedCid
-            ? yield findStoredAccountComment(accountCommentsDatabase, accountCommentIndex, watchedCid, length)
+        const watchedCid = typeof identity === "string" ? identity : undefined;
+        const stored = identity
+            ? yield findStoredAccountComment(accountCommentsDatabase, accountCommentIndex, identity, length)
             : {
                 index: accountCommentIndex,
                 comment: yield accountCommentsDatabase.getItem(String(accountCommentIndex)),
             };
+        if (typeof identity === "object" && identity.claimFailed) {
+            if (!canClaimAttempt(accountCommentsDatabase))
+                throw Error("Retry requires Web Locks on shared storage");
+            if (!stored || !isFailedAttempt(stored.comment))
+                throw Error("Failed comment is no longer available");
+        }
         if (!stored)
             return;
         accountCommentIndex = stored.index;
@@ -951,6 +996,10 @@ const addAccountCommentUnqueued = (accountId, comment, accountCommentIndex, watc
                 }
             }
         }
+        // A delete already queued for the pending row must still find it when
+        // confirmation commits first. Keep that link private to local storage.
+        if (typeof identity === "object" && comment.cid)
+            comment = Object.assign(Object.assign({}, comment), { publishAttemptId: identity.publishAttemptId });
         yield accountCommentsDatabase.setItem(String(accountCommentIndex), comment);
         if (replaced.length) {
             try {
@@ -962,7 +1011,7 @@ const addAccountCommentUnqueued = (accountId, comment, accountCommentIndex, watc
                 throw error;
             }
         }
-        if (watchedCid)
+        if (identity)
             return comment;
     }
     else {
@@ -972,7 +1021,7 @@ const addAccountCommentUnqueued = (accountId, comment, accountCommentIndex, watc
         ]);
     }
 });
-const addAccountComment = (accountId, comment, accountCommentIndex, watchedCid, deriveModeration) => queueAccountCommentsMutation(accountId, () => addAccountCommentUnqueued(accountId, comment, accountCommentIndex, watchedCid, deriveModeration));
+const addAccountComment = (accountId, comment, accountCommentIndex, identity, deriveModeration) => queueAccountCommentsMutation(accountId, () => addAccountCommentUnqueued(accountId, comment, accountCommentIndex, identity, deriveModeration));
 // marking a moderation notification read or unread changes only the comment's
 // moderationNotifications, so it is applied to the stored row in its queue turn, after the comment
 // updates written before it, instead of writing a whole comment that could be older than the row
@@ -989,6 +1038,8 @@ const getAccountComments = (accountId) => __awaiter(void 0, void 0, void 0, func
     // add index and account id to account comments for easier updating
     for (const i in comments) {
         comments[i] = sanitizeStoredAccountComment(comments[i]);
+        if (comments[i].cid)
+            delete comments[i].publishAttemptId;
         comments[i].index = Number(i);
         comments[i].accountId = accountId;
     }
@@ -1099,21 +1150,16 @@ const getAccountCommentsRepliesDatabase = (accountId) => {
     return accountsCommentsRepliesDatabases[accountId];
 };
 const addAccountCommentReply = (accountId_1, reply_1, ...args_1) => __awaiter(void 0, [accountId_1, reply_1, ...args_1], void 0, function* (accountId, reply, change = "replace") {
-    var _a;
     const database = getAccountCommentsRepliesDatabase(accountId);
     // A watcher owns the reply payload, a user action owns the read flag. Neither tab's
     // snapshot is authoritative for the other field. Use the live row on cache misses.
-    const write = () => database.updateItem(reply.cid, (current) => {
+    return database.updateItem(reply.cid, (current) => {
         if (!current || change === "replace")
             return utils.clone(reply);
         if (change === "read")
             return Object.assign(Object.assign({}, current), { markedAsRead: reply.markedAsRead });
         return Object.assign(Object.assign({}, utils.clone(reply)), { markedAsRead: current.markedAsRead === true });
     });
-    if (typeof navigator !== "undefined" && ((_a = navigator.locks) === null || _a === void 0 ? void 0 : _a.request)) {
-        return navigator.locks.request(getPerAccountDatabaseName("accountCommentsReplies", accountId), write);
-    }
-    return write();
 });
 const removeAccountCommentReply = (accountId, replyCid) => __awaiter(void 0, void 0, void 0, function* () {
     const accountCommentsRepliesDatabase = getAccountCommentsRepliesDatabase(accountId);
@@ -1330,7 +1376,11 @@ const getAccountsEditsSummaries = (accountIds) => __awaiter(void 0, void 0, void
 });
 // Sanitize history records from a backup the same way the single-record write paths do.
 const getStoredAccountHistory = ({ accountComments = [], accountVotes = [], accountEdits = [], }) => ({
-    storedComments: accountComments.map((comment) => sanitizeStoredAccountComment(comment)),
+    storedComments: accountComments.map((comment) => {
+        const stored = sanitizeStoredAccountComment(comment);
+        delete stored.publishAttemptId;
+        return stored;
+    }),
     storedVotes: accountVotes.map((vote) => {
         assert((vote === null || vote === void 0 ? void 0 : vote.commentCid) && typeof vote.commentCid === "string", `addAccountVote createVoteOptions.commentCid '${vote === null || vote === void 0 ? void 0 : vote.commentCid}' not a string`);
         return removeFunctionsAndSensitiveFields(vote);

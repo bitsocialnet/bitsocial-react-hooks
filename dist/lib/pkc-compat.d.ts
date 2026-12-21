@@ -49,6 +49,6 @@ export declare const normalizeChallengeAnswersForPkc: (challengeAnswers: Challen
  * CHALLENGE the publication receives: the publication is wrapped once, and the challenge indexes
  * used to map a deprecated array are those of the latest CHALLENGE.
  */
-export declare const withPublishChallengeAnswersCompat: <T>(publication: T, challenge: Challenge) => T;
+export declare const withPublishChallengeAnswersCompat: <T>(publication: T, challenge: Challenge, beforeSubmit?: () => void) => T;
 export * from "./protocol-compat.js";
 //# sourceMappingURL=pkc-compat.d.ts.map

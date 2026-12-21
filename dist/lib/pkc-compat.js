@@ -202,7 +202,7 @@ export const normalizeChallengeAnswersForPkc = (challengeAnswers, challengeIndex
  * CHALLENGE the publication receives: the publication is wrapped once, and the challenge indexes
  * used to map a deprecated array are those of the latest CHALLENGE.
  */
-export const withPublishChallengeAnswersCompat = (publication, challenge) => {
+export const withPublishChallengeAnswersCompat = (publication, challenge, beforeSubmit) => {
     const target = publication;
     if (!target || typeof target.publishChallengeAnswers !== "function") {
         return publication;
@@ -213,7 +213,10 @@ export const withPublishChallengeAnswersCompat = (publication, challenge) => {
     }
     const publishChallengeAnswers = target.publishChallengeAnswers.bind(publication);
     target.publishChallengeAnswers = (challengeAnswers) => __awaiter(void 0, void 0, void 0, function* () {
-        return publishChallengeAnswers(normalizeChallengeAnswersForPkc(challengeAnswers, target[challengeIndexesKey]));
+        const answers = normalizeChallengeAnswersForPkc(challengeAnswers, target[challengeIndexesKey]);
+        // Both the hook and callers holding the publication pass through this point.
+        beforeSubmit === null || beforeSubmit === void 0 ? void 0 : beforeSubmit();
+        return publishChallengeAnswers(answers);
     });
     target[publishChallengeAnswersCompatMarker] = true;
     return publication;

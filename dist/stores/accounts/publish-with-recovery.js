@@ -148,6 +148,11 @@ export const publishWithRecovery = (publication, attempt) => __awaiter(void 0, v
                 yield confirmDuplicate(error);
                 return;
             }
+            if (finish && (error === null || error === void 0 ? void 0 : error.code) === noResponseCode && attempt.onUnconfirmed) {
+                detached = true;
+                yield attempt.onUnconfirmed(error);
+                return;
+            }
             const signed = (_a = publication.raw) === null || _a === void 0 ? void 0 : _a.pubsubMessageToPublish;
             if (terminal &&
                 !ended &&
@@ -220,6 +225,7 @@ export const publishWithRecovery = (publication, attempt) => __awaiter(void 0, v
     // alive forever. Use the normal final rejection path, including rollback.
     let expiring = false;
     const expireChallenge = () => __awaiter(void 0, void 0, void 0, function* () {
+        var _a;
         if (detached || ended || !publicationClients.has(publication))
             return;
         expiring = true;
@@ -245,7 +251,7 @@ export const publishWithRecovery = (publication, attempt) => __awaiter(void 0, v
                 attempt.onPublishingStateChange("failed");
             }
             finally {
-                yield attempt.onRejection(error);
+                yield ((_a = attempt.onUnconfirmed) !== null && _a !== void 0 ? _a : attempt.onRejection)(error);
             }
         }
         finally {

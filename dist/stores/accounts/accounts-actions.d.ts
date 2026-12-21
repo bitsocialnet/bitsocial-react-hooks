@@ -54,6 +54,7 @@ export declare const unblockCid: (cid: string, accountName?: string) => Promise<
 export declare const saveComment: (commentCid: string, accountName?: string) => Promise<void>;
 export declare const unsaveComment: (commentCid: string, accountName?: string) => Promise<void>;
 export declare const publishComment: (publishCommentOptions: PublishCommentOptions, accountName?: string) => Promise<AccountComment>;
+export declare const retryFailedComment: (failed: AccountComment, options: PublishCommentOptions, accountName?: string) => Promise<AccountComment>;
 export declare const deleteComment: (commentCidOrAccountCommentIndex: string | number, accountName?: string) => Promise<void>;
 export declare const publishVote: (publishVoteOptions: PublishVoteOptions, accountName?: string) => Promise<void>;
 /**
