@@ -83,11 +83,37 @@ const setFailedStateOnFinalError = (
   publishFailedRef.current = true;
   setPublishingState("failed");
 };
+
+/** A verification and its retry decision arrive together. The last verification survives a
+ * failure preparing the replacement publication, even though the retry is then over. */
+const usePublicationVerification = () => {
+  const [result, setResult] = useState<{
+    verification: ChallengeVerification;
+    isRetrying: boolean;
+  }>();
+  return {
+    challengeVerification: result?.verification,
+    isRetrying: result?.isRetrying ?? false,
+    setChallengeVerification: (
+      verification?: ChallengeVerification,
+      info?: PublishVerificationInfo,
+    ) =>
+      setResult(verification ? { verification, isRetrying: info?.isRetrying ?? false } : undefined),
+    endRetry: () =>
+      setResult((previous) =>
+        previous?.isRetrying ? { ...previous, isRetrying: false } : previous,
+      ),
+  };
+};
+
 type PublishResultSetters = {
   setErrors: Dispatch<SetStateAction<Error[]>>;
   setPublishingState: Dispatch<SetStateAction<string | undefined>>;
   setChallenge: Dispatch<SetStateAction<any>>;
-  setChallengeVerification: Dispatch<SetStateAction<any>>;
+  setChallengeVerification: ReturnType<
+    typeof usePublicationVerification
+  >["setChallengeVerification"];
+  endRetry: () => void;
   setPublishChallengeAnswers: Dispatch<SetStateAction<any>>;
 };
 
@@ -118,9 +144,13 @@ const getPublishEditCallOptions = (
       }
       options.onChallenge?.(challenge, publication);
     },
-    onChallengeVerification: async (challengeVerification: any, publication: any) => {
-      if (isActiveRequest()) setters.setChallengeVerification(challengeVerification);
-      options.onChallengeVerification?.(challengeVerification, publication);
+    onChallengeVerification: async (
+      challengeVerification: ChallengeVerification,
+      publication: any,
+      info?: PublishVerificationInfo,
+    ) => {
+      if (isActiveRequest()) setters.setChallengeVerification(challengeVerification, info);
+      options.onChallengeVerification?.(challengeVerification, publication, info);
     },
     onPublishingStateChange: (publishingState: string, publication?: any) => {
       if (isActiveRequest()) {
@@ -135,6 +165,7 @@ const getPublishEditCallOptions = (
     onError: async (error: Error, publication?: any, info?: PublishErrorInfo) => {
       if (isActiveRequest()) {
         setters.setErrors((errors) => [...errors, error]);
+        if (info?.final) setters.endRetry();
         setFailedStateOnFinalError(setters.setPublishingState, publishFailed, info);
       }
       options.onError?.(error, publication, info);
@@ -171,6 +202,7 @@ import type {
   CommunityExport,
   PublishChallengeAnswers,
   PublishErrorInfo,
+  PublishVerificationInfo,
 } from "../../types";
 
 type DeferredAbandon = {
@@ -359,7 +391,8 @@ export function usePublishComment(options?: UsePublishCommentOptions): UsePublis
   const [publishingState, setPublishingState] = useState<string>();
   const [index, setIndex] = useState<number>();
   const [challenge, setChallenge] = useState<Challenge>();
-  const [challengeVerification, setChallengeVerification] = useState<ChallengeVerification>();
+  const { challengeVerification, isRetrying, setChallengeVerification, endRetry } =
+    usePublicationVerification();
   const [publishChallengeAnswers, setPublishChallengeAnswers] = useState<PublishChallengeAnswers>();
   const publishRequestIdRef = useRef(0);
   // set by a final error of the latest publication, see setPublishingStateOfPublication
@@ -445,6 +478,7 @@ export function usePublishComment(options?: UsePublishCommentOptions): UsePublis
         if (abandoned) return;
         if (updatesHookState()) {
           setErrors((errors) => [...errors, error]);
+          if (info?.final) endRetry();
           if (retry && info?.final) {
             publishFailedRef.current = true;
             setPublishingState((state) => (state === "unconfirmed" ? state : "failed"));
@@ -467,12 +501,13 @@ export function usePublishComment(options?: UsePublishCommentOptions): UsePublis
       onChallengeVerification: async (
         challengeVerification: ChallengeVerification,
         comment: Comment,
+        info?: PublishVerificationInfo,
       ) => {
         if (abandoned) return;
         if (updatesHookState()) {
-          setChallengeVerification(challengeVerification);
+          setChallengeVerification(challengeVerification, info);
         }
-        (originalOnChallengeVerification ?? noop)(challengeVerification, comment);
+        (originalOnChallengeVerification ?? noop)(challengeVerification, comment, info);
       },
       onPublishingStateChange: withGuardActive(
         updatesHookState,
@@ -527,6 +562,7 @@ export function usePublishComment(options?: UsePublishCommentOptions): UsePublis
           (originalOnError ?? noop)(e, undefined, { final: true });
         } else {
           if (isActive()) {
+            endRetry();
             setPublishingState("failed");
           }
           handlePublishErrorWhenAbandoned(
@@ -560,6 +596,7 @@ export function usePublishComment(options?: UsePublishCommentOptions): UsePublis
       index,
       challenge,
       challengeVerification,
+      isRetrying,
       publishComment: () => submit(),
       retryFailedComment: (failed: AccountComment) => submit({ failed }),
       abandonPublish,
@@ -575,6 +612,7 @@ export function usePublishComment(options?: UsePublishCommentOptions): UsePublis
       index,
       challenge,
       challengeVerification,
+      isRetrying,
       options,
       accountName,
       publishChallengeAnswers,
@@ -593,7 +631,8 @@ export function usePublishVote(options?: UsePublishVoteOptions): UsePublishVoteR
   const [errors, setErrors] = useState<Error[]>([]);
   const [publishingState, setPublishingState] = useState<string>();
   const [challenge, setChallenge] = useState<Challenge>();
-  const [challengeVerification, setChallengeVerification] = useState<ChallengeVerification>();
+  const { challengeVerification, isRetrying, setChallengeVerification, endRetry } =
+    usePublicationVerification();
   const [publishChallengeAnswers, setPublishChallengeAnswers] = useState<PublishChallengeAnswers>();
   // each publishVote() call gets its own request id and abandonPublish() clears the active one, so
   // the stopped publication's late events (like the "stopped" publishing state) neither overwrite
@@ -615,6 +654,7 @@ export function usePublishVote(options?: UsePublishVoteOptions): UsePublishVoteR
   const originalOnError = publishVoteOptions.onError;
   const onError = async (error: Error, vote?: Vote, info?: PublishErrorInfo) => {
     setErrors((errors) => [...errors, error]);
+    if (info?.final) endRetry();
     setFailedStateOnFinalError(setPublishingState, publishFailedRef, info);
     originalOnError?.(error, vote, info);
   };
@@ -635,9 +675,10 @@ export function usePublishVote(options?: UsePublishVoteOptions): UsePublishVoteR
   const onChallengeVerification = async (
     challengeVerification: ChallengeVerification,
     vote: Vote,
+    info?: PublishVerificationInfo,
   ) => {
-    setChallengeVerification(challengeVerification);
-    (originalOnChallengeVerification ?? noop)(challengeVerification, vote);
+    setChallengeVerification(challengeVerification, info);
+    (originalOnChallengeVerification ?? noop)(challengeVerification, vote, info);
   };
   publishVoteOptions.onChallengeVerification = onChallengeVerification;
 
@@ -665,8 +706,12 @@ export function usePublishVote(options?: UsePublishVoteOptions): UsePublishVoteR
       onChallenge: (challenge: Challenge, vote: Vote) => {
         if (isActiveRequest()) onChallenge(challenge, vote);
       },
-      onChallengeVerification: (challengeVerification: ChallengeVerification, vote: Vote) => {
-        if (isActiveRequest()) onChallengeVerification(challengeVerification, vote);
+      onChallengeVerification: (
+        challengeVerification: ChallengeVerification,
+        vote: Vote,
+        info?: PublishVerificationInfo,
+      ) => {
+        if (isActiveRequest()) onChallengeVerification(challengeVerification, vote, info);
       },
       onPublishingStateChange: (publishingState: string, vote?: Vote) => {
         if (isActiveRequest()) {
@@ -691,6 +736,7 @@ export function usePublishVote(options?: UsePublishVoteOptions): UsePublishVoteR
       await accountsActions.publishVote(activePublishVoteOptions, accountName);
     } catch (e: any) {
       if (isActiveRequest()) {
+        endRetry();
         setPublishingState("failed");
         handlePublishVoteError(e, setErrors, originalOnError);
       } else {
@@ -714,6 +760,7 @@ export function usePublishVote(options?: UsePublishVoteOptions): UsePublishVoteR
     () => ({
       challenge,
       challengeVerification,
+      isRetrying,
       publishVote,
       abandonPublish,
       publishChallengeAnswers: publishChallengeAnswers || publishChallengeAnswersNotReady,
@@ -727,6 +774,7 @@ export function usePublishVote(options?: UsePublishVoteOptions): UsePublishVoteR
       errors,
       challenge,
       challengeVerification,
+      isRetrying,
       options,
       accountName,
       publishChallengeAnswers,
@@ -747,7 +795,8 @@ export function usePublishCommentEdit(
   const [errors, setErrors] = useState<Error[]>([]);
   const [publishingState, setPublishingState] = useState<string>();
   const [challenge, setChallenge] = useState<Challenge>();
-  const [challengeVerification, setChallengeVerification] = useState<ChallengeVerification>();
+  const { challengeVerification, isRetrying, setChallengeVerification, endRetry } =
+    usePublicationVerification();
   const [publishChallengeAnswers, setPublishChallengeAnswers] = useState<PublishChallengeAnswers>();
 
   let initialState = "initializing";
@@ -773,6 +822,7 @@ export function usePublishCommentEdit(
       setErrors,
       setPublishingState,
       setChallenge,
+      endRetry,
       setChallengeVerification,
       setPublishChallengeAnswers,
     });
@@ -780,6 +830,7 @@ export function usePublishCommentEdit(
       await accountsActions.publishCommentEdit(callOptions, accountName);
     } catch (e: any) {
       if (isActiveRequest()) {
+        endRetry();
         setPublishingState("failed");
         setErrors((errors) => [...errors, e]);
       }
@@ -792,6 +843,7 @@ export function usePublishCommentEdit(
     () => ({
       challenge,
       challengeVerification,
+      isRetrying,
       publishCommentEdit,
       publishChallengeAnswers: publishChallengeAnswers || publishChallengeAnswersNotReady,
       state: publishingState || initialState,
@@ -804,6 +856,7 @@ export function usePublishCommentEdit(
       errors,
       challenge,
       challengeVerification,
+      isRetrying,
       options,
       accountName,
       publishChallengeAnswers,
@@ -824,7 +877,8 @@ export function usePublishCommentModeration(
   const [errors, setErrors] = useState<Error[]>([]);
   const [publishingState, setPublishingState] = useState<string>();
   const [challenge, setChallenge] = useState<Challenge>();
-  const [challengeVerification, setChallengeVerification] = useState<ChallengeVerification>();
+  const { challengeVerification, isRetrying, setChallengeVerification, endRetry } =
+    usePublicationVerification();
   const [publishChallengeAnswers, setPublishChallengeAnswers] = useState<PublishChallengeAnswers>();
 
   let initialState = "initializing";
@@ -853,6 +907,7 @@ export function usePublishCommentModeration(
         setErrors,
         setPublishingState,
         setChallenge,
+        endRetry,
         setChallengeVerification,
         setPublishChallengeAnswers,
       },
@@ -861,6 +916,7 @@ export function usePublishCommentModeration(
       await accountsActions.publishCommentModeration(callOptions, accountName);
     } catch (e: any) {
       if (isActiveRequest()) {
+        endRetry();
         setPublishingState("failed");
         setErrors((errors) => [...errors, e]);
       }
@@ -873,6 +929,7 @@ export function usePublishCommentModeration(
     () => ({
       challenge,
       challengeVerification,
+      isRetrying,
       publishCommentModeration,
       publishChallengeAnswers: publishChallengeAnswers || publishChallengeAnswersNotReady,
       state: publishingState || initialState,
@@ -885,6 +942,7 @@ export function usePublishCommentModeration(
       errors,
       challenge,
       challengeVerification,
+      isRetrying,
       options,
       accountName,
       publishChallengeAnswers,
@@ -905,7 +963,8 @@ export function usePublishCommunityEdit(
   const [errors, setErrors] = useState<Error[]>([]);
   const [publishingState, setPublishingState] = useState<string>();
   const [challenge, setChallenge] = useState<Challenge>();
-  const [challengeVerification, setChallengeVerification] = useState<ChallengeVerification>();
+  const { challengeVerification, isRetrying, setChallengeVerification, endRetry } =
+    usePublicationVerification();
   const [publishChallengeAnswers, setPublishChallengeAnswers] = useState<PublishChallengeAnswers>();
 
   let initialState = "initializing";
@@ -931,6 +990,7 @@ export function usePublishCommunityEdit(
       setErrors,
       setPublishingState,
       setChallenge,
+      endRetry,
       setChallengeVerification,
       setPublishChallengeAnswers,
     });
@@ -938,6 +998,7 @@ export function usePublishCommunityEdit(
       await accountsActions.publishCommunityEdit(communityAddress, callOptions, accountName);
     } catch (e: any) {
       if (isActiveRequest()) {
+        endRetry();
         setPublishingState("failed");
         setErrors((errors) => [...errors, e]);
       }
@@ -950,6 +1011,7 @@ export function usePublishCommunityEdit(
     () => ({
       challenge,
       challengeVerification,
+      isRetrying,
       publishCommunityEdit,
       publishChallengeAnswers: publishChallengeAnswers || publishChallengeAnswersNotReady,
       state: publishingState || initialState,
@@ -962,6 +1024,7 @@ export function usePublishCommunityEdit(
       errors,
       challenge,
       challengeVerification,
+      isRetrying,
       options,
       accountName,
       publishChallengeAnswers,

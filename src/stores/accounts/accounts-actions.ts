@@ -690,6 +690,20 @@ export const hasTerminalChallengeVerificationError = (challengeVerification: any
   );
 };
 
+// Decide once, before calling application code. A reason or challenge error rejects the
+// publication itself, so resending the same content would loop indefinitely.
+const challengeRetryDecision = (
+  verification: ChallengeVerification,
+  lastChallenge: Challenge | undefined,
+  active: boolean,
+) => {
+  const terminal = hasTerminalChallengeVerificationError(verification);
+  return {
+    terminal,
+    isRetrying: active && !!lastChallenge && !verification.challengeSuccess && !terminal,
+  };
+};
+
 /**
  * Reports the errors of one publication to a publish action's onError with whether each ended the
  * publish, and runs onPublishEnd before reporting the one that did. Only the first error that ends
@@ -2547,16 +2561,16 @@ const publishCommentForAccount = async (
       if (challengeVerification.challengeSuccess) accepted = true;
       else if (challengeVerification.challengeSuccess === false) deliveryUncertain = false;
       applyChallengeVerificationCommentUpdateToPublication(challengeVerification, activeComment);
-      publishCommentOptions.onChallengeVerification(challengeVerification, activeComment);
+      const { isRetrying } = challengeRetryDecision(
+        challengeVerification,
+        lastChallenge,
+        !!getActiveSessionForComment(activeComment),
+      );
+      publishCommentOptions.onChallengeVerification(challengeVerification, activeComment, {
+        isRetrying,
+      });
       if (!getSessionForVerdict(activeComment)) return;
-      // a verification with challengeErrors/reason is a terminal rejection of the publication
-      // (e.g. stale wordfilter rules); republishing the same signed content would loop forever,
-      // so fall through to the terminal path instead of retrying
-      if (
-        !challengeVerification.challengeSuccess &&
-        lastChallenge &&
-        !hasTerminalChallengeVerificationError(challengeVerification)
-      ) {
+      if (isRetrying) {
         // publish again automatically on fail, unless the publish was abandoned meanwhile
         if (isPublishSessionAbandoned(publishSessionId)) {
           return;
@@ -3107,13 +3121,14 @@ const publishVoteForAccount = async (
     });
     const onVerification = async (challengeVerification: ChallengeVerification) => {
       errorReporter.onChallengeVerification();
-      publishVoteOptions.onChallengeVerification(challengeVerification, vote);
-      // same terminal short-circuit as publishComment/publishCommentEdit: never retry a rejection
-      if (
-        !challengeVerification.challengeSuccess &&
-        lastChallenge &&
-        !hasTerminalChallengeVerificationError(challengeVerification)
-      ) {
+      const { isRetrying } = challengeRetryDecision(
+        challengeVerification,
+        lastChallenge,
+        isVotePublishSessionActive(),
+      );
+      publishVoteOptions.onChallengeVerification(challengeVerification, activeVote, { isRetrying });
+      if (!isVotePublishSessionActive()) return;
+      if (isRetrying) {
         // publish again automatically on fail
         votePublishSession.publications.delete(vote);
         createVoteOptions = { ...createVoteOptions, timestamp: Math.floor(Date.now() / 1000) };
@@ -3374,26 +3389,39 @@ const publishCommentEditForAccount = async (
     });
     const onVerification = async (challengeVerification: ChallengeVerification) => {
       errorReporter.onChallengeVerification();
-      publishCommentEditOptions.onChallengeVerification(challengeVerification, commentEdit);
+      const { terminal, isRetrying } = challengeRetryDecision(
+        challengeVerification,
+        lastChallenge,
+        !isAccountDeleted(account.id),
+      );
+      publishCommentEditOptions.onChallengeVerification(challengeVerification, activeCommentEdit, {
+        isRetrying,
+      });
       if (challengeVerification.challengeSuccess) {
         challengeSucceeded = true;
       }
-      if (hasTerminalChallengeVerificationError(challengeVerification)) {
+      if (terminal) {
         lastChallenge = undefined;
         await rollbackStoredCommentEdit();
         return;
       }
       if (isAccountDeleted(account.id)) return;
-      if (!challengeVerification.challengeSuccess && lastChallenge) {
+      if (isRetrying) {
         // publish again automatically on fail
         createCommentEditOptions = {
           ...createCommentEditOptions,
           timestamp: Math.floor(Date.now() / 1000),
         };
-        commentEdit = backfillPublicationCommunityAddress(
-          await account.pkc.createCommentEdit(createCommentEditOptions),
-          createCommentEditOptions,
-        );
+        try {
+          commentEdit = backfillPublicationCommunityAddress(
+            await account.pkc.createCommentEdit(createCommentEditOptions),
+            createCommentEditOptions,
+          );
+        } catch (error) {
+          await rollbackStoredCommentEdit();
+          publishCommentEditOptions.onError?.(error, activeCommentEdit, { final: true });
+          return;
+        }
         lastChallenge = undefined;
         publishAndRetryFailedChallengeVerification();
       }
@@ -3512,29 +3540,43 @@ const publishCommentModerationForAccount = async (
     });
     const onVerification = async (challengeVerification: ChallengeVerification) => {
       errorReporter.onChallengeVerification();
+      const { terminal, isRetrying } = challengeRetryDecision(
+        challengeVerification,
+        lastChallenge,
+        !isAccountDeleted(account.id),
+      );
       publishCommentModerationOptions.onChallengeVerification(
         challengeVerification,
-        commentModeration,
+        activeCommentModeration,
+        { isRetrying },
       );
       if (challengeVerification.challengeSuccess) {
         challengeSucceeded = true;
       }
-      if (hasTerminalChallengeVerificationError(challengeVerification)) {
+      if (terminal) {
         lastChallenge = undefined;
         await rollbackStoredCommentModeration();
         return;
       }
       if (isAccountDeleted(account.id)) return;
-      if (!challengeVerification.challengeSuccess && lastChallenge) {
+      if (isRetrying) {
         // publish again automatically on fail
         createCommentModerationOptions = {
           ...createCommentModerationOptions,
           timestamp: Math.floor(Date.now() / 1000),
         };
-        commentModeration = backfillPublicationCommunityAddress(
-          await account.pkc.createCommentModeration(createCommentModerationOptions),
-          createCommentModerationOptions,
-        );
+        try {
+          commentModeration = backfillPublicationCommunityAddress(
+            await account.pkc.createCommentModeration(createCommentModerationOptions),
+            createCommentModerationOptions,
+          );
+        } catch (error) {
+          await rollbackStoredCommentModeration();
+          publishCommentModerationOptions.onError?.(error, activeCommentModeration, {
+            final: true,
+          });
+          return;
+        }
         lastChallenge = undefined;
         publishAndRetryFailedChallengeVerification();
       }
@@ -3691,7 +3733,9 @@ const publishCommunityEditForAccount = async (
       .editCommunity(communityAddress, createCommunityEditOptions.communityEdit, account);
     await storePublishedCommunityEdit();
     // create fake success challenge verification for consistent behavior with remote community edit
-    publishCommunityEditOptions.onChallengeVerification({ challengeSuccess: true });
+    publishCommunityEditOptions.onChallengeVerification({ challengeSuccess: true }, undefined, {
+      isRetrying: false,
+    });
     publishCommunityEditOptions.onPublishingStateChange?.("succeeded");
     return;
   }
@@ -3719,26 +3763,41 @@ const publishCommunityEditForAccount = async (
     });
     const onVerification = async (challengeVerification: ChallengeVerification) => {
       errorReporter.onChallengeVerification();
-      publishCommunityEditOptions.onChallengeVerification(challengeVerification, communityEdit);
+      const { terminal, isRetrying } = challengeRetryDecision(
+        challengeVerification,
+        lastChallenge,
+        !isAccountDeleted(account.id),
+      );
+      publishCommunityEditOptions.onChallengeVerification(
+        challengeVerification,
+        activeCommunityEdit,
+        { isRetrying },
+      );
       if (challengeVerification.challengeSuccess) {
         challengeSucceeded = true;
       }
-      if (hasTerminalChallengeVerificationError(challengeVerification)) {
+      if (terminal) {
         lastChallenge = undefined;
         await rollbackStoredCommunityEdit();
         return;
       }
       if (isAccountDeleted(account.id)) return;
-      if (!challengeVerification.challengeSuccess && lastChallenge) {
+      if (isRetrying) {
         // publish again automatically on fail
         createCommunityEditOptions = {
           ...createCommunityEditOptions,
           timestamp: Math.floor(Date.now() / 1000),
         };
-        communityEdit = backfillPublicationCommunityAddress(
-          await createPkcCommunityEdit(account.pkc, createCommunityEditOptions),
-          createCommunityEditOptions,
-        );
+        try {
+          communityEdit = backfillPublicationCommunityAddress(
+            await createPkcCommunityEdit(account.pkc, createCommunityEditOptions),
+            createCommunityEditOptions,
+          );
+        } catch (error) {
+          await rollbackStoredCommunityEdit();
+          publishCommunityEditOptions.onError?.(error, activeCommunityEdit, { final: true });
+          return;
+        }
         lastChallenge = undefined;
         publishAndRetryFailedChallengeVerification();
       }

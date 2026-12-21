@@ -32,6 +32,7 @@ const withAnotherSigningKey = (backup: any) => {
 function createRetryPkcMock() {
   const baseInstance = new BasePkc();
   let retryCommentAttemptCount = 0;
+  const failedOnce = new Set<string>();
 
   class RetryComment extends BaseComment {
     simulateChallengeVerificationEvent() {
@@ -60,10 +61,9 @@ function createRetryPkcMock() {
       const v = await baseInstance.createVote(opts);
       const orig = v.simulateChallengeVerificationEvent?.bind(v);
       if (orig) {
-        let first = true;
         v.simulateChallengeVerificationEvent = function () {
-          if (first) {
-            first = false;
+          if (!failedOnce.has("Vote")) {
+            failedOnce.add("Vote");
             v.emit("challengeverification", {
               type: "CHALLENGEVERIFICATION",
               challengeRequestId: (v as any).challengeRequestId,
@@ -84,10 +84,9 @@ function createRetryPkcMock() {
       const e = await baseInstance.createCommentEdit(opts);
       const orig = e.simulateChallengeVerificationEvent?.bind(e);
       if (orig) {
-        let first = true;
         e.simulateChallengeVerificationEvent = function () {
-          if (first) {
-            first = false;
+          if (!failedOnce.has("CommentEdit")) {
+            failedOnce.add("CommentEdit");
             e.emit("challengeverification", {
               type: "CHALLENGEVERIFICATION",
               challengeRequestId: (e as any).challengeRequestId,
@@ -108,10 +107,9 @@ function createRetryPkcMock() {
       const m = await baseInstance.createCommentModeration(opts);
       const orig = m.simulateChallengeVerificationEvent?.bind(m);
       if (orig) {
-        let first = true;
         m.simulateChallengeVerificationEvent = function () {
-          if (first) {
-            first = false;
+          if (!failedOnce.has("CommentModeration")) {
+            failedOnce.add("CommentModeration");
             m.emit("challengeverification", {
               type: "CHALLENGEVERIFICATION",
               challengeRequestId: (m as any).challengeRequestId,
@@ -132,10 +130,9 @@ function createRetryPkcMock() {
       const e = await baseInstance.createCommunityEdit(opts);
       const orig = e.simulateChallengeVerificationEvent?.bind(e);
       if (orig) {
-        let first = true;
         e.simulateChallengeVerificationEvent = function () {
-          if (first) {
-            first = false;
+          if (!failedOnce.has("CommunityEdit")) {
+            failedOnce.add("CommunityEdit");
             e.emit("challengeverification", {
               type: "CHALLENGEVERIFICATION",
               challengeRequestId: (e as any).challengeRequestId,
@@ -2014,6 +2011,7 @@ describe("accounts-actions", () => {
           reason: "AI moderation reason",
           removed: false,
         }),
+        { isRetrying: false },
       );
       expect(storedComment).toMatchObject({
         cid: "moderated comment cid",
@@ -2447,7 +2445,11 @@ describe("accounts-actions", () => {
           account,
         );
         expect(createCommunityEditSpy).not.toHaveBeenCalled();
-        expect(onChallengeVerification).toHaveBeenCalledWith({ challengeSuccess: true });
+        expect(onChallengeVerification).toHaveBeenCalledWith(
+          { challengeSuccess: true },
+          undefined,
+          { isRetrying: false },
+        );
         expect(onPublishingStateChange).toHaveBeenCalledWith("succeeded");
         expect(communitiesStore.getState().communities[communityAddress]?.title).toBe(
           "edited locally",
@@ -2519,6 +2521,7 @@ describe("accounts-actions", () => {
         expect(onChallengeVerification).toHaveBeenCalledWith(
           expect.objectContaining({ challengeSuccess: true }),
           expect.anything(),
+          { isRetrying: false },
         );
         expect(onError).not.toHaveBeenCalled();
       } finally {
@@ -3590,6 +3593,7 @@ describe("accounts-actions", () => {
           expect(onChallengeVerification).toHaveBeenCalledWith(
             expect.objectContaining({ challengeSuccess: true }),
             expect.anything(),
+            { isRetrying: false },
           ),
         );
         expect(createCommunityEditSpy).toHaveBeenCalledWith(
@@ -3729,6 +3733,7 @@ describe("accounts-actions", () => {
       expect(onChallenge).toHaveBeenCalledTimes(1);
       expect(onChallengeVerification).toHaveBeenCalledTimes(1);
       expect(onChallengeVerification.mock.calls[0][0].challengeErrors).toBeTruthy();
+      expect(onChallengeVerification.mock.calls[0][2]).toEqual({ isRetrying: false });
     });
 
     test("publishVote does not republish after a terminal challenge verification error", async () => {
@@ -3761,6 +3766,7 @@ describe("accounts-actions", () => {
       expect(onChallenge).toHaveBeenCalledTimes(1);
       expect(onChallengeVerification).toHaveBeenCalledTimes(1);
       expect(onChallengeVerification.mock.calls[0][0].challengeErrors).toBeTruthy();
+      expect(onChallengeVerification.mock.calls[0][2]).toEqual({ isRetrying: false });
     });
   });
 
@@ -4099,19 +4105,90 @@ describe("accounts-actions", () => {
       setPkcJs(PkcJsMock);
     });
 
+    const expectRetryThenSuccess = async (verificationSpy: ReturnType<typeof vi.fn>) => {
+      await vi.waitFor(() => expect(verificationSpy).toHaveBeenCalledTimes(2));
+      expect(
+        verificationSpy.mock.calls.map(([verification, , info]) => [
+          verification.challengeSuccess,
+          info,
+        ]),
+      ).toEqual([
+        [false, { isRetrying: true }],
+        [true, { isRetrying: false }],
+      ]);
+    };
+
+    test("a failed verification before any challenge does not start a retry", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const create = account.pkc.createVote.bind(account.pkc);
+      const createVote = vi
+        .spyOn(account.pkc, "createVote")
+        .mockImplementation(async (opts: any) => {
+          const vote = await create(opts);
+          vote.publish = async () => {
+            vote.emit("challengeverification", { challengeSuccess: false });
+          };
+          return vote;
+        });
+      const onChallengeVerification = vi.fn();
+      await act(async () => {
+        await accountsActions.publishVote({
+          communityAddress: "sub.bso",
+          commentCid: "cid",
+          vote: 1,
+          onChallenge: vi.fn(),
+          onChallengeVerification,
+        });
+      });
+      await vi.waitFor(() =>
+        expect(onChallengeVerification).toHaveBeenCalledWith(
+          { challengeSuccess: false },
+          expect.anything(),
+          { isRetrying: false },
+        ),
+      );
+      expect(createVote).toHaveBeenCalledTimes(1);
+    });
+
+    test("a failed replacement edit ends the retry and rolls back the original edit", async () => {
+      const account = Object.values(accountsStore.getState().accounts)[0];
+      const create = account.pkc.createCommentEdit.bind(account.pkc);
+      const error = Error("cannot create replacement");
+      vi.spyOn(account.pkc, "createCommentEdit")
+        .mockImplementationOnce(create)
+        .mockRejectedValueOnce(error);
+      const onChallengeVerification = vi.fn();
+      const onError = vi.fn();
+      await act(async () => {
+        await accountsActions.publishCommentEdit({
+          communityAddress: "sub.bso",
+          commentCid: "cid",
+          spoiler: true,
+          onChallenge: (_challenge: any, edit: any) => edit.publishChallengeAnswers({ "0": "4" }),
+          onChallengeVerification,
+          onError,
+        });
+      });
+      await vi.waitFor(() =>
+        expect(onError).toHaveBeenCalledWith(error, expect.anything(), { final: true }),
+      );
+      expect(onChallengeVerification.mock.calls[0][2]).toEqual({ isRetrying: true });
+      expect(accountsStore.getState().accountsEdits[account.id]?.["cid"]).toBeUndefined();
+    });
+
     test("publishComment retries on challenge failure", async () => {
       const opts = {
         communityAddress: "sub.bso",
         content: "retry test",
         onChallenge: (ch: any, c: any) => c.publishChallengeAnswers({ "0": "4" }),
-        onChallengeVerification: () => {},
+        onChallengeVerification: vi.fn(),
       };
 
       await act(async () => {
         await accountsActions.publishComment(opts);
       });
 
-      await new Promise((r) => setTimeout(r, 400));
+      await expectRetryThenSuccess(opts.onChallengeVerification);
       const { accountsComments } = accountsStore.getState();
       const accountId = accountsStore.getState().activeAccountId;
       const comments = accountsComments[accountId!] || [];
@@ -4168,14 +4245,14 @@ describe("accounts-actions", () => {
         commentCid: "cid",
         vote: 1,
         onChallenge: (ch: any, v: any) => v.publishChallengeAnswers({ "0": "4" }),
-        onChallengeVerification: () => {},
+        onChallengeVerification: vi.fn(),
       };
 
       await act(async () => {
         await accountsActions.publishVote(opts);
       });
 
-      await new Promise((r) => setTimeout(r, 200));
+      await expectRetryThenSuccess(opts.onChallengeVerification);
       const { accountsVotes } = accountsStore.getState();
       const accountId = accountsStore.getState().activeAccountId;
       expect(accountsVotes[accountId!]?.["cid"]).toBeDefined();
@@ -4187,14 +4264,14 @@ describe("accounts-actions", () => {
         commentCid: "cid",
         spoiler: true,
         onChallenge: (ch: any, e: any) => e.publishChallengeAnswers({ "0": "4" }),
-        onChallengeVerification: () => {},
+        onChallengeVerification: vi.fn(),
       };
 
       await act(async () => {
         await accountsActions.publishCommentEdit(opts);
       });
 
-      await new Promise((r) => setTimeout(r, 200));
+      await expectRetryThenSuccess(opts.onChallengeVerification);
       const { accountsEdits } = accountsStore.getState();
       const accountId = accountsStore.getState().activeAccountId;
       const edits = accountsEdits[accountId!]?.["cid"] || [];
@@ -4300,6 +4377,7 @@ describe("accounts-actions", () => {
           }),
         }),
         expect.anything(),
+        { isRetrying: false },
       );
       expect(createCommentEditSpy).toHaveBeenCalledTimes(1);
       expect(accountsStore.getState().accountsEdits[accountId]?.["cid"]).toBeUndefined();
@@ -4415,14 +4493,14 @@ describe("accounts-actions", () => {
         commentCid: "cid",
         commentModeration: { locked: true },
         onChallenge: (ch: any, m: any) => m.publishChallengeAnswers({ "0": "4" }),
-        onChallengeVerification: () => {},
+        onChallengeVerification: vi.fn(),
       };
 
       await act(async () => {
         await accountsActions.publishCommentModeration(opts);
       });
 
-      await new Promise((r) => setTimeout(r, 200));
+      await expectRetryThenSuccess(opts.onChallengeVerification);
       const { accountsEdits } = accountsStore.getState();
       const accountId = accountsStore.getState().activeAccountId;
       const mods = accountsEdits[accountId!]?.["cid"] || [];
@@ -4433,14 +4511,14 @@ describe("accounts-actions", () => {
       const opts = {
         title: "edited",
         onChallenge: (ch: any, e: any) => e.publishChallengeAnswers({ "0": "4" }),
-        onChallengeVerification: () => {},
+        onChallengeVerification: vi.fn(),
       };
 
       await act(async () => {
         await accountsActions.publishCommunityEdit("remote-sub.bso", opts);
       });
 
-      await new Promise((r) => setTimeout(r, 200));
+      await expectRetryThenSuccess(opts.onChallengeVerification);
       const accountId = accountsStore.getState().activeAccountId!;
       const storedEdits =
         accountsStore.getState().accountsEdits[accountId]?.["remote-sub.bso"] || [];
@@ -5868,6 +5946,7 @@ describe("accounts-actions", () => {
           }),
         }),
         expect.anything(),
+        { isRetrying: false },
       );
       expect(accountsStore.getState().accountsEdits[accountId]?.["cid"]).toBeUndefined();
       expect(accountsStore.getState().accountsEditsSummaries[accountId]?.["cid"]).toBeUndefined();
