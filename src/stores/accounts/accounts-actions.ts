@@ -2270,6 +2270,7 @@ const publishCommentForAccount = async (
   let publicationOptions = getCommentPublicationOptions(publishCommentOptions, retryAttemptId);
   const initial = await createPublishCommentOptions(publicationOptions);
   let createCommentOptions: any = initial.filtered;
+  let initialPreview: Awaited<ReturnType<typeof fetchCommentLinkDimensions>> | undefined;
 
   const validatedComment = await account.pkc.createComment(createCommentOptions);
 
@@ -2677,12 +2678,17 @@ const publishCommentForAccount = async (
           if (publishCommentOptions.onBeforeRepublish) {
             if (!(await createRepublishCommentOptions(timestamp))) return;
           } else {
-            // A new timestamp can invalidate an approval even when we reuse
-            // all the previously filtered fields.
-            const next = { ...createCommentOptions, timestamp };
-            createCommentOptions = validatePreparedComment
-              ? await approveComment(next, initial.communityPublicKey)
-              : next;
+            // Recheck the new timestamp against the same pre-preview fields.
+            // Keep the already filtered preview on the outgoing publication.
+            if (validatePreparedComment) {
+              const approved = await approveComment(
+                { ...initial.filtered, timestamp },
+                initial.communityPublicKey,
+              );
+              createCommentOptions = { ...approved, ...initialPreview };
+            } else {
+              createCommentOptions = { ...createCommentOptions, timestamp };
+            }
             createdAccountComment = { ...createdAccountComment, timestamp };
           }
           if (!canFinishPreparation()) return;
@@ -2941,6 +2947,7 @@ const publishCommentForAccount = async (
         const dimensions = await Promise.race([initial.loadDimensions(), cancelled]);
         delete pendingPublishSession.cancelPreview;
         if (!dimensions || isPublishSessionAbandoned(publishSessionId)) return;
+        initialPreview = dimensions;
         createCommentOptions = { ...createCommentOptions, ...dimensions };
         createdAccountComment = { ...createdAccountComment, ...dimensions };
         await saveCreatedAccountComment(createdAccountComment);

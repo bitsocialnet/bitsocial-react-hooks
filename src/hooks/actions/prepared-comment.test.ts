@@ -398,3 +398,38 @@ test.each(["manual", "automatic"])(
     expect(hook.result.current.isRetrying).toBe(false);
   },
 );
+
+test("a timestamp-only retry validates the original fields and keeps the fetched preview", async () => {
+  const preview = { linkWidth: 100, linkHeight: 80, linkHtmlTagName: "img" as const };
+  vi.mocked(accountUtils.fetchCommentLinkDimensions).mockResolvedValue(preview);
+  const validatePreparedComment = vi.fn(
+    (comment) =>
+      comment.link === link && !("linkWidth" in comment) && !("linkHtmlTagName" in comment),
+  );
+  const hook = renderHook(() =>
+    usePublishComment({
+      ...options,
+      link,
+      linkHeight: 42,
+      timestamp: 1,
+      validatePreparedComment,
+      onError,
+    }),
+  );
+  await act(async () => {
+    await hook.result.current.publishComment();
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
+    const first = publish.mock.calls[0][0];
+    first.emit("challenge", { challenges: { 0: { challenge: "prompt" } } });
+    first.emit("challengeverification", { challengeSuccess: false });
+    await vi.waitFor(() => expect(publish.mock.calls.length + onError.mock.calls.length).toBe(2));
+  });
+  const [[first], [retry]] = validatePreparedComment.mock.calls;
+  expect(first.linkHeight).toBe(42);
+  expect(retry.timestamp).not.toBe(1);
+  expect(retry).toEqual({ ...first, timestamp: retry.timestamp });
+  expect(onError).not.toHaveBeenCalled();
+  expect(accountUtils.fetchCommentLinkDimensions).toHaveBeenCalledOnce();
+  expect(publish.mock.calls[1][0]).toMatchObject({ link, ...preview, timestamp: retry.timestamp });
+  expect(await disk()).toMatchObject([{ link, ...preview, timestamp: retry.timestamp }]);
+});
