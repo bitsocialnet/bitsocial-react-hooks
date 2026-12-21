@@ -2435,12 +2435,19 @@ describe("feeds", () => {
       waitFor = testUtils.createWaitFor(rendered);
 
       // get feed with 1 sub with no posts
-      rendered.rerender({ communityAddresses: ["community address 1"] });
+      rendered.rerender({
+        communityAddresses: ["community address 1"],
+        timeWindows: [3600, Infinity],
+      });
       expect(rendered.result.current.feed.hasMore).toBe(true);
 
       await waitFor(() => rendered.result.current.feed.hasMore === false);
       expect(rendered.result.current.feed.hasMore).toBe(false);
       expect(rendered.result.current.feed.feed.length).toBe(0);
+      expect(rendered.result.current.feed.timeWindowCounts).toEqual([
+        { newerThan: 3600, postCount: 0, communityCount: 0, complete: true },
+        { newerThan: Infinity, postCount: 0, communityCount: 0, complete: true },
+      ]);
 
       Community.prototype.update = update;
     });

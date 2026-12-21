@@ -288,13 +288,20 @@ export const getFilteredSortedFeeds = (
       );
       if (counter) {
         const lastPage = communityPages[communityPages.length - 1];
-        // No page at all (e.g. an unavailable sort) isn't evidence of an empty result.
+        // A fresh empty community or queue has no page to load. A missing sort on
+        // a community with posts cannot establish a complete zero.
         const missingPage = lastPage
           ? lastPage.nextCid
-          : pageType !== "posts" ||
-            !preloadedPosts ||
-            getCommunityFirstPageCid(community, sortType, pageType);
-        if (missingPage) counter.complete = false;
+          : getCommunityFirstPageCid(community, sortType, pageType);
+        if (
+          missingPage ||
+          (pageType === "posts" &&
+            !lastPage &&
+            !preloadedPosts &&
+            isPostSortTypeUnavailable(community, sortType))
+        ) {
+          counter.complete = false;
+        }
       }
       for (const communityPage of communityPages) {
         if (communityPage?.comments) {

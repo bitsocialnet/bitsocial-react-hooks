@@ -199,7 +199,28 @@ describe("feeds utils", () => {
       expect(count({ a, b: undefined }).complete).toBe(false);
       expect(count({ a: { ...a, updatedAt: undefined } }).complete).toBe(false);
       expect(count({ a: { ...a, fetchedAt: now - 7200 } }).complete).toBe(false);
-      expect(count({ a }, {}, { sortType: "unpublished" }).complete).toBe(false);
+      const nonempty = { ...a, posts: { pages: { new: { comments: [post("first")] } } } };
+      expect(count({ a: nonempty }, {}, { sortType: "unpublished" }).complete).toBe(false);
+      const paged = { ...a, posts: { pageCids: { new: "first" } } };
+      expect(count({ a: paged }).complete).toBe(false);
+    });
+
+    test("a fresh empty community or queue has no remaining pages", () => {
+      const a = { address: "a", updatedAt: now };
+      expect(count({ a }).complete).toBe(true);
+      expect(count({ a }, {}, { modQueue: ["pendingApproval"] }).complete).toBe(true);
+      const b = {
+        address: "b",
+        updatedAt: now,
+        posts: { pages: { new: { comments: [post("other", { communityAddress: "b" })] } } },
+      };
+      expect(count({ a, b })).toMatchObject({
+        complete: true,
+        counts: [
+          [0, 0],
+          [1, 1],
+        ],
+      });
     });
   });
 
