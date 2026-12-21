@@ -867,6 +867,95 @@ describe("feeds", () => {
       );
     });
 
+    test("timeWindowCounts refreshes when older posts are blocked and unblocked", async () => {
+      const day = 86400;
+      const address = "quiet.bso";
+      const now = Math.floor(Date.now() / 1000);
+      const getPage = vi.spyOn(Pages.prototype, "getPage").mockResolvedValue({
+        comments: [
+          {
+            cid: "older",
+            communityAddress: address,
+            author: { publicKey: "muted" },
+            timestamp: now - 3 * day,
+          },
+        ],
+      } as any);
+      try {
+        rendered.rerender({
+          communities: toCommunities([address]),
+          sortType: "new",
+          newerThan: day,
+          timeWindows: [7 * day],
+        });
+        const expectCount = async (expected: number) => {
+          await waitFor(
+            () =>
+              rendered.result.current.timeWindowCounts?.[0].complete &&
+              rendered.result.current.timeWindowCounts[0].postCount === expected,
+          );
+          expect(rendered.result.current.timeWindowCounts?.[0]).toMatchObject({
+            complete: true,
+            postCount: expected,
+            communityCount: expected,
+          });
+        };
+        await expectCount(1);
+        expect(rendered.result.current.bufferedFeed).toEqual([]);
+        await act(async () => {
+          await accountsActions.blockCid("older");
+        });
+        await expectCount(0);
+        await act(async () => {
+          await accountsActions.unblockCid("older");
+        });
+        await expectCount(1);
+        await act(async () => {
+          await accountsActions.blockAddress("muted");
+        });
+        await expectCount(0);
+        await act(async () => {
+          await accountsActions.unblockAddress("muted");
+        });
+        await expectCount(1);
+        expect(getPage).toHaveBeenCalledTimes(1);
+      } finally {
+        getPage.mockRestore();
+      }
+    });
+
+    test("timeWindowCounts refreshes when only the community cache freshness changes", async () => {
+      const address = "replayed.bso";
+      const now = Math.floor(Date.now() / 1000);
+      const getPage = vi
+        .spyOn(Pages.prototype, "getPage")
+        .mockResolvedValue({ comments: [] } as any);
+      try {
+        rendered.rerender({
+          communities: toCommunities([address]),
+          sortType: "new",
+          timeWindows: [Infinity],
+        });
+        const complete = () => rendered.result.current.timeWindowCounts?.[0].complete;
+        await waitFor(complete);
+        expect(complete()).toBe(true);
+        const setFetchedAt = async (fetchedAt: number) =>
+          act(async () => {
+            communitiesStore.setState(({ communities }) => ({
+              communities: { ...communities, [address]: { ...communities[address], fetchedAt } },
+            }));
+          });
+        await setFetchedAt(now - 7200);
+        await waitFor(() => !complete());
+        expect(complete()).toBe(false);
+        await setFetchedAt(now);
+        await waitFor(complete);
+        expect(complete()).toBe(true);
+      } finally {
+        getPage.mockRestore();
+      }
+    });
+
     test("timeWindowCounts sees older posts in an empty feed and shares pagination across subscribers", async () => {
       const day = 86400;
       const now = Math.floor(Date.now() / 1000);

@@ -183,11 +183,18 @@ export function useFeed(options?: UseFeedOptions): UseFeedResult {
     return () => stopFeedAutoUpdate(feedName, subscriptionId);
   }, [feedName]);
 
+  // A window can count posts outside the buffer watched for block changes by the feed store.
   useEffect(() => {
     if (windows && uniqueCommunityRefs.length && account) {
       return useFeedsStore.getState().watchTimeWindows(subscriptionId, feedName, windows);
     }
-  }, [feedName, windows, subscriptionId]);
+  }, [
+    feedName,
+    windows,
+    subscriptionId,
+    account?.blockedAddresses,
+    includeBlockedCids ? undefined : account?.blockedCids,
+  ]);
 
   const feedKey = feedName;
   const feed = useFeedsStore((state) => state.loadedFeeds[feedKey]);

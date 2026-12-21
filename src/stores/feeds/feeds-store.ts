@@ -918,6 +918,7 @@ const updateFeedsOnFeedsCommunitiesChange = (communitiesStoreState: any) => {
   if (!feedsCommunitiesChanged(previousFeedsCommunities, feedsCommunities)) {
     return;
   }
+  const previous = previousFeedsCommunities;
   previousFeedsCommunities = feedsCommunities;
 
   // decide if feeds communities have changed by looking at all feeds communities page cids
@@ -937,12 +938,22 @@ const updateFeedsOnFeedsCommunitiesChange = (communitiesStoreState: any) => {
   previousFeedsCommunitiesLoadedCount = feedsCommunitiesLoadedCount;
   previousFeedsCommunitiesPostsPagesFirstUpdatedAts = feedsCommunitiesPostsPagesFirstUpdatedAts;
 
-  // feeds communities posts haven't changed, do nothing
+  // Replaying a cached record may only refresh fetchedAt. Recalculate watched windows
+  // when this changes whether we can include a community or report complete counts.
   if (!feedsCommunitiesPostsChanged) {
-    return;
+    const changedFreshness = Object.values(feedsStore.getState().timeWindowRequests).some(
+      ({ feedName }) =>
+        feedsOptions[feedName]?.communityKeys.some((key) => {
+          const before = previous.get(key);
+          const after = feedsCommunities.get(key);
+          return (
+            before !== after &&
+            communityPostsCacheExpired(before) !== communityPostsCacheExpired(after)
+          );
+        }),
+    );
+    if (!changedFreshness) return;
   }
-
-  // feeds communities have changed, update feeds
   updateFeeds();
 };
 
