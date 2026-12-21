@@ -118,6 +118,7 @@ type PublishAttempt = {
   account: Account;
   type: keyof typeof duplicateReasons;
   isReplay: boolean;
+  onUnconfirmed?: (error: Error) => Promise<void>;
   createFromSigned: (signed: any) => Promise<any>;
   onReplay: (publication: any) => void;
   canReplay?: (timeout: unknown) => boolean;
@@ -167,6 +168,11 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
     try {
       if (terminal && !ended && attempt.isReplay && reasons.includes(error?.code)) {
         await confirmDuplicate(error);
+        return;
+      }
+      if (finish && error?.code === noResponseCode && attempt.onUnconfirmed) {
+        detached = true;
+        await attempt.onUnconfirmed(error);
         return;
       }
       const signed = publication.raw?.pubsubMessageToPublish;
@@ -255,7 +261,7 @@ export const publishWithRecovery = async (publication: any, attempt: PublishAtte
       try {
         attempt.onPublishingStateChange("failed");
       } finally {
-        await attempt.onRejection(error);
+        await (attempt.onUnconfirmed ?? attempt.onRejection)(error);
       }
     } finally {
       releasePublicationClient(publication);

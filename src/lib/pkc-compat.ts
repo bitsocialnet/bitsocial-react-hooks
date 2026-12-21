@@ -321,7 +321,11 @@ export const normalizeChallengeAnswersForPkc = (
  * CHALLENGE the publication receives: the publication is wrapped once, and the challenge indexes
  * used to map a deprecated array are those of the latest CHALLENGE.
  */
-export const withPublishChallengeAnswersCompat = <T>(publication: T, challenge: Challenge): T => {
+export const withPublishChallengeAnswersCompat = <T>(
+  publication: T,
+  challenge: Challenge,
+  beforeSubmit?: () => void,
+): T => {
   const target = publication as Record<string | symbol, any> | undefined;
   if (!target || typeof target.publishChallengeAnswers !== "function") {
     return publication;
@@ -333,10 +337,12 @@ export const withPublishChallengeAnswersCompat = <T>(publication: T, challenge: 
   }
 
   const publishChallengeAnswers = target.publishChallengeAnswers.bind(publication);
-  target.publishChallengeAnswers = async (challengeAnswers: ChallengeAnswersInput) =>
-    publishChallengeAnswers(
-      normalizeChallengeAnswersForPkc(challengeAnswers, target[challengeIndexesKey]),
-    );
+  target.publishChallengeAnswers = async (challengeAnswers: ChallengeAnswersInput) => {
+    const answers = normalizeChallengeAnswersForPkc(challengeAnswers, target[challengeIndexesKey]);
+    // Both the hook and callers holding the publication pass through this point.
+    beforeSubmit?.();
+    return publishChallengeAnswers(answers);
+  };
   target[publishChallengeAnswersCompatMarker] = true;
 
   return publication;

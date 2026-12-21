@@ -894,6 +894,31 @@ A publication signed by another signer doesn't carry the account's `author.walle
 
 When a challenge request reached pubsub and the community did not answer in time, the publish hook reports `unconfirmed`. It replays the original signed comment, vote, edit or moderation once, including its challenge-request data. The replay can prompt for a challenge. A successful verification saves the returned CID. A second timeout is final. If a replay receives an explicit duplicate response, the hook reports success with `alreadyPublished: true` and the original `duplicateEvidence`. A comment can therefore be accepted before its CID is known. The timeout replay preserves the original timestamp and signature and skips `onBeforeRepublish`.
 
+#### Retry a failed comment
+
+Use `retryFailedComment` after the user chooses to retry a failed post or reply. Keep the row returned by `useAccountComment` or `useAccountComments` and supply the original publish options, including any alternate signer and refreshed proofs. For a simple text post with the account’s usual signer:
+
+```jsx
+function RetryPost({ failed, onError, onChallenge }) {
+  const { retryFailedComment } = usePublishComment({
+    communityAddress: failed.communityAddress,
+    content: failed.content,
+    onError,
+    onChallenge,
+  });
+  if (failed.state !== "failed" || !failed.publishAttemptId) return null;
+  return <button onClick={() => retryFailedComment(failed)}>Retry</button>;
+}
+```
+
+The hook pins the original account and looks up the local `publishAttemptId`. Supplying `accountName` requires it to identify that account when the call starts. A retry can claim only a stored, stopped and failed row without a CID. Expiry alone can look failed in the UI and does not qualify. A different signer, changed post body, stale attempt, unavailable account or failed claim reaches `onError` without dispatch. Shared browser storage requires Web Locks. Legacy failed rows receive IDs on load where supported.
+
+For replies, keep the same `parentCid`. Supply `postCid` only if the original publish options included it. A thread link inferred from a cached parent stays local, even when that parent is no longer loaded.
+
+A successful claim replaces the row in place with a fresh attempt before dispatch. Do not also call `deleteComment` or `publishComment`. For retries, `onPendingComment` runs after the claim. The promise and callbacks follow the ordinary publish lifecycle. The index is local to the current view and can change on reload after another tab deletes an earlier row. Never persist it as a retry identity.
+
+Abandoning before dispatch or leaving a received challenge unanswered retains a failed draft. If no challenge has arrived or answer submission has started, abandoning or timing out leaves the draft unconfirmed and does not automatically replay it. A crash or a failed final write can leave a pending row on disk. Reload never sends it. Check for acceptance before making another post. This protects one local history across cooperating tabs. It cannot establish peer delivery or deduplicate older backups, synced copies or older clients.
+
 #### Re-sign a comment before an automatic republish
 
 After a wrong challenge answer, the comment is republished automatically with `timestamp` set to the current time, which is the same as the last timestamp if the republish happens within the same second. A client that signs over its publish options, such as a proof in `author.displayName`, re-signs them in `onBeforeRepublish`.

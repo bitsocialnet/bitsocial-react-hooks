@@ -757,20 +757,31 @@ export const addCidToAccountComment = async (comment: Comment) => {
   const [accountComment] = matches;
   if (deletingNotificationAccountIds.has(accountComment.accountId)) return;
   const commentWithCid = utils.merge(accountComment, comment);
-  await accountsDatabase.addAccountComment(
-    accountComment.accountId,
+  const { accountId, publishAttemptId } = accountComment;
+  delete commentWithCid.publishAttemptId;
+  const saved = await accountsDatabase.addAccountComment(
+    accountId,
     commentWithCid,
     accountComment.index,
+    publishAttemptId ? { publishAttemptId } : undefined,
   );
-  if (!accountsStore.getState().accounts[accountComment.accountId]) return;
+  const current = accountsStore.getState();
+  if (!current.accounts[accountId] || (publishAttemptId && !saved)) return;
+  const index = publishAttemptId
+    ? current.accountsComments[accountId].findIndex(
+        (row) => row.publishAttemptId === publishAttemptId,
+      )
+    : accountComment.index;
+  if (index < 0) return;
+  commentWithCid.index = index;
   log("accountsActions.addCidToAccountComment", {
     commentCid: comment.cid,
-    accountCommentIndex: accountComment.index,
+    accountCommentIndex: index,
   });
   accountsStore.setState(
     ({ accountsComments, accountsCommentsIndexes, commentCidsToAccountsComments }) => {
       const updatedAccountComments = [...accountsComments[accountComment.accountId]];
-      updatedAccountComments[accountComment.index] = commentWithCid;
+      updatedAccountComments[index] = commentWithCid;
       const newAccountsComments = {
         ...accountsComments,
         [accountComment.accountId]: updatedAccountComments,
@@ -787,7 +798,7 @@ export const addCidToAccountComment = async (comment: Comment) => {
           ...commentCidsToAccountsComments,
           [comment.cid]: {
             accountId: accountComment.accountId,
-            accountCommentIndex: accountComment.index,
+            accountCommentIndex: index,
           },
         },
       };
@@ -799,14 +810,14 @@ export const addCidToAccountComment = async (comment: Comment) => {
   startUpdatingAccountCommentOnCommentUpdateEvents(
     sanitizeStoredAccountComment(commentWithCid),
     accounts[accountComment.accountId],
-    accountComment.index,
+    index,
   ).catch((error: unknown) =>
     log.error(
       "accountsActions.addCidToAccountComment startUpdatingAccountCommentOnCommentUpdateEvents error",
       {
         commentCid: comment.cid,
         accountId: accountComment.accountId,
-        accountCommentIndex: accountComment.index,
+        accountCommentIndex: index,
         errorCode: getLogErrorCode(error),
       },
     ),

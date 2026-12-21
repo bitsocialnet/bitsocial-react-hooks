@@ -1,3 +1,4 @@
+import { v4 as uuid } from "uuid";
 import {
   commentDeletionKeys,
   getSyncMetadata,
@@ -407,6 +408,7 @@ const getExportedAccountJson = async (accountId: string) => {
     getOrderedEditRows(accountEditsDatabase),
   ]);
   if (hasFailedRollbacks(accountId)) throw Error("Account history awaiting rollback");
+  for (const row of accountComments) delete row.publishAttemptId;
   return JSON.stringify({ account, accountComments, accountVotes, accountEdits });
 };
 
@@ -1025,12 +1027,44 @@ const queueAccountCommentsMutation = <T>(accountId: string, mutation: () => Prom
     return mutation();
   });
 
+// A queue within this JS realm cannot exclude another tab using shared storage.
+const canClaimAttempt = (database: LocalForage) =>
+  (typeof navigator !== "undefined" && !!navigator.locks?.request) ||
+  ![localForage.INDEXEDDB, localForage.LOCALSTORAGE, localForage.WEBSQL].includes(
+    database.driver(),
+  );
+
+const isFailedAttempt = (comment: Comment) =>
+  !comment.cid && comment.state === "stopped" && comment.publishingState === "failed";
+
 // Reads can migrate legacy rows. Keep that write and the snapshot under the
 // same lock, and never take the lock again from a queued mutation.
 const getStoredAccountComments = (accountId: string) =>
   queueAccountCommentsMutation(accountId, async () => {
     await ensureAccountCommentsDatabaseLayout(accountId);
-    return getDatabaseAsArray(getAccountCommentsDatabase(accountId));
+    const database = getAccountCommentsDatabase(accountId);
+    const rows = await getDatabaseAsArray(database);
+    // Legacy twins need distinct durable identities before either can be selected.
+    // If storage is full, keep the drafts readable without offering an unsafe retry.
+    if (canClaimAttempt(database)) {
+      const writes: [string, Comment][] = [];
+      for (const [index, row] of rows.entries()) {
+        if (row && !row.publishAttemptId && isFailedAttempt(row)) {
+          writes.push([String(index), { ...row, publishAttemptId: uuid() }]);
+        }
+      }
+      if (writes.length) {
+        try {
+          await writeHistoryBatch(database, writes);
+          for (const [key, row] of writes) rows[Number(key)] = row;
+        } catch (error) {
+          log.error("Could not assign failed comment identities", {
+            errorCode: getLogErrorCode(error),
+          });
+        }
+      }
+    }
+    return rows;
   });
 
 // a vote or an edit is appended at the length that was read and the indexes are rebuilt from the
@@ -1074,8 +1108,11 @@ const deleteAccountCommentUnqueued = async (
   const items = await getDatabaseAsArray(accountCommentsDatabase);
   // A different tab may already have deleted this row or shifted it to another index.
   const matches = (item: Comment) =>
-    isSameAccountComment(item, expected) ||
-    (pendingWrite !== undefined && isSameAccountComment(item, pendingWrite));
+    [expected, pendingWrite].some((target) =>
+      target?.publishAttemptId
+        ? item?.publishAttemptId === target.publishAttemptId
+        : target && isSameAccountComment(item, target),
+    );
   if (expected && !matches(items[accountCommentIndex])) {
     accountCommentIndex = items.findIndex(matches);
     if (accountCommentIndex < 0) return;
@@ -1118,23 +1155,29 @@ const deleteAccountComment = (
     deleteAccountCommentUnqueued(accountId, accountCommentIndex, expected, pendingWrite),
   );
 
-// Under the comments lock, verify the CID even if the row still exists. One
+type CommentIdentity = string | { publishAttemptId: string; claimFailed?: boolean };
+
+// Under the comments lock, verify the identity even if the row still exists. One
 // deletion in another tab shifts later rows back one slot. Scan only on a miss.
 const findStoredAccountComment = async (
   database: LocalForage,
   index: number,
-  cid: string,
+  identity: CommentIdentity,
   storedLength?: number,
 ) => {
+  const matches = (comment: Comment | null) =>
+    typeof identity === "string"
+      ? comment?.cid === identity
+      : comment?.publishAttemptId === identity.publishAttemptId && !comment?.cid;
   const length = storedLength ?? (await database.getItem<number>("length")) ?? 0;
   for (const candidate of [index, index - 1]) {
     if (candidate < 0 || candidate >= length) continue;
     const comment = await database.getItem<Comment>(String(candidate));
-    if (comment?.cid === cid) return { index: candidate, comment };
+    if (comment && matches(comment)) return { index: candidate, comment };
   }
   return database.iterate<Comment, { index: number; comment: Comment } | undefined>(
     (comment, key) => {
-      if (comment?.cid !== cid) return;
+      if (!matches(comment)) return;
       const candidate = Number(key);
       if (Number.isInteger(candidate) && candidate >= 0 && candidate < length) {
         return { index: candidate, comment };
@@ -1147,7 +1190,7 @@ const addAccountCommentUnqueued = async (
   accountId: string,
   comment: CreateCommentOptions | Comment,
   accountCommentIndex?: number,
-  watchedCid?: string,
+  identity?: CommentIdentity,
   deriveModeration?: (stored: Comment) => AccountCommentModerationNotifications | undefined,
 ) => {
   const accountCommentsDatabase = getAccountCommentsDatabase(accountId);
@@ -1155,17 +1198,24 @@ const addAccountCommentUnqueued = async (
   const length = (await accountCommentsDatabase.getItem("length")) || 0;
   comment = sanitizeStoredAccountComment(comment);
   if (typeof accountCommentIndex === "number") {
-    const stored = watchedCid
+    const watchedCid = typeof identity === "string" ? identity : undefined;
+    const stored = identity
       ? await findStoredAccountComment(
           accountCommentsDatabase,
           accountCommentIndex,
-          watchedCid,
+          identity,
           length,
         )
       : {
           index: accountCommentIndex,
           comment: await accountCommentsDatabase.getItem(String(accountCommentIndex)),
         };
+    if (typeof identity === "object" && identity.claimFailed) {
+      if (!canClaimAttempt(accountCommentsDatabase))
+        throw Error("Retry requires Web Locks on shared storage");
+      if (!stored || !isFailedAttempt(stored.comment))
+        throw Error("Failed comment is no longer available");
+    }
     if (!stored) return;
     accountCommentIndex = stored.index;
     const storedComment = stored.comment;
@@ -1210,6 +1260,10 @@ const addAccountCommentUnqueued = async (
         }
       }
     }
+    // A delete already queued for the pending row must still find it when
+    // confirmation commits first. Keep that link private to local storage.
+    if (typeof identity === "object" && comment.cid)
+      comment = { ...comment, publishAttemptId: identity.publishAttemptId };
     await accountCommentsDatabase.setItem(String(accountCommentIndex), comment);
     if (replaced.length) {
       try {
@@ -1220,7 +1274,7 @@ const addAccountCommentUnqueued = async (
         throw error;
       }
     }
-    if (watchedCid) return comment as Comment;
+    if (identity) return comment as Comment;
   } else {
     await writeHistoryBatch(accountCommentsDatabase, [
       [String(length), comment],
@@ -1233,17 +1287,11 @@ const addAccountComment = (
   accountId: string,
   comment: CreateCommentOptions | Comment,
   accountCommentIndex?: number,
-  watchedCid?: string,
+  identity?: CommentIdentity,
   deriveModeration?: (stored: Comment) => AccountCommentModerationNotifications | undefined,
 ) =>
   queueAccountCommentsMutation(accountId, () =>
-    addAccountCommentUnqueued(
-      accountId,
-      comment,
-      accountCommentIndex,
-      watchedCid,
-      deriveModeration,
-    ),
+    addAccountCommentUnqueued(accountId, comment, accountCommentIndex, identity, deriveModeration),
   );
 
 // marking a moderation notification read or unread changes only the comment's
@@ -1279,6 +1327,7 @@ const getAccountComments = async (accountId: string) => {
   // add index and account id to account comments for easier updating
   for (const i in comments) {
     comments[i] = sanitizeStoredAccountComment(comments[i]);
+    if (comments[i].cid) delete comments[i].publishAttemptId;
     comments[i].index = Number(i);
     comments[i].accountId = accountId;
   }
@@ -1766,7 +1815,11 @@ const getStoredAccountHistory = ({
   accountVotes = [],
   accountEdits = [],
 }: ImportedAccountHistory) => ({
-  storedComments: accountComments.map((comment) => sanitizeStoredAccountComment(comment)),
+  storedComments: accountComments.map((comment) => {
+    const stored = sanitizeStoredAccountComment(comment);
+    delete stored.publishAttemptId;
+    return stored;
+  }),
   storedVotes: accountVotes.map((vote) => {
     assert(
       vote?.commentCid && typeof vote.commentCid === "string",
