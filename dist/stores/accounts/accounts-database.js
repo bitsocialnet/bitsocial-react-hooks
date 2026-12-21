@@ -956,11 +956,18 @@ const addAccountCommentUnqueued = (accountId, comment, accountCommentIndex, iden
                 index: accountCommentIndex,
                 comment: yield accountCommentsDatabase.getItem(String(accountCommentIndex)),
             };
-        if (typeof identity === "object" && identity.claimFailed) {
+        if (typeof identity === "object" && (identity.claimFailed || identity.cancelRetry)) {
             if (!canClaimAttempt(accountCommentsDatabase))
                 throw Error("Retry requires Web Locks on shared storage");
-            if (!stored || !isFailedAttempt(stored.comment))
+            if (identity.claimFailed && (!stored || !isFailedAttempt(stored.comment)))
                 throw Error("Failed comment is no longer available");
+            if (identity.cancelRetry && stored) {
+                // A pending claim has no persisted publishing state. Never replace a
+                // verdict or lose fields another writer added while the prompt was open.
+                if (stored.comment.publishingState)
+                    return stored.comment;
+                comment = Object.assign(Object.assign({}, stored.comment), { state: "stopped", publishingState: comment.publishingState });
+            }
         }
         if (!stored)
             return;

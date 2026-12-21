@@ -13,6 +13,7 @@ type AddAccountOptions = {
 type CommentIdentity = string | {
     publishAttemptId: string;
     claimFailed?: boolean;
+    cancelRetry?: boolean;
 };
 type ImportedAccountHistory = {
     accountComments?: Comment[];

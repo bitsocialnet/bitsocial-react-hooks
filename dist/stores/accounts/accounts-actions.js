@@ -1455,6 +1455,60 @@ const preserveRetryDraft = (failed, next, publishedPostCid) => {
     // is local metadata. Keep it across reloads without adding it to the publication.
     return failed.postCid ? Object.assign(Object.assign({}, next), { postCid: failed.postCid }) : next;
 };
+// Only the local status write can be repeated. The session has already
+// stopped, so use its durable identity even if deletion shifted the row.
+const saveRetryCancellation = (accountId, publishAttemptId, publishingState) => __awaiter(void 0, void 0, void 0, function* () {
+    const currentIndex = () => {
+        var _a;
+        if (isAccountDeleted(accountId))
+            return -1;
+        const comments = (_a = accountsStore.getState().accountsComments[accountId]) !== null && _a !== void 0 ? _a : [];
+        return comments.findIndex((row) => row.publishAttemptId === publishAttemptId &&
+            !row.cid &&
+            row.publishingState !== "already-published" &&
+            row.publishingState !== "succeeded" &&
+            (row.publishingState !== "unconfirmed" || publishingState === "unconfirmed"));
+    };
+    const show = (state) => {
+        const index = currentIndex();
+        if (index < 0)
+            return;
+        accountsStore.setState(({ accountsComments }) => maybeUpdateAccountComment(accountsComments, accountId, index, (rows, row) => {
+            rows[index] = Object.assign(Object.assign({}, row), { state: "stopped", publishingState: state });
+        }));
+    };
+    // Stop showing the prompt immediately, but only offer Retry after a durable failure.
+    show(publishingState === "failed" ? "cancellation-pending" : "unconfirmed");
+    for (let attempt = 0; attempt < 2; attempt++) {
+        const index = currentIndex();
+        if (index < 0)
+            return;
+        let saved;
+        try {
+            saved = yield accountsDatabase.addAccountComment(accountId, { publishingState }, index, {
+                publishAttemptId,
+                cancelRetry: true,
+            });
+        }
+        catch (cause) {
+            if (attempt === 0)
+                continue;
+            if (currentIndex() < 0)
+                return;
+            throw Object.assign(Error("Could not save the cancellation. Your draft is still stored, but retry is unavailable."), { cause });
+        }
+        // Use the verdict observed under the lock, including an earlier confirmation
+        // or a commit whose acknowledgement was lost. Never downgrade uncertainty.
+        const verdict = saved === null || saved === void 0 ? void 0 : saved.publishingState;
+        if (verdict === "already-published" || verdict === "succeeded" || verdict === "unconfirmed") {
+            show(verdict);
+        }
+        else if (publishingState === "failed" && (saved === null || saved === void 0 ? void 0 : saved.state) === "stopped" && verdict === "failed") {
+            show("failed");
+        }
+        return;
+    }
+});
 const failedAttempt = (accountId, attemptId) => {
     var _a;
     const row = (_a = accountsStore
@@ -1726,23 +1780,22 @@ const publishCommentForAccount = (account, publishCommentOptions, accountName, r
     // deletion of an earlier account comment shifts it
     let deliveryUncertain = false;
     let accepted = false;
+    let cancellation;
     const abandonPendingComment = () => __awaiter(void 0, void 0, void 0, function* () {
         var _a, _b;
-        const session = getPublishSession(publishSessionId);
-        if (!session || accepted)
-            return;
-        const index = session.currentIndex;
-        if ((_b = (_a = accountsStore.getState().accountsComments[account.id]) === null || _a === void 0 ? void 0 : _a[index]) === null || _b === void 0 ? void 0 : _b.cid)
-            return;
-        if (!retryAttemptId)
-            return abandonPublishSession(publishSessionId);
-        abandonAndStopPublishSession(account.id, index);
-        const publishingState = deliveryUncertain ? "unconfirmed" : "failed";
-        accountsStore.setState(({ accountsComments }) => maybeUpdateAccountComment(accountsComments, account.id, index, (rows, row) => {
-            if (row.publishAttemptId === publishSessionId && !row.cid)
-                rows[index] = Object.assign(Object.assign({}, row), { state: "stopped", publishingState });
-        }));
-        yield saveTerminalAccountComment(index, publishingState);
+        if (!cancellation) {
+            const session = getPublishSession(publishSessionId);
+            if (!session || accepted)
+                return;
+            const index = session.currentIndex;
+            if ((_b = (_a = accountsStore.getState().accountsComments[account.id]) === null || _a === void 0 ? void 0 : _a[index]) === null || _b === void 0 ? void 0 : _b.cid)
+                return;
+            if (!retryAttemptId)
+                return abandonPublishSession(publishSessionId);
+            abandonAndStopPublishSession(account.id, index);
+            cancellation = deliveryUncertain ? "unconfirmed" : "failed";
+        }
+        yield saveRetryCancellation(account.id, publishSessionId, cancellation);
     });
     const onPendingCommentIndex = publishCommentOptions._onPendingCommentIndex;
     onPendingCommentIndex === null || onPendingCommentIndex === void 0 ? void 0 : onPendingCommentIndex(pendingCommentIndex, createdAccountComment, abandonPendingComment);
