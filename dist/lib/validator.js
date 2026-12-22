@@ -33,6 +33,8 @@ const validateAccountsActionsPublishCommentArguments = ({ publishCommentOptions,
     assert(!publishCommentOptions.onError || typeof publishCommentOptions.onError === "function", "publishComment publishCommentOptions.onError not a function");
     assert(publishCommentOptions.onPendingComment == null ||
         typeof publishCommentOptions.onPendingComment === "function", "publishComment publishCommentOptions.onPendingComment not a function");
+    assert(publishCommentOptions.validatePreparedComment == null ||
+        typeof publishCommentOptions.validatePreparedComment === "function", "publishComment publishCommentOptions.validatePreparedComment not a function");
     assert(publishCommentOptions.onBeforeRepublish == null ||
         typeof publishCommentOptions.onBeforeRepublish === "function", "publishComment publishCommentOptions.onBeforeRepublish not a function");
     assert(typeof getPublicationCommunityAddress(publishCommentOptions) === "string", "publishComment publishCommentOptions.communityAddress/communityAddress not a string");

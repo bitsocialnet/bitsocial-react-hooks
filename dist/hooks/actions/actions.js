@@ -405,7 +405,11 @@ export function usePublishComment(options) {
                     setChallengeVerification(challengeVerification, info);
                 }
                 (originalOnChallengeVerification !== null && originalOnChallengeVerification !== void 0 ? originalOnChallengeVerification : noop)(challengeVerification, comment, info);
-            }), onPublishingStateChange: withGuardActive(updatesHookState, (publishingState, comment) => setPublishingStateOfPublication(setPublishingState, publishFailedRef, publishingState, comment)), 
+            }), onPublishingStateChange: withGuardActive(updatesHookState, (publishingState, comment) => {
+                if (publishingState === "succeeded")
+                    endRetry();
+                setPublishingStateOfPublication(setPublishingState, publishFailedRef, publishingState, comment);
+            }), 
             // called once the pending comment is stored, and again when a deletion shifts its index
             _onPendingCommentIndex: (pendingIndex, _pendingComment, abandonComment) => {
                 abandonPendingComment = abandonComment;
