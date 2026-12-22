@@ -1,3 +1,9 @@
+#### Updating to 0.11.1
+
+Hooks now stop a reply if a community rule or a retry would change its destination. Keep the selected `parentCid` and any supplied `postCid` when refreshing a proof in `onBeforeRepublish`.
+
+If your app signs a proof over filtered media, use [`validatePreparedComment`](reference.md#approve-a-prepared-comment) to check the final values and community key before publishing. Return a new check with each refreshed proof if the approved fields change. This callback is optional.
+
 #### Migrating to 0.11.0
 
 Existing publish callbacks and feed options still work. If you show a failure alert in `onChallengeVerification`, check the optional third argument first. When `info?.isRetrying` is true, wait for the [next challenge or verdict](reference.md#show-an-automatic-challenge-retry). To show activity over other periods, pass [`timeWindows` to `useFeed`](reference.md#feeds-hooks) and check each count’s `complete` flag.
