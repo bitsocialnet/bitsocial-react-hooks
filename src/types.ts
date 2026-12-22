@@ -542,6 +542,16 @@ export interface UsePublishCommentOptions extends Options {
   onError?(error: Error, comment?: Comment, info?: PublishErrorInfo): void;
   /** Requires the community to enable maxPostGalleryItems or maxReplyGalleryItems. */
   gallery?: CommentGalleryItem[];
+  /**
+   * Approve a copy of the filtered comment before PKC creation and history changes.
+   * Only true proceeds. The key comes from the community used for filtering.
+   * Excludes the signer, challenge request and any later preview enrichment.
+   * Automatic attempts reuse this check unless onBeforeRepublish returns a new one.
+   */
+  validatePreparedComment?(
+    comment: Readonly<CreateCommentOptions>,
+    communityPublicKey?: string,
+  ): boolean | Promise<boolean>;
   /** Called with the provisional comment, then again if persistence shifts its index. Manual retries wait for the durable claim. */
   onPendingComment?(accountCommentIndex: number, comment: AccountComment): void;
   /**

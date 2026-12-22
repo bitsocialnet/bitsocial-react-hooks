@@ -298,7 +298,7 @@ Before signing a comment, edit, vote, moderation or community edit, hooks apply 
 
 Hooks filter every configured string in the publication, including nested fields such as `comment.flairs.0.text` and `commentModeration.commentModeration.reason`. They skip missing fields, non-strings, other publication types and paths containing `__proto__`, `constructor` or `prototype`. The local `signer`, `challengeRequest` and routing address `communityAddress` are outside the signed publication.
 
-**Community rules can change links and CIDs.** A rule on `comment.quotedCids.0` can change which comment the author quotes. Community owners should configure only fields people write. Hooks skip automatic preview requests when a rule changes a link. The filtered values are what the client signs, publishes and stores.
+**Community rules can change links and CIDs.** Hooks reject a change to the selected reply destination, including `parentCid` and any caller-supplied `postCid`. Other fields still follow the rules. A rule on `comment.quotedCids.0` can change which comment the author quotes. Community owners should configure only fields people write. Hooks skip automatic preview requests when a rule changes a link. The filtered values are what the client signs, publishes and stores.
 
 If a rule changes `vote.commentCid`, cancel the pending vote with the original CID. If two different CIDs resolve to the same vote target for one account, `publishVote` rejects the second request until the first vote settles or is cancelled.
 
@@ -912,6 +912,31 @@ A publication signed by another signer doesn't carry the account's `author.walle
 
 When a challenge request reached pubsub and the community did not answer in time, the publish hook reports `unconfirmed`. It replays the original signed comment, vote, edit or moderation once, including its challenge-request data. The replay can prompt for a challenge. A successful verification saves the returned CID. A second timeout is final. If a replay receives an explicit duplicate response, the hook reports success with `alreadyPublished: true` and the original `duplicateEvidence`. A comment can therefore be accepted before its CID is known. The timeout replay preserves the original timestamp and signature and skips `onBeforeRepublish`.
 
+#### Approve a prepared comment
+
+Use `validatePreparedComment` when a user has approved specific filtered values or you have signed a proof over them. Keep passing the original input to the hook. Compare against a separate snapshot of the values the user approved. For example, to check a board key, a link and the ordered gallery URLs, use the following check.
+
+```jsx
+const { publishComment } = usePublishComment({
+  ...originalOptions,
+  validatePreparedComment(prepared, communityPublicKey) {
+    const urls = (prepared.gallery ?? []).map((item) => item.url);
+    return (
+      communityPublicKey === expectedKey &&
+      prepared.link === expectedLink &&
+      urls.length === expectedUrls.length &&
+      urls.every((url, i) => url === expectedUrls[i])
+    );
+  },
+});
+```
+
+The callback receives a copy of the filtered options and the public key, if available, from the community record used for filtering. This checks the local preparation only. It excludes the signer, challenge request, locally inferred thread ID and later link preview metadata. For a proof, check every field it covers, including the timestamp and author display name. Reject a missing key if the proof requires one.
+
+Return `true` or a promise resolving to `true` to proceed. Return `false` or throw to veto. Do not await `abandonPublish()` inside the check because cancellation can wait for preparation to finish. A veto reports a final error through `onError` before PKC creation or a new history entry. A manual retry leaves the failed draft unclaimed.
+
+Automatic challenge retries run the check again, even for a timestamp-only change. A veto ends the pending attempt as failed. When [re-signing](#re-sign-a-comment-before-an-automatic-republish), return a new `validatePreparedComment` alongside the new proof in `onBeforeRepublish`, or the previous check still applies. Replaying an already signed request after a timeout uses the same approved publication.
+
 #### Retry a failed comment
 
 Use `retryFailedComment` after the user chooses to retry a failed post or reply. Keep the row returned by `useAccountComment` or `useAccountComments` and supply the original publish options, including any alternate signer and refreshed proofs. For a simple text post with the account’s usual signer:
@@ -945,7 +970,7 @@ A crash or a failed final write can leave a pending row on disk. Reload never se
 
 `usePublishComment`, `usePublishVote`, `usePublishCommentEdit`, `usePublishCommentModeration` and `usePublishCommunityEdit` expose `isRetrying`. Check the third argument of `onChallengeVerification(verification, publication, info)` for the same decision immediately, before React renders. The first two arguments and the hook's `state` and `challengeVerification` retain their usual meaning. Code that collects callback arguments with `...args` now receives the extra argument.
 
-`isRetrying` starts false. It becomes true when the hooks automatically republish after a failed verification following a challenge. A reason, nonempty `challengeErrors` or a rejection without a challenge prevents this retry. The next challenge clears the flag and the previous verification. A new verification reports its own decision. A final error, abandonment or new submission also clears the flag. Recoverable errors leave it unchanged. Calling `retryFailedComment` or replaying a request after a timeout does not by itself set the flag.
+`isRetrying` starts false. It becomes true when the hooks automatically republish after a failed verification following a challenge. A reason, nonempty `challengeErrors` or a rejection without a challenge prevents this retry. The next challenge clears the flag and the previous verification. A new verification reports its own decision. A final error, confirmation, abandonment or new submission also clears the flag. Recoverable errors leave it unchanged. Calling `retryFailedComment` or replaying a request after a timeout does not by itself set the flag.
 
 #### Re-sign a comment before an automatic republish
 

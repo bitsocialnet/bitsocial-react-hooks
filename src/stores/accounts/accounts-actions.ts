@@ -33,6 +33,7 @@ import {
   Author,
   Accounts,
   PublishCommentOptions,
+  UsePublishCommentOptions,
   Challenge,
   ChallengeVerification,
   PublishVoteOptions,
@@ -1913,6 +1914,7 @@ const publishCommentCallbackNames = [
   "onPendingComment",
   "onPublishingStateChange",
   "onBeforeRepublish",
+  "validatePreparedComment",
   "_onPendingCommentIndex",
 ];
 const getCommentPublicationOptions = (options: PublishCommentOptions, retryAttemptId?: string) => {
@@ -1973,9 +1975,9 @@ export const publishComment = async (
     const accountId = accountNamesToAccountIds[accountName];
     account = accounts[accountId];
   }
-  return withPublisher(account, () =>
-    publishCommentForAccount(account, publishCommentOptions, accountName),
-  );
+  // Pin the destination and callbacks before waiting for the history lock.
+  const options = { ...publishCommentOptions };
+  return withPublisher(account, () => publishCommentForAccount(account, options, accountName));
 };
 
 const preparingRetries = new Set<string>();
@@ -2110,8 +2112,9 @@ export const retryFailedComment = async (
   if (preparingRetries.has(publishAttemptId)) throw Error("Retry already in progress");
   preparingRetries.add(publishAttemptId);
   try {
+    const retryOptions = { ...options };
     return await withPublisher(account, () =>
-      publishCommentForAccount(account, options, accountName, publishAttemptId),
+      publishCommentForAccount(account, retryOptions, accountName, publishAttemptId),
     );
   } finally {
     preparingRetries.delete(publishAttemptId);
@@ -2151,6 +2154,27 @@ const publishCommentForAccount = async (
     .sort((a: AccountComment, b: AccountComment) => (a.timestamp || 0) - (b.timestamp || 0));
   const previousComment = accountCommentsWithCids[accountCommentsWithCids.length - 1];
   let previousCommentAuthorPromise: ReturnType<typeof loadCommentAuthor> | undefined;
+  let validatePreparedComment: UsePublishCommentOptions["validatePreparedComment"] =
+    publishCommentOptions.validatePreparedComment;
+  const approveComment = async (options: PublishCommentOptions, communityPublicKey?: string) => {
+    const { parentCid, postCid, communityAddress } = publishCommentOptions;
+    if (
+      options.parentCid !== parentCid ||
+      options.postCid !== postCid ||
+      (parentCid && options.communityAddress !== communityAddress)
+    ) {
+      throw Error("Cannot change the selected reply destination");
+    }
+    if (!validatePreparedComment) return options;
+
+    // Neither the caller's mutable gallery nor edits to the validation copy
+    // may change the approved fields between validation and signing.
+    const { signer: _signer, challengeRequest: _challengeRequest, ...fields } = options;
+    const snapshot = structuredClone(fields);
+    const approved = await validatePreparedComment(structuredClone(snapshot), communityPublicKey);
+    if (approved !== true) throw Error("Prepared comment was not approved");
+    return { ...options, ...snapshot };
+  };
   const createPublishCommentOptions = async (options: PublishCommentOptions) => {
     const otherSigner = isOtherSigner(account, options.signer);
     const publicationAuthor = getPublicationAuthor({
@@ -2193,11 +2217,15 @@ const publishCommentForAccount = async (
       ...options,
       author: publicationAuthor,
     });
-    const challenges = await loadPublicationChallenges(
-      createCommentOptions.communityAddress,
-      account,
+    const community = createCommentOptions.communityAddress
+      ? await loadPublicationCommunity(createCommentOptions.communityAddress, account)
+      : undefined;
+    const challenges = community?.challenges;
+    const communityPublicKey = community?.publicKey;
+    const filtered = await approveComment(
+      applyCommunityWordfilters("comment", createCommentOptions, challenges),
+      communityPublicKey,
     );
-    const filtered = applyCommunityWordfilters("comment", createCommentOptions, challenges);
     // Never fetch a community-supplied URL or attach the original URL's metadata to a different link.
     // The preview can add linkHtmlTagName after the first validation, so filter that too.
     const link = filtered.link;
@@ -2206,7 +2234,7 @@ const publishCommentForAccount = async (
         ? async () =>
             applyCommunityWordfilters("comment", await getCommentLinkDimensions(link), challenges)
         : undefined;
-    return { filtered, loadDimensions };
+    return { filtered, loadDimensions, communityPublicKey };
   };
   const createAccountComment = (createCommentOptions: any, author: Author, index: number) =>
     addShortAddressesToAccountComment(
@@ -2242,6 +2270,7 @@ const publishCommentForAccount = async (
   let publicationOptions = getCommentPublicationOptions(publishCommentOptions, retryAttemptId);
   const initial = await createPublishCommentOptions(publicationOptions);
   let createCommentOptions: any = initial.filtered;
+  let initialPreview: Awaited<ReturnType<typeof fetchCommentLinkDimensions>> | undefined;
 
   const validatedComment = await account.pkc.createComment(createCommentOptions);
 
@@ -2470,6 +2499,9 @@ const publishCommentForAccount = async (
     if (accountsStore.getState().accountsComments[account.id]?.[session.currentIndex]?.cid)
       publishCommentOptions.onPublishingStateChange?.("succeeded", activeComment);
   };
+  // No instance is attached while preparing a first send or a replacement.
+  // Approval, preview and signing can each outlive cancellation or CID discovery.
+  const canFinishPreparation = () => Boolean(getSessionForVerdict(undefined));
   const queueCleanupFailedPublishSession = (activeComment: any) => {
     if (!getActiveSessionForComment(activeComment)) return;
     queueMicrotask(() => {
@@ -2537,9 +2569,11 @@ const publishCommentForAccount = async (
       "publishComment publishCommentOptions.onBeforeRepublish did not return an object",
     );
     const nextPublicationOptions = getCommentPublicationOptions(nextOptions, retryAttemptId);
+    validatePreparedComment = nextOptions.validatePreparedComment ?? validatePreparedComment;
     validator.validateAccountsActionsPublishCommentArguments({
       publishCommentOptions: {
         ...nextPublicationOptions,
+        validatePreparedComment,
         onChallenge: publishCommentOptions.onChallenge,
         onChallengeVerification: publishCommentOptions.onChallengeVerification,
       },
@@ -2547,12 +2581,14 @@ const publishCommentForAccount = async (
       account,
     });
     const refreshed = await createPublishCommentOptions(nextPublicationOptions);
+    if (!canFinishPreparation()) return false;
     let nextCreateCommentOptions = refreshed.filtered;
     if (refreshed.loadDimensions) {
       nextCreateCommentOptions = {
         ...nextCreateCommentOptions,
         ...(await refreshed.loadDimensions()),
       };
+      if (!canFinishPreparation()) return false;
     }
     const validatedComment = await account.pkc.createComment(nextCreateCommentOptions);
     publicationOptions = nextPublicationOptions;
@@ -2573,6 +2609,7 @@ const publishCommentForAccount = async (
     const session = getPublishSession(publishSessionId);
     if (!session || isPublishSessionAbandoned(publishSessionId)) return;
     updatePublishSessionComment(publishSessionId, failedComment);
+    if (!getSessionForVerdict(failedComment)) return;
     accountsStore.setState(({ accountsComments }) =>
       maybeUpdateAccountComment(accountsComments, account.id, session.currentIndex, (ac, acc) => {
         ac[session.currentIndex] = { ...acc, state: "stopped", publishingState: "failed" };
@@ -2637,19 +2674,24 @@ const publishCommentForAccount = async (
         }
         const timestamp = Math.floor(Date.now() / 1000);
         updatePublishSessionComment(publishSessionId, undefined);
-        if (publishCommentOptions.onBeforeRepublish) {
-          try {
-            if (!(await createRepublishCommentOptions(timestamp))) {
-              return;
-            }
-          } catch (error) {
-            return failCommentPreparation(error, activeComment);
-          }
-        } else {
-          createCommentOptions = { ...createCommentOptions, timestamp };
-          createdAccountComment = { ...createdAccountComment, timestamp };
-        }
         try {
+          if (publishCommentOptions.onBeforeRepublish) {
+            if (!(await createRepublishCommentOptions(timestamp))) return;
+          } else {
+            // Recheck the new timestamp against the same pre-preview fields.
+            // Keep the already filtered preview on the outgoing publication.
+            if (validatePreparedComment) {
+              const approved = await approveComment(
+                { ...initial.filtered, timestamp },
+                initial.communityPublicKey,
+              );
+              createCommentOptions = { ...approved, ...initialPreview };
+            } else {
+              createCommentOptions = { ...createCommentOptions, timestamp };
+            }
+            createdAccountComment = { ...createdAccountComment, timestamp };
+          }
+          if (!canFinishPreparation()) return;
           await saveCreatedAccountComment(createdAccountComment);
           if (isPublishSessionAbandoned(publishSessionId)) return;
           comment = backfillPublicationCommunityAddress(
@@ -2659,6 +2701,7 @@ const publishCommentForAccount = async (
         } catch (error) {
           return failCommentPreparation(error, activeComment);
         }
+        if (!canFinishPreparation()) return;
         syncCommentClientsSnapshot(publishSessionId, account.id, comment);
         lastChallenge = undefined;
         publishAndRetryFailedChallengeVerification();
@@ -2904,6 +2947,7 @@ const publishCommentForAccount = async (
         const dimensions = await Promise.race([initial.loadDimensions(), cancelled]);
         delete pendingPublishSession.cancelPreview;
         if (!dimensions || isPublishSessionAbandoned(publishSessionId)) return;
+        initialPreview = dimensions;
         createCommentOptions = { ...createCommentOptions, ...dimensions };
         createdAccountComment = { ...createdAccountComment, ...dimensions };
         await saveCreatedAccountComment(createdAccountComment);
@@ -2916,7 +2960,7 @@ const publishCommentForAccount = async (
     } catch (error) {
       return failCommentPreparation(error, validatedComment);
     }
-    if (isPublishSessionAbandoned(publishSessionId)) return;
+    if (!canFinishPreparation()) return;
     syncCommentClientsSnapshot(publishSessionId, account.id, comment);
     void publishAndRetryFailedChallengeVerification();
     log("accountsActions.publishComment", {

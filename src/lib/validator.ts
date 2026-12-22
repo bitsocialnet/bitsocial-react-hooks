@@ -53,6 +53,11 @@ const validateAccountsActionsPublishCommentArguments = ({
     "publishComment publishCommentOptions.onPendingComment not a function",
   );
   assert(
+    publishCommentOptions.validatePreparedComment == null ||
+      typeof publishCommentOptions.validatePreparedComment === "function",
+    "publishComment publishCommentOptions.validatePreparedComment not a function",
+  );
+  assert(
     publishCommentOptions.onBeforeRepublish == null ||
       typeof publishCommentOptions.onBeforeRepublish === "function",
     "publishComment publishCommentOptions.onBeforeRepublish not a function",

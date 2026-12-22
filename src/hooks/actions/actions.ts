@@ -531,13 +531,15 @@ export function usePublishComment(options?: UsePublishCommentOptions): UsePublis
       },
       onPublishingStateChange: withGuardActive(
         updatesHookState,
-        (publishingState: string, comment?: Comment) =>
+        (publishingState: string, comment?: Comment) => {
+          if (publishingState === "succeeded") endRetry();
           setPublishingStateOfPublication(
             setPublishingState,
             publishFailedRef,
             publishingState,
             comment,
-          ),
+          );
+        },
       ),
       // called once the pending comment is stored, and again when a deletion shifts its index
       _onPendingCommentIndex: (
