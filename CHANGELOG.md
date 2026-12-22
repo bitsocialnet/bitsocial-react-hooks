@@ -1,3 +1,12 @@
+## [0.11.1](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.11.0...v0.11.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* **accounts:** validate prepared comments before publication ([#250](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/250)) ([d4a753d](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/d4a753d710d17d0e2f5df99625ca07fc694cefc7))
+
+
+
 # [0.11.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.10.0...v0.11.0) (2026-12-21)
 
 
