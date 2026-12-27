@@ -10,9 +10,10 @@
   --bg: #000;
   --surface: #0c0e12;
   --surface-raised: #14171d;
-  --text: #ededf0;
-  --muted: #a2a6af;
-  --subtle: #7e8592;
+  --text: #ececee;
+  --headline: #cecfd2;
+  --muted: #b8babe;
+  --subtle: #a5a6aa;
   --line: #272b33;
   --blue: #82aaff;
   --blue-strong: #2563eb;
@@ -56,9 +57,10 @@
   --bg: #fff;
   --surface: #f6f7fa;
   --surface-raised: #ebeff5;
-  --text: #17191e;
-  --muted: #5c6270;
-  --subtle: #6a7180;
+  --text: #191a1c;
+  --headline: #3a3c40;
+  --muted: #4e5156;
+  --subtle: #5e6165;
   --line: #dde1e8;
   --blue: #2459c4;
   --blue-strong: #215bd2;
@@ -621,11 +623,11 @@ kbd {
   background: var(--blue);
   box-shadow: 0 0 10px #2563eb66;
 }
-/* Display titles follow bitsocial.net's section titles: Exo 600 in the muted tone, with its untightened tracking. */
+/* Display titles follow bitsocial.net's section titles: Exo 600 in the headline silver, with its untightened tracking. */
 .hero h1,
 .section-intro h2,
 .ecosystem h2 {
-  color: var(--muted);
+  color: var(--headline);
   font-weight: 600;
   line-height: 1.08;
   letter-spacing: 0.01rem;
