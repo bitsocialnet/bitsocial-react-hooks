@@ -837,6 +837,8 @@ export function useCreateCommunity(options) {
             const createdCommunity = yield accountsActions.createCommunity(createCommunityOptions, accountName);
             setCreatedCommunity(createdCommunity);
             setState("succeeded");
+            // the state above is lost if the component unmounted meanwhile, the caller still gets the community
+            return createdCommunity;
         }
         catch (e) {
             setErrors((errors) => [...errors, e]);

@@ -1,3 +1,12 @@
+# [0.12.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.11.1...v0.12.0) (2026-12-28)
+
+
+### Bug Fixes
+
+* **actions:** return the new community from createCommunity and prepare 0.12.0 ([#252](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/252)) ([3179f6a](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/3179f6ab3b7483f6882f0e3fcce12049babeaabf))
+
+
+
 ## [0.11.1](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.11.0...v0.11.1) (2026-12-22)
 
 

@@ -506,7 +506,8 @@ export interface UseCreateCommunityOptions extends Options {
 }
 export interface UseCreateCommunityResult extends Result {
     createdCommunity: Community | undefined;
-    createCommunity(): Promise<void>;
+    /** Resolves to the created community, also after the component unmounts, or to undefined if it fails. */
+    createCommunity(): Promise<Community | undefined>;
 }
 export interface UseExportCommunityOptions extends Options {
     communityAddress?: string;
