@@ -677,6 +677,58 @@ describe("actions", () => {
       PKC.prototype.createCommunity = createCommunity;
     });
 
+    test("createCommunity resolves to the community after the component unmounts", async () => {
+      const createCommunity = PKC.prototype.createCommunity;
+      let answer: Function = () => {};
+      const nodeAnswers = new Promise<void>((resolve) => (answer = resolve));
+      let instance: any;
+      PKC.prototype.createCommunity = async function (options: any) {
+        if (options.title) await nodeAnswers;
+        const community = await createCommunity.call(this, options);
+        // only the first one is the new community, the store then makes its own to watch it
+        if (options.title) instance ??= community;
+        return community;
+      };
+      try {
+        rendered.rerender([{ title: "title" }]);
+        await waitFor(() => rendered.result.current[0].state === "ready");
+
+        let created: Promise<any> = Promise.resolve();
+        act(() => {
+          created = rendered.result.current[0].createCommunity();
+        });
+        rendered.unmount();
+        answer();
+
+        // the instance the client returned, so the caller can start it
+        const community = await created;
+        expect(community).toBeDefined();
+        expect(community).toBe(instance);
+      } finally {
+        PKC.prototype.createCommunity = createCommunity;
+      }
+    });
+
+    test("createCommunity resolves to undefined when create fails", async () => {
+      const createCommunity = PKC.prototype.createCommunity;
+      PKC.prototype.createCommunity = async () => {
+        throw Error("create community error");
+      };
+      try {
+        rendered.rerender([{ title: "title" }]);
+        await waitFor(() => rendered.result.current[0].state === "ready");
+        let community: any = "unset";
+        await act(async () => {
+          community = await rendered.result.current[0].createCommunity();
+        });
+        expect(community).toBe(undefined);
+        await waitFor(() => rendered.result.current[0].error);
+        expect(rendered.result.current[0].state).toBe("failed");
+      } finally {
+        PKC.prototype.createCommunity = createCommunity;
+      }
+    });
+
     test("useCreateCommunity onError callback when create fails", async () => {
       const createCommunity = PKC.prototype.createCommunity;
       PKC.prototype.createCommunity = async () => {
