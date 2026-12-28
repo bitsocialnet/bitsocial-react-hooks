@@ -1,3 +1,9 @@
+#### Updating to 0.11.2
+
+`createCommunity()` from [`useCreateCommunity`](reference.md#desktop-only-create-a-community) now resolves to the new community, also when the component has unmounted before the node answers. Use that value to start the community or open its page, instead of waiting for `createdCommunity` to appear in the hook. It resolves to `undefined` when creation fails, and `error` and `onError` report the reason as before.
+
+If you implement the full `UseCreateCommunityResult` type, for example in a test double, return the community from `createCommunity()`.
+
 #### Updating to 0.11.1
 
 Hooks now stop a reply if a community rule or a retry would change its destination. Keep the selected `parentCid` and any supplied `postCid` when refreshing a proof in `onBeforeRepublish`.

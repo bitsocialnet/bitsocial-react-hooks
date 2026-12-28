@@ -266,7 +266,7 @@ usePublishVote(options: UsePublishVoteOptions): {abandonPublish: () => Promise<v
 usePublishCommentEdit(options: UsePublishCommentEditOptions): UsePublishCommentEditResult
 usePublishCommentModeration(options: UsePublishCommentModerationOptions): UsePublishCommentModerationResult
 usePublishCommunityEdit(options: UsePublishCommunityEditOptions): UsePublishCommunityEditResult
-useCreateCommunity(options: CreateCommunityOptions): {createdCommunity: Community | undefined, createCommunity: Function}
+useCreateCommunity(options: CreateCommunityOptions): {createdCommunity: Community | undefined, createCommunity: () => Promise<Community | undefined>}
 useExportCommunity(options?: UseExportCommunityOptions): {
   communityExports: {communityAddress: string, exportId: string}[],
   exportCommunity: () => Promise<void>,
@@ -1620,13 +1620,16 @@ if (saved) {
 
 ```jsx
 const createCommunityOptions = { title: "My community title" };
-const { createdCommunity, createCommunity } = useCreateCommunity(createCommunityOptions);
-await createCommunity();
+const { createCommunity, error } = useCreateCommunity(createCommunityOptions);
 
-// it is recommended to redirect to `p/${createdCommunity.address}` after creation
-if (createdCommunity?.address) {
-  console.log("created community with title", createdCommunity.title);
-  history.push(`/p/${createdCommunity.address}`);
+// resolves to the community even if the component has unmounted, or to undefined if it failed (see `error`)
+const community = await createCommunity();
+
+if (community) {
+  // a community publishes nothing until it is started
+  await community.start();
+  // it is recommended to redirect to `p/${community.address}` after creation
+  history.push(`/p/${community.address}`);
 }
 
 // after the community is created, fetch it using
@@ -1636,7 +1639,7 @@ const communities = useCommunities({
   communities: accountCommunityAddresses.map((communityAddress) => ({ name: communityAddress })),
 });
 // or
-const _community = useCommunity({ community: { name: createdCommunity.address } });
+const _community = useCommunity({ community: { name: community.address } });
 ```
 
 #### (Desktop only) Export communities

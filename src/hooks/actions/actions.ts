@@ -1073,7 +1073,7 @@ export function useCreateCommunity(options?: UseCreateCommunityOptions): UseCrea
     initialState = "ready";
   }
 
-  const createCommunity = async () => {
+  const createCommunity = async (): Promise<Community | undefined> => {
     try {
       setState("creating");
       const createdCommunity = await accountsActions.createCommunity(
@@ -1082,6 +1082,8 @@ export function useCreateCommunity(options?: UseCreateCommunityOptions): UseCrea
       );
       setCreatedCommunity(createdCommunity);
       setState("succeeded");
+      // the state above is lost if the component unmounted meanwhile, the caller still gets the community
+      return createdCommunity;
     } catch (e: any) {
       setErrors((errors) => [...errors, e]);
       setState("failed");
