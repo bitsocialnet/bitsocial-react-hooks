@@ -1,3 +1,11 @@
+#### Migrating to 0.13.0
+
+`exportCommunity()` from [`useExportCommunity`](reference.md#desktop-only-export-communities) now waits until the export has finished, and resolves to the finished exports. Each one has the `url` to download the file from. Before, the hook reported `succeeded` as soon as the node had started the export, without a link. `state` now stays `exporting` until the file is ready, and `communityExports` is filled at that point.
+
+An export that fails after it started, or that is cancelled through `signal`, now sets `failed` and `error` and calls `onError`. The function then resolves to `undefined`.
+
+The return type changed from `Promise<void>` to `Promise<CommunityExport[] | undefined>`. Calls work unchanged. Update code that stores the function as `() => Promise<void>`, and return the exports from any full `UseExportCommunityResult` implementation, including test doubles. If your app followed the export itself after `succeeded`, remove that step. A node reached over RPC deletes the file after one download, so use each `url` once.
+
 #### Migrating to 0.12.0
 
 `createCommunity()` from [`useCreateCommunity`](reference.md#desktop-only-create-a-community) now resolves to the new community, also when the component has unmounted before the node answers. Use that value to start the community or open its page, instead of waiting for `createdCommunity` to appear in the hook. It resolves to `undefined` when creation fails, and `error` and `onError` report the reason as before.
