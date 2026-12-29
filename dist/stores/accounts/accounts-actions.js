@@ -1048,6 +1048,37 @@ const getCommunityAddressesToExport = (communityAddressOrAddresses, account) => 
     }
     return getPkcCommunityAddresses(account.pkc);
 };
+// community.export() only starts an export. Its record says when the file can be downloaded, and from where.
+const waitForExport = (community, exportId, signal) => new Promise((resolve, reject) => {
+    let wasListed = false;
+    const stopWaiting = () => {
+        community.removeListener("exportschange", onExportsChange);
+        signal === null || signal === void 0 ? void 0 : signal.removeEventListener("abort", onAbort);
+    };
+    // pkc-js asks the node to cancel, but an unreachable node may never confirm it
+    const onAbort = () => {
+        var _a;
+        stopWaiting();
+        reject((_a = signal === null || signal === void 0 ? void 0 : signal.reason) !== null && _a !== void 0 ? _a : new DOMException("The operation was aborted.", "AbortError"));
+    };
+    const onExportsChange = (records) => {
+        var _a, _b;
+        const record = records.find((record) => record.exportId === exportId);
+        wasListed || (wasListed = Boolean(record));
+        const isGone = wasListed && !record;
+        if (!isGone && !(record === null || record === void 0 ? void 0 : record.error) && (record === null || record === void 0 ? void 0 : record.progress) !== 1)
+            return;
+        stopWaiting();
+        if (record && !record.error)
+            return resolve(record);
+        reject(Object.assign(Error(((_a = record === null || record === void 0 ? void 0 : record.error) === null || _a === void 0 ? void 0 : _a.message) || `export '${exportId}' was removed before it finished`), ((_b = record === null || record === void 0 ? void 0 : record.error) === null || _b === void 0 ? void 0 : _b.code) && { code: record.error.code }));
+    };
+    if (signal === null || signal === void 0 ? void 0 : signal.aborted)
+        return onAbort();
+    signal === null || signal === void 0 ? void 0 : signal.addEventListener("abort", onAbort);
+    community.on("exportschange", onExportsChange);
+    onExportsChange(community.exports);
+});
 export const exportCommunity = (communityAddressOrAddresses_1, ...args_1) => __awaiter(void 0, [communityAddressOrAddresses_1, ...args_1], void 0, function* (communityAddressOrAddresses, exportCommunityOptions = {}, accountName) {
     const { accounts, accountNamesToAccountIds, activeAccountId } = accountsStore.getState();
     assert(accounts && accountNamesToAccountIds && activeAccountId, `can't use accountsStore.accountsActions before initialized`);
@@ -1066,8 +1097,9 @@ export const exportCommunity = (communityAddressOrAddresses_1, ...args_1) => __a
     const communityExports = yield Promise.all([...new Set(communityAddresses)].map((communityAddress) => withClient(account.pkc, () => __awaiter(void 0, void 0, void 0, function* () {
         const community = yield createPkcCommunity(account.pkc, { address: communityAddress });
         assert(typeof (community === null || community === void 0 ? void 0 : community.export) === "function", `accountsActions.exportCommunity community.export missing for communityAddress '${communityAddress}'`);
-        const exportedCommunity = yield community.export(exportCommunityOptions);
-        return Object.assign(Object.assign({}, exportedCommunity), { communityAddress });
+        const { exportId } = yield community.export(exportCommunityOptions);
+        const finishedExport = yield waitForExport(community, exportId, exportCommunityOptions.signal);
+        return Object.assign(Object.assign({}, finishedExport), { exportId, communityAddress });
     }))));
     log("accountsActions.exportCommunity", {
         communityAddresses,

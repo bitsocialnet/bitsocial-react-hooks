@@ -896,10 +896,11 @@ export function useExportCommunity(options) {
             setCommunityExports([]);
             setErrors([]);
             const communityExports = yield accountsActions.exportCommunity(targetCommunityAddresses, exportCommunityOptions, accountName);
-            if (exportRequestIdRef.current !== requestId)
-                return;
-            setCommunityExports(communityExports);
-            setExportingState("succeeded");
+            if (exportRequestIdRef.current === requestId) {
+                setCommunityExports(communityExports);
+                setExportingState("succeeded");
+            }
+            return communityExports;
         }
         catch (e) {
             if (exportRequestIdRef.current === requestId) {

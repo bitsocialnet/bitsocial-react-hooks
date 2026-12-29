@@ -517,8 +517,10 @@ export interface UseExportCommunityOptions extends Options {
     signal?: AbortSignal;
 }
 export interface UseExportCommunityResult extends Result {
+    /** The finished exports, each with the `url` to download it from. */
     communityExports: CommunityExport[];
-    exportCommunity(): Promise<void>;
+    /** Resolves once every export has finished, or with undefined when one failed. */
+    exportCommunity(): Promise<CommunityExport[] | undefined>;
 }
 export interface UseSubscribeOptions extends Options {
     communityAddress?: string;

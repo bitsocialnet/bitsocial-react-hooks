@@ -1,3 +1,12 @@
+# [0.13.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.12.0...v0.13.0) (2026-12-29)
+
+
+### Bug Fixes
+
+* **actions:** wait for community exports to finish and prepare 0.13.0 ([#253](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/253)) ([61909d3](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/61909d3055d67c14509797265d76aa781fb6cba1))
+
+
+
 # [0.12.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.11.1...v0.12.0) (2026-12-28)
 
 
