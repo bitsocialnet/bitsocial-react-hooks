@@ -427,11 +427,14 @@ export class Community extends EventEmitter {
       name: this.address,
       publicKey: this.publicKey || this.address,
       includePrivateKey: exportCommunityOptions.includePrivateKey === true,
-      progress: 1,
-      url: `file://${this.address}.zip`,
+      progress: 0,
     };
     this.exportRecords.push(exportRecord);
     this.emit("exportschange", this.exports);
+    simulateLoadingTime().then(() => {
+      Object.assign(exportRecord, { progress: 1, url: `file://${this.address}.zip` });
+      this.emit("exportschange", this.exports);
+    });
     return { exportId: exportRecord.exportId };
   }
 

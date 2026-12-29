@@ -1428,6 +1428,28 @@ const getCommunityAddressesToExport = (
   return getPkcCommunityAddresses(account.pkc);
 };
 
+// community.export() only starts an export. Its record says when the file can be downloaded, and from where.
+const waitForExport = (community: any, exportId: string) =>
+  new Promise<Record<string, unknown>>((resolve, reject) => {
+    let wasListed = false;
+    const onExportsChange = (records: any[]) => {
+      const record = records.find((record) => record.exportId === exportId);
+      wasListed ||= Boolean(record);
+      const isGone = wasListed && !record;
+      if (!isGone && !record?.error && record?.progress !== 1) return;
+      community.removeListener("exportschange", onExportsChange);
+      if (record && !record.error) return resolve(record);
+      reject(
+        Object.assign(
+          Error(record?.error?.message || `export '${exportId}' was removed before it finished`),
+          record?.error?.code && { code: record.error.code },
+        ),
+      );
+    };
+    community.on("exportschange", onExportsChange);
+    onExportsChange(community.exports);
+  });
+
 export const exportCommunity = async (
   communityAddressOrAddresses?: string | string[],
   exportCommunityOptions: ExportCommunityOptions = {},
@@ -1472,8 +1494,9 @@ export const exportCommunity = async (
           typeof community?.export === "function",
           `accountsActions.exportCommunity community.export missing for communityAddress '${communityAddress}'`,
         );
-        const exportedCommunity = await community.export(exportCommunityOptions);
-        return { ...exportedCommunity, communityAddress };
+        const { exportId } = await community.export(exportCommunityOptions);
+        const finishedExport = await waitForExport(community, exportId);
+        return { ...finishedExport, exportId, communityAddress };
       }),
     ),
   );

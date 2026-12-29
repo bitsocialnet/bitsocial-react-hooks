@@ -268,8 +268,8 @@ usePublishCommentModeration(options: UsePublishCommentModerationOptions): UsePub
 usePublishCommunityEdit(options: UsePublishCommunityEditOptions): UsePublishCommunityEditResult
 useCreateCommunity(options: CreateCommunityOptions): {createdCommunity: Community | undefined, createCommunity: () => Promise<Community | undefined>}
 useExportCommunity(options?: UseExportCommunityOptions): {
-  communityExports: {communityAddress: string, exportId: string}[],
-  exportCommunity: () => Promise<void>,
+  communityExports: {communityAddress: string, exportId: string, url: string, size: number, sha256: string}[],
+  exportCommunity: () => Promise<CommunityExport[] | undefined>,
   state: string,
   error: Error | undefined,
   errors: Error[]
@@ -1649,7 +1649,9 @@ const _community = useCommunity({ community: { name: community.address } });
 const { communityExports, exportCommunity, state, error } = useExportCommunity({
   communityAddress: "your-community-address.bso",
 });
-await exportCommunity();
+const [communityExport] = (await exportCommunity()) || [];
+// A node reached over RPC deletes the file after one download.
+if (communityExport) window.open(communityExport.url);
 
 // Export several communities at the same time.
 const exportMany = useExportCommunity({
@@ -1662,10 +1664,10 @@ const exportAll = useExportCommunity();
 await exportAll.exportCommunity();
 
 if (state === "succeeded") {
-  console.log("started exports", communityExports);
+  console.log("finished exports", communityExports);
 }
 if (state === "failed") {
-  console.log("failed to start export", error.message);
+  console.log("failed to export", error.message);
 }
 ```
 

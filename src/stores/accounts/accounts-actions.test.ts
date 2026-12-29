@@ -2258,10 +2258,11 @@ describe("accounts-actions", () => {
         includePrivateKey: true,
       });
 
-      expect(communityExports).toEqual([
+      expect(communityExports).toMatchObject([
         {
           communityAddress: "single-export.bso",
           exportId: "single-export.bso export 1",
+          url: "file://single-export.bso.zip",
         },
       ]);
     });
@@ -2285,14 +2286,16 @@ describe("accounts-actions", () => {
           "bulk-export-2.bso",
         ]);
 
-        expect(communityExports).toEqual([
+        expect(communityExports).toMatchObject([
           {
             communityAddress: "bulk-export-1.bso",
             exportId: "bulk-export-1.bso export 1",
+            url: "file://bulk-export-1.bso.zip",
           },
           {
             communityAddress: "bulk-export-2.bso",
             exportId: "bulk-export-2.bso export 1",
+            url: "file://bulk-export-2.bso.zip",
           },
         ]);
         expect(maxActiveExports).toBe(2);
@@ -2311,10 +2314,11 @@ describe("accounts-actions", () => {
       try {
         const communityExports = await accountsActions.exportCommunity("requested-export.bso");
 
-        expect(communityExports).toEqual([
+        expect(communityExports).toMatchObject([
           {
             communityAddress: "requested-export.bso",
             exportId: "requested-export.bso export 1",
+            url: "file://requested-export.bso.zip",
           },
         ]);
       } finally {
@@ -2329,18 +2333,21 @@ describe("accounts-actions", () => {
 
       const communityExports = await accountsActions.exportCommunity();
 
-      expect(communityExports).toEqual([
+      expect(communityExports).toMatchObject([
         {
           communityAddress: "list community address 1",
           exportId: "list community address 1 export 1",
+          url: "file://list community address 1.zip",
         },
         {
           communityAddress: "list community address 2",
           exportId: "list community address 2 export 1",
+          url: "file://list community address 2.zip",
         },
         {
           communityAddress: "created community address",
           exportId: "created community address export 1",
+          url: "file://created community address.zip",
         },
       ]);
     });
@@ -2357,12 +2364,37 @@ describe("accounts-actions", () => {
         "ExportSubAccount",
       );
 
-      expect(communityExports).toEqual([
+      expect(communityExports).toMatchObject([
         {
           communityAddress: "named-export.bso",
           exportId: "named-export.bso export 1",
+          url: "file://named-export.bso.zip",
         },
       ]);
+    });
+
+    test.each([
+      [
+        "fails",
+        [{ progress: 0, error: { code: "ERR_EXPORT_BACKUP_FAILED", message: "disk full" } }],
+        "disk full",
+      ],
+      ["disappears", [], "was removed before it finished"],
+    ])("exportCommunity rejects when the export %s after it started", async (_, end, message) => {
+      const originalExport = BaseCommunity.prototype.export;
+      BaseCommunity.prototype.export = async function () {
+        this.exportRecords.push({ exportId: "export", progress: 0 } as any);
+        setTimeout(() => {
+          this.exportRecords = end.map((record) => ({ exportId: "export", ...record })) as any;
+          this.emit("exportschange", this.exports);
+        }, 10);
+        return { exportId: "export" };
+      };
+      try {
+        await expect(accountsActions.exportCommunity("ending-export.bso")).rejects.toThrow(message);
+      } finally {
+        BaseCommunity.prototype.export = originalExport;
+      }
     });
 
     test("exportCommunity validates inputs", async () => {

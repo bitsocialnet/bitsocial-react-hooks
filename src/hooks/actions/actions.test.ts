@@ -773,17 +773,21 @@ describe("actions", () => {
       rendered.rerender([{ communityAddress }]);
       await waitFor(() => rendered.result.current[0].state === "ready");
 
+      let finishedExports: any;
       await act(async () => {
-        await rendered.result.current[0].exportCommunity();
+        finishedExports = await rendered.result.current[0].exportCommunity();
       });
 
-      await waitFor(() => rendered.result.current[0].state === "succeeded");
-      expect(rendered.result.current[0].communityExports).toEqual([
+      expect(rendered.result.current[0].state).toBe("succeeded");
+      expect(finishedExports).toMatchObject([
         {
           communityAddress,
           exportId: `${communityAddress} export 1`,
+          progress: 1,
+          url: `file://${communityAddress}.zip`,
         },
       ]);
+      expect(rendered.result.current[0].communityExports).toEqual(finishedExports);
       expect(rendered.result.current[0].error).toBe(undefined);
     });
 
@@ -893,7 +897,7 @@ describe("actions", () => {
           await secondExport;
         });
         expect(rendered.result.current[0].state).toBe("succeeded");
-        expect(rendered.result.current[0].communityExports).toEqual([
+        expect(rendered.result.current[0].communityExports).toMatchObject([
           expect.objectContaining({ communityAddress: "second-export-target.bso" }),
         ]);
       } finally {
@@ -939,7 +943,7 @@ describe("actions", () => {
       });
 
       await waitFor(() => rendered.result.current[0].state === "succeeded");
-      expect(rendered.result.current[0].communityExports).toEqual([
+      expect(rendered.result.current[0].communityExports).toMatchObject([
         {
           communityAddress: communityAddresses[0],
           exportId: `${communityAddresses[0]} export 1`,
@@ -963,7 +967,7 @@ describe("actions", () => {
       });
 
       await waitFor(() => rendered.result.current[0].state === "succeeded");
-      expect(rendered.result.current[0].communityExports).toEqual([
+      expect(rendered.result.current[0].communityExports).toMatchObject([
         {
           communityAddress: "list community address 1",
           exportId: "list community address 1 export 1",

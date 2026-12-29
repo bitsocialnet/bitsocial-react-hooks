@@ -428,8 +428,8 @@ usePublishCommentModeration(options: UsePublishCommentModerationOptions): UsePub
 usePublishCommunityEdit(options: UsePublishCommunityEditOptions): UsePublishCommunityEditResult
 useCreateCommunity(options: CreateCommunityOptions): {createdCommunity: Community | undefined, createCommunity: () => Promise<Community | undefined>}
 useExportCommunity(options?: UseExportCommunityOptions): {
-  communityExports: {communityAddress: string, exportId: string}[],
-  exportCommunity: () => Promise<void>,
+  communityExports: {communityAddress: string, exportId: string, url: string, size: number, sha256: string}[],
+  exportCommunity: () => Promise<CommunityExport[] | undefined>,
   state: string,
   error: Error | undefined,
   errors: Error[]
@@ -1809,7 +1809,9 @@ const _community = useCommunity({ community: { name: community.address } });
 const { communityExports, exportCommunity, state, error } = useExportCommunity({
   communityAddress: "your-community-address.bso",
 });
-await exportCommunity();
+const [communityExport] = (await exportCommunity()) || [];
+// A node reached over RPC deletes the file after one download.
+if (communityExport) window.open(communityExport.url);
 
 // Export several communities at the same time.
 const exportMany = useExportCommunity({
@@ -1822,10 +1824,10 @@ const exportAll = useExportCommunity();
 await exportAll.exportCommunity();
 
 if (state === "succeeded") {
-  console.log("started exports", communityExports);
+  console.log("finished exports", communityExports);
 }
 if (state === "failed") {
-  console.log("failed to start export", error.message);
+  console.log("failed to export", error.message);
 }
 ```
 
@@ -2808,6 +2810,14 @@ repliesPagesStore {
 Source: https://github.com/bitsocialnet/bitsocial-react-hooks/blob/master/docs/clients.md
 
 ```markdown
+#### Migrating to 0.13.0
+
+`exportCommunity()` from [`useExportCommunity`](reference.md#desktop-only-export-communities) now waits until the export has finished, and resolves to the finished exports. Each one has the `url` to download the file from. Before, the hook reported `succeeded` as soon as the node had started the export, without a link. `state` now stays `exporting` until the file is ready, and `communityExports` is filled at that point.
+
+An export that fails after it started, or that is cancelled through `signal`, now sets `failed` and `error` and calls `onError`. The function then resolves to `undefined`.
+
+The return type changed from `Promise<void>` to `Promise<CommunityExport[] | undefined>`. Calls work unchanged. Update code that stores the function as `() => Promise<void>`, and return the exports from any full `UseExportCommunityResult` implementation, including test doubles. If your app followed the export itself after `succeeded`, remove that step. A node reached over RPC deletes the file after one download, so use each `url` once.
+
 #### Migrating to 0.12.0
 
 `createCommunity()` from [`useCreateCommunity`](reference.md#desktop-only-create-a-community) now resolves to the new community, also when the component has unmounted before the node answers. Use that value to start the community or open its page, instead of waiting for `createdCommunity` to appear in the hook. It resolves to `undefined` when creation fails, and `error` and `onError` report the reason as before.
@@ -4355,6 +4365,7 @@ Statuses: **Open** means acceptance criteria remain unmet; **In progress** requi
 | 2026-12-21 | V1-02, V1-04, V1-06 | The 0.11.0 candidate adds [automatic retry status](https://github.com/bitsocialnet/bitsocial-react-hooks/pull/246) and [feed window counts](https://github.com/bitsocialnet/bitsocial-react-hooks/pull/247). [Wordfilters](https://github.com/bitsocialnet/bitsocial-react-hooks/pull/245) can change vote targets. [Canceling a retry](https://github.com/bitsocialnet/bitsocial-react-hooks/pull/248) retries a failed local write once. | [92523820](https://github.com/bitsocialnet/bitsocial-react-hooks/actions/runs/50803279156) passed CI including Chrome and Firefox. The local run passed 2,245 tests with five skips, six client replays and three Chromium reload cases. Reload cannot recover an unsaved cancellation. Broader cancellation, type and action checks remain open. |
 | 2026-12-22 | V1-02, V1-04, V1-06 | [#250](https://github.com/bitsocialnet/bitsocial-react-hooks/pull/250) keeps replies on the selected destination. Clients can check filtered fields before publication or a retry. A cancellation or confirmation during preparation stops the pending send. | [CI](https://github.com/bitsocialnet/bitsocial-react-hooks/actions/runs/50851698117) passed on `6068a8e4`. The local suite passed 2,267 tests with five skips. In 17 client cases run with and without the callback, the default guard blocked four redirects and the callback also stopped four media or key mismatches. Other publishing actions and the broader type audit remain open. |
 | 2026-12-28 | V1-04, V1-06 | The 0.12.0 candidate fixes community creation ([#252](https://github.com/bitsocialnet/bitsocial-react-hooks/pull/252)): `createCommunity()` resolves to the new community, also after the component unmounts, and to `undefined` when creation fails. Calls are unaffected, but the return type changed, so callers that store it as `() => Promise<void>` and full `UseCreateCommunityResult` implementations need the [migration](../clients.md#migrating-to-0120). That makes it a minor release. A test that unmounts the hook before the node answers fails without the fix. The local suite passed 2,269 tests with five skips. The broader type and contract audits remain open. |
+| 2026-12-29 | V1-04, V1-06 | The 0.13.0 candidate fixes community exports ([#253](https://github.com/bitsocialnet/bitsocial-react-hooks/pull/253)): `exportCommunity()` waits for the finished file and resolves to the exports with their download `url`, and an export that fails or is cancelled after it started is reported. It used to report `succeeded` when the export started, without a link. The return type and the time of `succeeded` changed, so full `UseExportCommunityResult` implementations and apps that followed the export themselves need the [migration](../clients.md#migrating-to-0130). That makes it a minor release. Tests cover an export that fails and one that disappears after it started. The local suite passed 2,271 tests with five skips. | An export has no time limit: while the node is unreachable the hook stays `exporting`, and pkc-js sends the export's state again after it reconnects. No test covers that case. The broader type and contract audits remain open. |
 
 0.1.64 compatibility correction (2026-10-31, V1-04): restored the open `Comment`, `PublishCommentOptions` and `CreateCommentOptions` aliases after 0.1.63 introduced weak-target assignment errors in 5chan. `CommentGalleryItem` and `UsePublishCommentOptions.gallery` remain available. The new consumer-compilation regression reproduces the incompatible scalar, array and publication-input assignments; it passes with the correction, as do the hooks build and 5chan type-check using the corrected declarations. Broader V1-04 criteria remain open.
 
@@ -4397,6 +4408,15 @@ Native references: [Codex hooks](https://learn.chatgpt.com/docs/hooks), [Claude 
 Source: https://github.com/bitsocialnet/bitsocial-react-hooks/blob/master/CHANGELOG.md
 
 ```markdown
+# [0.12.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.11.1...v0.12.0) (2026-12-28)
+
+
+### Bug Fixes
+
+* **actions:** return the new community from createCommunity and prepare 0.12.0 ([#252](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/252)) ([3179f6a](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/3179f6ab3b7483f6882f0e3fcce12049babeaabf))
+
+
+
 ## [0.11.1](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.11.0...v0.11.1) (2026-12-22)
 
 

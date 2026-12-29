@@ -1160,9 +1160,11 @@ export function useExportCommunity(options?: UseExportCommunityOptions): UseExpo
         exportCommunityOptions,
         accountName,
       );
-      if (exportRequestIdRef.current !== requestId) return;
-      setCommunityExports(communityExports);
-      setExportingState("succeeded");
+      if (exportRequestIdRef.current === requestId) {
+        setCommunityExports(communityExports);
+        setExportingState("succeeded");
+      }
+      return communityExports;
     } catch (e: any) {
       if (exportRequestIdRef.current === requestId) {
         setExportingState("failed");
