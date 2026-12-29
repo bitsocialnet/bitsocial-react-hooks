@@ -1429,15 +1429,24 @@ const getCommunityAddressesToExport = (
 };
 
 // community.export() only starts an export. Its record says when the file can be downloaded, and from where.
-const waitForExport = (community: any, exportId: string) =>
+const waitForExport = (community: any, exportId: string, signal?: AbortSignal) =>
   new Promise<Record<string, unknown>>((resolve, reject) => {
     let wasListed = false;
+    const stopWaiting = () => {
+      community.removeListener("exportschange", onExportsChange);
+      signal?.removeEventListener("abort", onAbort);
+    };
+    // pkc-js asks the node to cancel, but an unreachable node may never confirm it
+    const onAbort = () => {
+      stopWaiting();
+      reject(signal?.reason ?? new DOMException("The operation was aborted.", "AbortError"));
+    };
     const onExportsChange = (records: any[]) => {
       const record = records.find((record) => record.exportId === exportId);
       wasListed ||= Boolean(record);
       const isGone = wasListed && !record;
       if (!isGone && !record?.error && record?.progress !== 1) return;
-      community.removeListener("exportschange", onExportsChange);
+      stopWaiting();
       if (record && !record.error) return resolve(record);
       reject(
         Object.assign(
@@ -1446,6 +1455,8 @@ const waitForExport = (community: any, exportId: string) =>
         ),
       );
     };
+    if (signal?.aborted) return onAbort();
+    signal?.addEventListener("abort", onAbort);
     community.on("exportschange", onExportsChange);
     onExportsChange(community.exports);
   });
@@ -1495,7 +1506,11 @@ export const exportCommunity = async (
           `accountsActions.exportCommunity community.export missing for communityAddress '${communityAddress}'`,
         );
         const { exportId } = await community.export(exportCommunityOptions);
-        const finishedExport = await waitForExport(community, exportId);
+        const finishedExport = await waitForExport(
+          community,
+          exportId,
+          exportCommunityOptions.signal,
+        );
         return { ...finishedExport, exportId, communityAddress };
       }),
     ),

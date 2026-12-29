@@ -1649,9 +1649,11 @@ const _community = useCommunity({ community: { name: community.address } });
 const { communityExports, exportCommunity, state, error } = useExportCommunity({
   communityAddress: "your-community-address.bso",
 });
-const [communityExport] = (await exportCommunity()) || [];
+await exportCommunity();
+
+// Show a link once the export has finished: a browser may block a window opened after a long wait.
 // A node reached over RPC deletes the file after one download.
-if (communityExport) window.open(communityExport.url);
+{communityExports[0] && <a href={communityExports[0].url}>Download</a>}
 
 // Export several communities at the same time.
 const exportMany = useExportCommunity({

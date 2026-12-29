@@ -2397,6 +2397,31 @@ describe("accounts-actions", () => {
       }
     });
 
+    test.each([
+      ["while the export runs", 10],
+      ["before the node has answered", 0],
+    ])("exportCommunity stops waiting when it is cancelled %s", async (_, delay) => {
+      const originalExport = BaseCommunity.prototype.export;
+      const controller = new AbortController();
+      let countListeners = () => -1;
+      // the node never confirms the cancellation
+      BaseCommunity.prototype.export = async function () {
+        countListeners = () => this.listenerCount("exportschange");
+        this.exportRecords.push({ exportId: "export", progress: 0 } as any);
+        if (delay) setTimeout(() => controller.abort(), delay);
+        else controller.abort();
+        return { exportId: "export" };
+      };
+      try {
+        await expect(
+          accountsActions.exportCommunity("cancelled-export.bso", { signal: controller.signal }),
+        ).rejects.toMatchObject({ name: "AbortError" });
+        expect(countListeners()).toBe(0);
+      } finally {
+        BaseCommunity.prototype.export = originalExport;
+      }
+    });
+
     test("exportCommunity validates inputs", async () => {
       const { accounts, activeAccountId } = accountsStore.getState();
       const account = accounts[activeAccountId || ""];
