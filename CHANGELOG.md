@@ -1,3 +1,12 @@
+## [0.13.1](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.13.0...v0.13.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **chain:** migrate wallet proofs and NFT reads to ethers v6 and prepare 0.13.1 ([#254](https://github.com/bitsocialnet/bitsocial-react-hooks/issues/254)) ([0ce1060](https://github.com/bitsocialnet/bitsocial-react-hooks/commit/0ce1060e40109e2baec6f799dcc6b2bf41162c56))
+
+
+
 # [0.13.0](https://github.com/bitsocialnet/bitsocial-react-hooks/compare/v0.12.0...v0.13.0) (2026-12-29)
 
 
