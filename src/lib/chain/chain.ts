@@ -53,7 +53,6 @@ const getNftImageUrlNoCache = async (nftMetadataUrl: string, ipfsGatewayUrl: str
 };
 export const getNftImageUrl = utils.memo(getNftImageUrlNoCache, { maxSize: 5000 });
 
-// NOTE: getNftMetadataUrl tests are skipped, if changes are made they must be tested manually
 // don't use objects in arguments for faster caching
 const getNftMetadataUrlNoCache = async (
   nftAddress: string,
@@ -85,10 +84,14 @@ const getNftMetadataUrlNoCache = async (
     `getNftMetadataUrl invalid ipfsGatewayUrl '${ipfsGatewayUrl}'`,
   );
 
-  await loadEthers();
-  const chainProvider = getChainProvider(chainTicker, chainProviderUrl, chainId);
-  const nftContract = new ethers.Contract(nftAddress, nftAbi, chainProvider);
-  let nftMetadataUrl = await nftContract.tokenURI(nftId);
+  let nftMetadataUrl = await readNftContract(
+    "tokenURI",
+    nftAddress,
+    nftId,
+    chainTicker,
+    chainProviderUrl,
+    chainId,
+  );
 
   // if the image property is an ipfs url, get the image url using the ipfs gateway in account settings
   if (nftMetadataUrl.startsWith("ipfs://")) {
@@ -121,11 +124,7 @@ const getNftOwnerNoCache = async (
     `getNftOwner invalid chainProviderUrl '${chainProviderUrl}'`,
   );
   assert(typeof chainId === "number", `getNftOwner invalid chainId '${chainId}' not a number`);
-  await loadEthers();
-  const chainProvider = getChainProvider(chainTicker, chainProviderUrl, chainId);
-  const nftContract = new ethers.Contract(nftAddress, nftAbi, chainProvider);
-  const currentNftOwnerAddress = await nftContract.ownerOf(nftId);
-  return currentNftOwnerAddress;
+  return readNftContract("ownerOf", nftAddress, nftId, chainTicker, chainProviderUrl, chainId);
 };
 export const getNftOwner = utils.memo(getNftOwnerNoCache, {
   maxSize: 5000,
@@ -154,27 +153,29 @@ export const resolveBsoPublicKey = utils.memo(resolveBsoPublicKeyNoCache, {
   maxAge: 1000 * 60 * 60 * 24,
 });
 
-// cache the chain providers because only 1 should be running at the same time
-const getChainProviderNoCache = (
+let defaultProvider: ReturnType<typeof ethers.getDefaultProvider> | undefined;
+const readNftContract = async (
+  method: "ownerOf" | "tokenURI",
+  address: string,
+  tokenId: string,
   chainTicker: string,
-  chainProviderUrl?: string,
-  chainId?: number,
+  url: string,
+  chainId: number,
 ) => {
-  if (chainTicker === "eth") {
-    // if using eth, use ethers' default provider unless another provider is specified
-    if (!chainProviderUrl || chainProviderUrl === "ethers.js") {
-      return ethers.getDefaultProvider();
-    }
+  await loadEthers();
+  // Some gateways accept only individual JSON-RPC requests.
+  const rpc =
+    chainTicker === "eth" && url === "ethers.js"
+      ? undefined
+      : new ethers.JsonRpcProvider(url, chainId, { batchMaxCount: 1 });
+  try {
+    const provider = rpc ?? (defaultProvider ??= ethers.getDefaultProvider());
+    return await new ethers.Contract(address, nftAbi, provider)[method](tokenId);
+  } finally {
+    // ethers 6 keeps retrying network detection after a failed call until the provider is destroyed.
+    rpc?.destroy();
   }
-  if (!chainProviderUrl) {
-    throw Error(`getChainProvider invalid chainProviderUrl '${chainProviderUrl}'`);
-  }
-  if (!chainId && chainId !== 0) {
-    throw Error(`getChainProvider invalid chainId '${chainId}'`);
-  }
-  return new ethers.providers.JsonRpcProvider({ url: chainProviderUrl }, chainId);
 };
-const getChainProvider = utils.memoSync(getChainProviderNoCache, { maxSize: 1000 });
 
 const nftAbi = [
   {
@@ -202,7 +203,9 @@ const signBuiltInWallet = async (privateKeyBase64: string, legacy: boolean) => {
   await loadEthers();
   // Compatibility only: renew the proof for an existing, pass-bound wallet.
   const wallet = new ethers.Wallet(
-    legacy ? ethers.utils.base64.decode(privateKeyBase64) : deriveEthPrivateKey(privateKeyBase64),
+    legacy
+      ? ethers.hexlify(Uint8Array.from(atob(privateKeyBase64), (c) => c.charCodeAt(0)))
+      : deriveEthPrivateKey(privateKeyBase64),
   );
   const timestamp = Math.floor(Date.now() / 1000);
   const signature = await wallet.signMessage(
@@ -239,7 +242,7 @@ export const isAccountEthWallet = async (account: Account) => {
   const { deriveEthPrivateKey, matchesLegacyEthAddress } = await loadAuthorWalletProof();
   await loadEthers();
   return (
-    ethers.utils.computeAddress(deriveEthPrivateKey(key)).toLowerCase() === address.toLowerCase() ||
+    ethers.computeAddress(deriveEthPrivateKey(key)).toLowerCase() === address.toLowerCase() ||
     (account.signerSeedExposed === true && matchesLegacyEthAddress(key, address))
   );
 };

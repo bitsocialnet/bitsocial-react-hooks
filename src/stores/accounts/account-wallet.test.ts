@@ -25,10 +25,10 @@ const hkdfAddress = "0x0968619CAB79E712Fc6536f3335d8aa4C01Bd96D";
 
 // Sign a valid BSIP-22 proof independently, as a v7 client would have done.
 const v7Backup = async (
-  key = ethers.utils.base64.decode(signer.privateKey),
+  key: Uint8Array = Buffer.from(signer.privateKey, "base64"),
   timestamp = 1759958639,
 ) => {
-  const wallet = new ethers.Wallet(key);
+  const wallet = new ethers.Wallet(`0x${Buffer.from(key).toString("hex")}`);
   const signature = await wallet.signMessage(
     getWalletMessageToSign(signer.address, wallet.address, timestamp),
   );

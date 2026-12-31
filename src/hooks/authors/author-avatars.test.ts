@@ -14,7 +14,7 @@ import { useAuthorAvatar } from "./authors";
 import { setPkcJs } from "../..";
 import PkcJsMock from "../../lib/pkc-js/pkc-js-mock";
 import { Nft, Author } from "../../types";
-import { ethers } from "ethers";
+import * as ethers from "ethers";
 
 vi.mock("../../lib/chain", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../lib/chain")>();
@@ -142,7 +142,7 @@ describe("author-avatars", () => {
     it("returns verified true when signature matches owner", async () => {
       const signerAddr = "0x1234567890123456789012345678901234567890";
       vi.mocked(getNftOwner).mockResolvedValue(signerAddr);
-      vi.spyOn(ethers.utils, "verifyMessage").mockReturnValue(signerAddr as any);
+      vi.spyOn(ethers, "verifyMessage").mockReturnValue(signerAddr as any);
 
       const rendered = renderHook(() => useVerifiedAuthorAvatarSignature(author));
       const waitFor = testUtils.createWaitFor(rendered);
@@ -153,7 +153,7 @@ describe("author-avatars", () => {
 
     it("returns verified false when owner does not match signature", async () => {
       vi.mocked(getNftOwner).mockResolvedValue("0xowner");
-      vi.spyOn(ethers.utils, "verifyMessage").mockReturnValue("0xsigner" as any);
+      vi.spyOn(ethers, "verifyMessage").mockReturnValue("0xsigner" as any);
 
       const rendered = renderHook(() => useVerifiedAuthorAvatarSignature(author));
       const waitFor = testUtils.createWaitFor(rendered);
@@ -245,7 +245,7 @@ describe("author-avatars", () => {
     it("shows fetching-uri when verified is set but metadataUrl pending", async () => {
       const signerAddr = "0x1234567890123456789012345678901234567890";
       vi.mocked(getNftOwner).mockResolvedValue(signerAddr);
-      vi.spyOn(ethers.utils, "verifyMessage").mockReturnValue(signerAddr as any);
+      vi.spyOn(ethers, "verifyMessage").mockReturnValue(signerAddr as any);
       vi.mocked(getNftMetadataUrl).mockImplementation(() => new Promise(() => {}));
       const author: Author = {
         address: "12D3KooW...",
@@ -260,7 +260,7 @@ describe("author-avatars", () => {
     it("shows fetching-metadata when metadataUrl is set but imageUrl pending", async () => {
       const signerAddr = "0x1234567890123456789012345678901234567890";
       vi.mocked(getNftOwner).mockResolvedValue(signerAddr);
-      vi.spyOn(ethers.utils, "verifyMessage").mockReturnValue(signerAddr as any);
+      vi.spyOn(ethers, "verifyMessage").mockReturnValue(signerAddr as any);
       vi.mocked(getNftMetadataUrl).mockResolvedValue("https://metadata.url");
       vi.mocked(getNftImageUrl).mockImplementation(() => new Promise(() => {}));
       const author: Author = {
@@ -276,7 +276,7 @@ describe("author-avatars", () => {
     it("shows succeeded when imageUrl is resolved", async () => {
       const signerAddr = "0x1234567890123456789012345678901234567890";
       vi.mocked(getNftOwner).mockResolvedValue(signerAddr);
-      vi.spyOn(ethers.utils, "verifyMessage").mockReturnValue(signerAddr as any);
+      vi.spyOn(ethers, "verifyMessage").mockReturnValue(signerAddr as any);
       vi.mocked(getNftMetadataUrl).mockResolvedValue("https://metadata.url");
       vi.mocked(getNftImageUrl).mockResolvedValue("https://image.url");
       const author: Author = {
@@ -293,7 +293,7 @@ describe("author-avatars", () => {
     it("shows failed when verified is false (verifiedError)", async () => {
       setAuthorAvatarsWhitelistedTokenAddresses(["0xbc4ca0eda7647a8ab7c2061c2e118a18a936f13d"]);
       vi.mocked(getNftOwner).mockResolvedValue("0xowner");
-      vi.spyOn(ethers.utils, "verifyMessage").mockReturnValue("0xsigner" as any);
+      vi.spyOn(ethers, "verifyMessage").mockReturnValue("0xsigner" as any);
       const author: Author = {
         address: "12D3KooW...",
         avatar: { ...nft, signature: { signature: "0x123" } as any },
@@ -309,7 +309,7 @@ describe("author-avatars", () => {
       setAuthorAvatarsWhitelistedTokenAddresses([]);
       const signerAddr = "0x1234567890123456789012345678901234567890";
       vi.mocked(getNftOwner).mockResolvedValue(signerAddr);
-      vi.spyOn(ethers.utils, "verifyMessage").mockReturnValue(signerAddr as any);
+      vi.spyOn(ethers, "verifyMessage").mockReturnValue(signerAddr as any);
       const author: Author = {
         address: "12D3KooW...",
         avatar: { ...nft, signature: { signature: "0x123" } as any },
@@ -338,7 +338,7 @@ describe("author-avatars", () => {
         id === "1"
           ? new Promise((resolve) => (releaseFirstOwner = resolve))
           : Promise.resolve("0xowner")) as any);
-      vi.spyOn(ethers.utils, "verifyMessage").mockReturnValue("0xsigner" as any);
+      vi.spyOn(ethers, "verifyMessage").mockReturnValue("0xsigner" as any);
 
       const rendered = renderHook<any, any>((author) => useVerifiedAuthorAvatarSignature(author), {
         initialProps: authorWithNftId("12D3KooWfirst", "1"),
@@ -390,7 +390,7 @@ describe("author-avatars", () => {
       setAuthorAvatarsWhitelistedTokenAddresses([nft.address]);
       vi.mocked(getNftOwner).mockImplementation(((address: string, id: string) =>
         id === "1" ? Promise.resolve("0xsigner") : new Promise(() => {})) as any);
-      vi.spyOn(ethers.utils, "verifyMessage").mockReturnValue("0xsigner" as any);
+      vi.spyOn(ethers, "verifyMessage").mockReturnValue("0xsigner" as any);
       let releaseFirstMetadataUrl: (url: string) => void = () => {};
       vi.mocked(getNftMetadataUrl).mockImplementation(
         () => new Promise((resolve) => (releaseFirstMetadataUrl = resolve)) as any,
@@ -416,7 +416,7 @@ describe("author-avatars", () => {
       setAuthorAvatarsWhitelistedTokenAddresses([nft.address]);
       vi.mocked(getNftOwner).mockImplementation(((address: string, id: string) =>
         id === "1" ? Promise.resolve("0xsigner") : new Promise(() => {})) as any);
-      vi.spyOn(ethers.utils, "verifyMessage").mockReturnValue("0xsigner" as any);
+      vi.spyOn(ethers, "verifyMessage").mockReturnValue("0xsigner" as any);
       vi.mocked(getNftMetadataUrl).mockResolvedValue("https://first.metadata.url");
       vi.mocked(getNftImageUrl).mockResolvedValue("https://first.image.url");
 
@@ -472,7 +472,7 @@ describe("author-avatars", () => {
     it("returns true when owner matches signature", async () => {
       const ownerAddr = "0x1234567890123456789012345678901234567890";
       vi.mocked(getNftOwner).mockResolvedValue(ownerAddr);
-      vi.spyOn(ethers.utils, "verifyMessage").mockReturnValue(ownerAddr as any);
+      vi.spyOn(ethers, "verifyMessage").mockReturnValue(ownerAddr as any);
       const res = await verifyAuthorAvatarSignature(validNft, "0xauthor", {
         eth: { urls: ["http://rpc"], chainId: 1 },
       } as any);
@@ -481,7 +481,7 @@ describe("author-avatars", () => {
 
     it("returns false when owner does not match signature", async () => {
       vi.mocked(getNftOwner).mockResolvedValue("0xowner");
-      vi.spyOn(ethers.utils, "verifyMessage").mockReturnValue("0xsigner" as any);
+      vi.spyOn(ethers, "verifyMessage").mockReturnValue("0xsigner" as any);
       const res = await verifyAuthorAvatarSignature(validNft, "0xauthor", {
         eth: { urls: ["http://rpc"], chainId: 1 },
       } as any);
