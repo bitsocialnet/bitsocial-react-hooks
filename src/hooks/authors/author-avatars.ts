@@ -285,11 +285,8 @@ export const verifyAuthorAvatarSignature = async (
     nft.id,
   );
   // Loaded on demand so ethers stays out of the startup bundle (see lib/chain).
-  const { ethers } = await import("ethers");
-  const signatureAddress = ethers.utils.verifyMessage(
-    messageThatShouldBeSigned,
-    nft.signature.signature,
-  );
+  const { verifyMessage } = await import("ethers");
+  const signatureAddress = verifyMessage(messageThatShouldBeSigned, nft.signature.signature);
 
   let verified = true;
   if (currentNftOwnerAddress !== signatureAddress) {

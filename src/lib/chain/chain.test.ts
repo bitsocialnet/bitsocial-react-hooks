@@ -1,5 +1,5 @@
 import { ethers } from "ethers";
-import { getNftImageUrl } from ".";
+import { getNftImageUrl, getNftMetadataUrl, getNftOwner } from ".";
 import {
   getEthWalletFromPkcPrivateKey,
   getEthPrivateKeyFromPkcPrivateKey,
@@ -47,6 +47,41 @@ const walletTimestamp = 1759958639;
 describe("chain", () => {
   describe("nft", () => {
     const timeout = 30000;
+
+    test("reads owner and metadata from a custom RPC and releases it even on failure", async () => {
+      const url = "https://rpc.invalid";
+      const { address, chainTicker } = avatarNft1;
+      const owner = ethers.getAddress(address);
+      const coder = ethers.AbiCoder.defaultAbiCoder();
+      const send = vi
+        .spyOn(ethers.JsonRpcProvider.prototype, "_send")
+        .mockImplementation(async (request) => {
+          if (Array.isArray(request)) throw Error("batch requests unsupported");
+          const result =
+            request.method === "eth_chainId"
+              ? "0x1"
+              : request.params[0].data.startsWith("0x6352211e")
+                ? coder.encode(["address"], [owner])
+                : coder.encode(["string"], ["ipfs://metadata"]);
+          return [{ id: request.id, result }];
+        });
+      const destroy = vi.spyOn(ethers.JsonRpcProvider.prototype, "destroy");
+      try {
+        expect(await getNftOwner(address, "100", chainTicker, url, 1)).toBe(owner);
+        expect(await getNftMetadataUrl(address, "100", chainTicker, url, 1, ipfsGatewayUrl)).toBe(
+          `${ipfsGatewayUrl}/ipfs/metadata`,
+        );
+        await expect(getNftOwner(address, "101", chainTicker, url, 137)).rejects.toThrow(
+          /network changed/,
+        );
+        send.mockRejectedValue(Error("offline"));
+        await expect(getNftOwner(address, "102", chainTicker, url, 1)).rejects.toThrow("offline");
+        expect(destroy).toHaveBeenCalledTimes(4);
+      } finally {
+        destroy.mockRestore();
+        send.mockRestore();
+      }
+    });
 
     // skip because uses internet and not deterministic
     // also cache and pending is difficult to test without console logging it

@@ -1735,7 +1735,7 @@ describe("authors", () => {
 
 const createAuthorAvatarSignature = async (nft: Nft, authorAddress: string) => {
   const testPrivateKey = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-  const ethersJsSigner = new ethers.Wallet(Buffer.from(testPrivateKey, "hex"));
+  const ethersJsSigner = new ethers.Wallet(`0x${testPrivateKey}`);
 
   // use plain JSON so the user can read what he's signing
   // property names must always be in this order for signature to match so don't use JSON.stringify
